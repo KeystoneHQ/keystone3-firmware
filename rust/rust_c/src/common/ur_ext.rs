@@ -360,7 +360,28 @@ impl InferViewType for Bytes {
                     "bitcoin transactions are not supported via ur:bytes".to_string(),
                 ))
             }
-            #[cfg(not(any(feature = "btc-only", feature = "multi-coins")))]
+            #[cfg(all(feature = "cypherpunk", not(feature = "btc-only")))]
+            Err(_e) => {
+                // The wallet descriptor is plain text, so it arrives as `ur:bytes` rather
+                // than a registry type of its own.
+                if let Ok(text) = alloc::string::String::from_utf8(self.get_bytes()) {
+                    if app_zcash::multi_sig::wallet::is_valid_wallet_descriptor(
+                        &zcash_vendor::zcash_protocol::consensus::MAIN_NETWORK,
+                        &text,
+                    ) || app_zcash::multi_sig::wallet::is_valid_wallet_descriptor(
+                        &zcash_vendor::zcash_protocol::consensus::TEST_NETWORK,
+                        &text,
+                    ) {
+                        return Ok(ViewType::ZcashMultisigWalletImport);
+                    }
+                }
+                Err(URError::UrDecodeError("invalid data".to_string()))
+            }
+            #[cfg(not(any(
+                feature = "btc-only",
+                feature = "multi-coins",
+                feature = "cypherpunk"
+            )))]
             Err(_e) => Err(URError::UrDecodeError("invalid data".to_string())),
         }
     }

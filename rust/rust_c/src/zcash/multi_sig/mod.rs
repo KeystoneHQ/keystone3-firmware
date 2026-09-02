@@ -1,0 +1,151 @@
+//! C entry points for Zcash transparent (P2SH) multi-sig wallets.
+//!
+//! The wallet is opaque to C, which only ever holds the pointer and hands it back to the
+//! check and parse calls. That keeps `MultiSigWallet`’s ZIP 48 innards — participant keys,
+//! thresholds, descriptors — on the Rust side, where they are already validated.
+
+use alloc::{boxed::Box, string::ToString};
+
+use app_zcash::multi_sig::{address, wallet, MultiSigWallet};
+use cty::c_char;
+use zcash_vendor::{zcash_protocol::consensus::Network, zip32::Scope};
+
+use super::structs::NetworkType;
+use crate::common::{
+    errors::RustCError,
+    free::Free,
+    structs::SimpleResponse,
+    types::{Ptr, PtrString},
+    utils::{convert_c_char, recover_c_char},
+};
+
+/// An imported multi-sig wallet, opaque to C.
+pub struct ZcashMultiSigWallet {
+    inner: MultiSigWallet,
+}
+
+impl ZcashMultiSigWallet {
+    pub(crate) fn wallet(&self) -> &MultiSigWallet {
+        &self.inner
+    }
+}
+
+impl Free for ZcashMultiSigWallet {
+    unsafe fn free(&self) {}
+}
+
+/// Reads a wallet from the BIP 389 multipath descriptor a coordinator exported.
+///
+/// Returns null when the descriptor is not a wallet for this network; use
+/// [`is_zcash_multi_sig_wallet_descriptor`] first if the caller wants to distinguish
+/// “not a wallet” from “not imported yet”. The caller owns the result and frees it with
+/// [`free_zcash_multi_sig_wallet`].
+///
+/// Deliberately not a `SimpleResponse`: C has no use for the error beyond “that is not a
+/// wallet”, and wrapping it would need a bespoke free function and a second ownership
+/// transfer for the pointer inside.
+#[no_mangle]
+pub unsafe extern "C" fn import_zcash_multi_sig_wallet(
+    descriptor: PtrString,
+    name: PtrString,
+    creator: PtrString,
+    network: NetworkType,
+) -> *mut ZcashMultiSigWallet {
+    let descriptor = recover_c_char(descriptor);
+    let name = recover_c_char(name);
+    let creator = recover_c_char(creator);
+    match wallet::import_wallet_from_descriptor(&Network::from(network), name, creator, &descriptor)
+    {
+        Ok(inner) => Box::into_raw(Box::new(ZcashMultiSigWallet { inner })),
+        Err(_) => core::ptr::null_mut(),
+    }
+}
+
+/// Whether a scanned or read file is a Zcash multi-sig wallet descriptor for this network.
+///
+/// Used to recognize an import without committing to it.
+#[no_mangle]
+pub unsafe extern "C" fn is_zcash_multi_sig_wallet_descriptor(
+    descriptor: PtrString,
+    network: NetworkType,
+) -> bool {
+    let descriptor = recover_c_char(descriptor);
+    wallet::is_valid_wallet_descriptor(&Network::from(network), &descriptor)
+}
+
+/// The wallet’s own BIP 389 descriptor, for showing or exporting it again.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_wallet_descriptor(
+    wallet: Ptr<ZcashMultiSigWallet>,
+    network: NetworkType,
+) -> *mut SimpleResponse<c_char> {
+    let Some(wallet) = wallet.as_ref() else {
+        return SimpleResponse::from(RustCError::InvalidData("no multi-sig wallet".to_string()))
+            .simple_c_ptr();
+    };
+    SimpleResponse::success(convert_c_char(
+        wallet.inner.descriptor(&Network::from(network)),
+    ))
+    .simple_c_ptr()
+}
+
+/// One of the wallet’s addresses.
+///
+/// `change` selects the internal (change) chain rather than the external (receive) one.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_wallet_address(
+    wallet: Ptr<ZcashMultiSigWallet>,
+    change: bool,
+    index: u32,
+    network: NetworkType,
+) -> *mut SimpleResponse<c_char> {
+    let Some(wallet) = wallet.as_ref() else {
+        return SimpleResponse::from(RustCError::InvalidData("no multi-sig wallet".to_string()))
+            .simple_c_ptr();
+    };
+    let scope = if change {
+        Scope::Internal
+    } else {
+        Scope::External
+    };
+    match address::derive_encoded_address(&Network::from(network), &wallet.inner, scope, index) {
+        Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// How many signatures the wallet requires, and of how many participants.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_wallet_policy(
+    wallet: Ptr<ZcashMultiSigWallet>,
+    threshold: *mut u8,
+    total: *mut u8,
+) -> bool {
+    let Some(wallet) = wallet.as_ref() else {
+        return false;
+    };
+    if threshold.is_null() || total.is_null() {
+        return false;
+    }
+    *threshold = wallet.inner.threshold();
+    *total = wallet.inner.total().min(u8::MAX as usize) as u8;
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn free_zcash_multi_sig_wallet(wallet: *mut ZcashMultiSigWallet) {
+    if !wallet.is_null() {
+        drop(Box::from_raw(wallet));
+    }
+}
+
+/// Borrows the wallet behind a nullable C pointer, for the check and parse entry points.
+pub(crate) unsafe fn borrow_wallet<'a>(
+    wallet: Ptr<ZcashMultiSigWallet>,
+) -> Option<&'a MultiSigWallet> {
+    if wallet.is_null() {
+        None
+    } else {
+        Some((*wallet).wallet())
+    }
+}

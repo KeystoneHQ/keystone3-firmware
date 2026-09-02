@@ -31,6 +31,9 @@ use structs::BatchDisplayCache;
 use structs::DisplayPczt;
 use structs::DisplayZcashBatch;
 use structs::NetworkType;
+
+#[cfg(feature = "cypherpunk")]
+pub mod multi_sig;
 use structs::ZcashCheckedPczt;
 use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_batch_sig_result::ZcashBatchSigResult;
@@ -124,6 +127,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     short_seed: bool,
     passphrase_wallet: bool,
     network: NetworkType,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
     checked_pczt: Ptr<Ptr<ZcashCheckedPczt>>,
 ) -> *mut TransactionCheckResult {
     *checked_pczt = core::ptr::null_mut();
@@ -158,8 +162,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
         &ufvk_text,
         seed_fingerprint,
         account_index,
-        // No multi-sig wallet is plumbed through the FFI yet.
-        None,
+        multi_sig::borrow_wallet(multi_sig),
     ) {
         Ok(normalized) => {
             *checked_pczt = ZcashCheckedPczt::new(normalized, network).c_ptr();
@@ -214,6 +217,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     ufvk: PtrString,
     seed_fingerprint: PtrBytes,
     vault_key: PtrString,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
 ) -> Ptr<TransactionParseResult<DisplayPczt>> {
     if checked_pczt.is_null() {
         return TransactionParseResult::from(RustCError::InvalidData(
@@ -242,7 +246,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
         bytes,
         &ufvk_text,
         seed_fingerprint,
-        None,
+        multi_sig::borrow_wallet(multi_sig),
     ) {
         Ok(pczt) => TransactionParseResult::success(DisplayPczt::from(&pczt).c_ptr()).c_ptr(),
         Err(e) => TransactionParseResult::from(e).c_ptr(),
@@ -436,6 +440,7 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
     account_index: u32,
     disabled: bool,
     network: NetworkType,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
     checked_batch: Ptr<Ptr<ZcashCheckedPczt>>,
 ) -> *mut TransactionCheckResult {
     *checked_batch = core::ptr::null_mut();
@@ -476,7 +481,7 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
             &check_ctx,
             seed_fingerprint,
             account_index,
-            None,
+            multi_sig::borrow_wallet(multi_sig),
         ) {
             Ok((normalized, parsed, migration_summary, checked_signability)) => {
                 let pczt = match Pczt::parse(&normalized) {

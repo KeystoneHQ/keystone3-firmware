@@ -185,7 +185,7 @@ PtrT_TransactionCheckResult GuiGetZcashBatchCheckResult(void)
 
     GetExistAccountNum(&accountNum);
     if (accountNum <= 0) {
-        return check_zcash_batch_tx_cypherpunk(data, ufvk, sfp, zcashAccountIndex, true, GetZcashNetworkType(), &g_checkedBatch);
+        return check_zcash_batch_tx_cypherpunk(data, ufvk, sfp, zcashAccountIndex, true, GetZcashNetworkType(), NULL, &g_checkedBatch);
     }
 
     GetZcashSFP(GetCurrentAccountIndex(), sfp);
@@ -197,6 +197,7 @@ PtrT_TransactionCheckResult GuiGetZcashBatchCheckResult(void)
                zcashAccountIndex,
                !IsZcashSupportedForCurrentMnemonic(),
                GetZcashNetworkType(),
+               NULL,
                &g_checkedBatch);
 }
 #endif

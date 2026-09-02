@@ -99,7 +99,7 @@ void *GuiGetZcashGUIData(void)
             break;
         }
         parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, sfp,
-                                                (char *)GetCurrentAccountZcashBonsaiKey());
+                                                (char *)GetCurrentAccountZcashBonsaiKey(), NULL);
 #endif
         CHECK_CHAIN_BREAK(parseResult);
         g_zcashData = parseResult->data;
@@ -472,7 +472,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
-                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), GetZcashNetworkType(), &g_checkedPczt);
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), GetZcashNetworkType(), NULL, &g_checkedPczt);
 #endif
 }
 

@@ -395,6 +395,13 @@ pub enum ViewType {
     MultisigBytesImportXpub,
     #[cfg(feature = "cypherpunk")]
     ZcashAddressCheck,
+    /// A Zcash multi-sig wallet, as a BIP 389 multipath descriptor.
+    ///
+    /// Gated on `cypherpunk` rather than `zcash`: `zcash` is also on for multi-coins
+    /// builds, and this enum is cbindgen’d, so widening it would shift the C values that
+    /// firmware sees. Added after `ZcashAddressCheck` for the same reason.
+    #[cfg(feature = "cypherpunk")]
+    ZcashMultisigWalletImport,
     ViewTypeUnKnown,
 }
 

@@ -1592,6 +1592,62 @@ pub(crate) mod multi_sig_test_support {
         .expect("2-of-2 is a valid policy")
     }
 
+    /// A different 2-of-2 wallet: our key plus a third party’s, so it derives different
+    /// addresses while still containing our participant key.
+    pub(crate) fn wallet_with_other_cosigner() -> MultiSigWallet {
+        let key_info = [OUR_SEED, [11u8; 32]]
+            .iter()
+            .map(|seed| {
+                zip48::AccountPrivKey::from_seed(&MainNetwork, seed, zip32::AccountId::ZERO)
+                    .expect("valid ZIP 48 seed")
+                    .to_account_pubkey()
+                    .key_info_expression(&MainNetwork)
+            })
+            .collect::<Vec<_>>();
+        MultiSigWallet::from_key_info_expressions(
+            &MainNetwork,
+            "other".to_string(),
+            "keystone".to_string(),
+            2,
+            &key_info,
+        )
+        .expect("2-of-2 is a valid policy")
+    }
+
+    /// The change sample with its change output relabeled to claim a legacy BIP 44
+    /// derivation of ours instead of the ZIP 48 one.
+    ///
+    /// This is the shape a coordinator would use to pass off a payment as our change:
+    /// the derivation is genuinely ours and derives correctly from the account xpub, but
+    /// says nothing about who can spend the P2SH script it is attached to.
+    pub(crate) fn p2sh_output_with_legacy_derivation_sample() -> P2shTransparentSample {
+        let params = MainNetwork;
+        let sample = p2sh_change_sample();
+        let legacy_pubkey = AccountPrivKey::from_seed(&params, &OUR_SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .derive_external_secret_key(NonHardenedChildIndex::from_index(0).unwrap())
+            .unwrap()
+            .public_key(&bitcoin::secp256k1::Secp256k1::signing_only())
+            .serialize();
+        let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
+            sample.seed_fingerprint,
+            super::legacy_test_support::legacy_transparent_path_for_account(0),
+        )
+        .unwrap();
+        let bytes = Updater::new(zcash_vendor::pczt::Pczt::parse(&sample.bytes).unwrap())
+            .update_transparent_with(|mut bundle| {
+                bundle.update_output_with(1, |mut output| {
+                    output.set_bip32_derivation(legacy_pubkey, derivation);
+                    Ok(())
+                })
+            })
+            .unwrap()
+            .finish()
+            .serialize()
+            .unwrap();
+        P2shTransparentSample { bytes, ..sample }
+    }
+
     /// The ZIP 48 derivation path of our participant key for one address.
     pub(crate) fn zip_48_path_for_address(scope: Scope, index: u32) -> Vec<u32> {
         let hardened = zcash_vendor::bip32::ChildNumber::HARDENED_FLAG;
@@ -1608,6 +1664,34 @@ pub(crate) mod multi_sig_test_support {
     /// A PCZT spending the wallet’s external address 0, with the input carrying both
     /// the redeem script and our participant’s BIP 32 derivation.
     pub(crate) fn p2sh_transparent_sample() -> P2shTransparentSample {
+        build_p2sh_sample(Change::None)
+    }
+
+    /// The same spend, but paying part of the value back to the wallet’s internal
+    /// address 0 — a P2SH change output.
+    pub(crate) fn p2sh_change_sample() -> P2shTransparentSample {
+        build_p2sh_sample(Change::ToOurWallet)
+    }
+
+    /// A spend whose input is ours but whose “change” pays a *different* wallet, while
+    /// still claiming our ZIP 48 change derivation and carrying that other wallet’s
+    /// redeem script.
+    ///
+    /// Keeping the input ours is what makes this exercise the output rule: the check
+    /// walks inputs first, so a sample whose input is also foreign would stop there.
+    pub(crate) fn p2sh_foreign_change_sample() -> P2shTransparentSample {
+        build_p2sh_sample(Change::ToAnotherWallet)
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Change {
+        None,
+        ToOurWallet,
+        ToAnotherWallet,
+    }
+
+    fn build_p2sh_sample(change: Change) -> P2shTransparentSample {
+        let with_change = change != Change::None;
         let params = MainNetwork;
         let target_height = params.activation_height(NetworkUpgrade::Nu5).unwrap();
         let wallet = sample_wallet();
@@ -1630,6 +1714,15 @@ pub(crate) mod multi_sig_test_support {
             .unwrap()
             .default_address();
 
+        // Which wallet the change actually pays. The derivation attached below is ours
+        // either way — that is the whole point of the foreign case.
+        let change_wallet = match change {
+            Change::ToAnotherWallet => wallet_with_other_cosigner(),
+            _ => sample_wallet(),
+        };
+        let (change_address, change_redeem_script) =
+            derive_address(&change_wallet, Scope::Internal, 0).unwrap();
+
         let mut builder = Builder::new(
             &params,
             target_height,
@@ -1647,9 +1740,17 @@ pub(crate) mod multi_sig_test_support {
                 coin,
             )
             .expect("P2SH input is spendable by this redeem script");
+        // The builder balances the transaction itself, so the outputs have to account
+        // for the whole input less the ZIP 317 fee, which grows with the output count.
+        let recipient_value = if with_change { 500_000 } else { 990_000 };
         builder
-            .add_transparent_output(&recipient, Zatoshis::const_from_u64(990_000))
+            .add_transparent_output(&recipient, Zatoshis::const_from_u64(recipient_value))
             .unwrap();
+        if with_change {
+            builder
+                .add_transparent_output(&change_address, Zatoshis::const_from_u64(490_000))
+                .unwrap();
+        }
 
         let PcztResult { pczt_parts, .. } = builder
             .build_for_pczt(OsRng, &zip317::FeeRule::standard())
@@ -1669,6 +1770,13 @@ pub(crate) mod multi_sig_test_support {
         .serialize();
 
         let recipient_address = recipient.to_zcash_address(params.network_type()).encode();
+        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let change_pubkey =
+            zip48::AccountPrivKey::from_seed(&params, &OUR_SEED, zip32::AccountId::ZERO)
+                .unwrap()
+                .derive_signing_key(Scope::Internal, NonHardenedChildIndex::from_index(0).unwrap())
+                .public_key(&bitcoin::secp256k1::Secp256k1::signing_only())
+                .serialize();
         let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
             .update_transparent_with(|mut bundle| {
                 let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
@@ -1683,7 +1791,24 @@ pub(crate) mod multi_sig_test_support {
                 bundle.update_output_with(0, |mut output| {
                     output.set_user_address(recipient_address.clone());
                     Ok(())
-                })
+                })?;
+                if with_change {
+                    // A coordinator marks change by attaching our derivation and the
+                    // redeem script, exactly as it does for the input.
+                    let change_derivation =
+                        zcash_vendor::transparent::pczt::Bip32Derivation::parse(
+                            seed_fingerprint,
+                            zip_48_path_for_address(Scope::Internal, 0),
+                        )
+                        .unwrap();
+                    bundle.update_output_with(1, |mut output| {
+                        output.set_user_address(change_address_text.clone());
+                        output.set_bip32_derivation(change_pubkey, change_derivation);
+                        output.set_redeem_script(change_redeem_script.clone())?;
+                        Ok(())
+                    })?;
+                }
+                Ok(())
             })
             .unwrap()
             .finish();

@@ -826,6 +826,41 @@ mod tests {
         .expect("valid Orchard spend with a transparent output should pass checking");
     }
 
+    /// Asserts the exact `InvalidPczt` message.
+    ///
+    /// These tests all describe a rule that only holds for one reason, and an
+    /// `is_err()` assertion would also be satisfied by failing for an unrelated one —
+    /// which is exactly what happened before this check reached the output at all.
+    #[cfg(feature = "cypherpunk")]
+    fn assert_invalid_pczt<T: core::fmt::Debug>(result: Result<T, ZcashError>, expected: &str) {
+        match result {
+            Err(ZcashError::InvalidPczt(message)) if message == expected => {}
+            other => panic!("expected InvalidPczt({expected:?}), got {other:?}"),
+        }
+    }
+
+    /// Runs the transparent checks over a sample against a given wallet.
+    #[cfg(feature = "cypherpunk")]
+    fn check_sample(
+        sample: &crate::pczt::multi_sig_test_support::P2shTransparentSample,
+        wallet: Option<&crate::multi_sig::MultiSigWallet>,
+    ) -> Result<bool, ZcashError> {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+        check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            wallet,
+            &pczt,
+            false,
+        )
+    }
+
     /// The device holds one participant of the 2-of-2 wallet the sample spends from.
     #[cfg(feature = "cypherpunk")]
     fn p2sh_sample_and_wallet() -> (
@@ -885,5 +920,59 @@ mod tests {
         )
         .expect("an unrecognized P2SH input is not an error, just not ours");
         assert!(!has_my_input);
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_change_output_to_our_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            Some(&wallet),
+            &pczt,
+            false,
+        )
+        .expect("change back to our own multi-sig wallet should check");
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_output_the_wallet_did_not_produce() {
+        // The input is ours, so the check reaches the output; the output claims our
+        // change derivation but pays a different wallet. Treating it as ours would let a
+        // coordinator hide a payment to itself behind our own change.
+        let sample = crate::pczt::multi_sig_test_support::p2sh_foreign_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        assert_invalid_pczt(
+            check_sample(&sample, Some(&wallet)),
+            "transparent P2SH output does not pay the imported multi-sig wallet",
+        );
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_output_claiming_a_legacy_derivation() {
+        // The derivation is genuinely ours and derives correctly from the account xpub,
+        // but a BIP 44 key says nothing about who can spend a P2SH script. Accepting it
+        // would let a coordinator present a payment to itself as our change.
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_output_with_legacy_derivation_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        assert_invalid_pczt(
+            check_sample(&sample, Some(&wallet)),
+            "transparent P2SH output bip32 derivation is not a ZIP 48 path",
+        );
     }
 }

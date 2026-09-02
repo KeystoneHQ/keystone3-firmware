@@ -16,4 +16,5 @@ pub use zcash_address;
 pub use zcash_encoding;
 pub use zcash_keys;
 pub use zcash_protocol;
+pub use zcash_script;
 pub use zip32;

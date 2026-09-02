@@ -4,6 +4,7 @@ extern crate alloc;
 #[cfg(feature = "cypherpunk")]
 pub mod address_verification;
 pub mod errors;
+pub mod multi_sig;
 pub mod pczt;
 #[cfg(any(feature = "cypherpunk", test))]
 mod rng;

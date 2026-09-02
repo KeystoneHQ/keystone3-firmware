@@ -6308,6 +6308,7 @@ dependencies = [
  "zcash_encoding",
  "zcash_keys",
  "zcash_protocol",
+ "zcash_script",
  "zcash_transparent",
  "zip32 0.3.0",
 ]

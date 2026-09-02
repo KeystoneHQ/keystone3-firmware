@@ -4,7 +4,8 @@
 
 ### What's new
 
-1. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, and the choice survives a reboot.
+1. Added support for Zcash transparent multi-sig wallets, following ZIP 48
+2. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, and the choice survives a reboot.
 
 
 ## 4.0.6 (2026-12-22)

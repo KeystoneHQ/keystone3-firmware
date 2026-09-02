@@ -26,6 +26,16 @@ pub enum ZcashError {
     UnsupportedMnemonic,
     #[error("Passphrase wallets cannot share Bonsai public keys by scanning a QR code.")]
     BonsaiPassphraseKeyRequest,
+    #[error("failed to parse multi-sig wallet, {0}")]
+    MultiSigWalletParseError(String),
+    #[error("failed to import multi-sig xpub, {0}")]
+    MultiSigWalletImportXpubError(String),
+    #[error("failed to create multi-sig wallet, {0}")]
+    MultiSigWalletCreateError(String),
+    #[error("failed to calculate multi-sig address, {0}")]
+    MultiSigWalletAddressCalError(String),
+    #[error("unsupported multi-sig wallet format, {0}")]
+    MultiSigUnsupportedWalletFormat(String),
 }
 
 #[cfg(feature = "cypherpunk")]

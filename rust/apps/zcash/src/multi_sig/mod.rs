@@ -8,6 +8,7 @@
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 
 pub mod address;
+pub mod wallet;
 
 use alloc::{
     format,

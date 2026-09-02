@@ -4,6 +4,9 @@ extern crate alloc;
 #[cfg(feature = "cypherpunk")]
 pub mod address_verification;
 pub mod errors;
+/// Transparent multi-sig is a cypherpunk-firmware feature; the multi-coins build has no
+/// Zcash multi-sig flow, and this is dead weight in a size-constrained image.
+#[cfg(feature = "cypherpunk")]
 pub mod multi_sig;
 pub mod pczt;
 #[cfg(any(feature = "cypherpunk", test))]

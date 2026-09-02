@@ -1460,4 +1460,33 @@ mod tests {
             assert_eq!(format_zec_value(input as f64), expected);
         }
     }
+
+    #[test]
+    fn parse_shows_a_p2sh_input_from_our_wallet_as_ours() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        let sample = support::p2sh_transparent_sample();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .expect("a P2SH spend from our own wallet should parse");
+
+        let from = parsed.get_transparent().expect("a transparent bundle");
+        let from = from.get_from();
+        let input = from.first().expect("the P2SH input");
+        assert!(
+            input.get_is_mine(),
+            "the review screen must show this input as ours, or the user cannot tell \
+             whose funds are being spent"
+        );
+    }
 }

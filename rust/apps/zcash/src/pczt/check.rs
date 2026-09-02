@@ -720,4 +720,65 @@ mod tests {
         )
         .expect("valid Orchard spend with a transparent output should pass checking");
     }
+
+    /// The device holds one participant of the 2-of-2 wallet the sample spends from.
+    #[cfg(feature = "cypherpunk")]
+    fn p2sh_sample_and_wallet() -> (
+        crate::pczt::multi_sig_test_support::P2shTransparentSample,
+        crate::multi_sig::MultiSigWallet,
+    ) {
+        use crate::pczt::multi_sig_test_support as support;
+        (support::p2sh_transparent_sample(), support::sample_wallet())
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_input_from_our_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let (sample, wallet) = p2sh_sample_and_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        let has_my_input = check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            Some(&wallet),
+            &pczt,
+            false,
+        )
+        .expect("a P2SH input from our own multi-sig wallet should check");
+        assert!(
+            has_my_input,
+            "the P2SH input pays our wallet, so it is ours to spend"
+        );
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_input_without_the_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let (sample, _) = p2sh_sample_and_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        // With no wallet imported there is nothing to check the redeem script against,
+        // so the input must not be treated as ours.
+        let has_my_input = check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            None,
+            &pczt,
+            false,
+        )
+        .expect("an unrecognized P2SH input is not an error, just not ours");
+        assert!(!has_my_input);
+    }
 }

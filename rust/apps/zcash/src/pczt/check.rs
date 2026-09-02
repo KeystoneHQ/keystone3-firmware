@@ -6,6 +6,7 @@ use alloc::{format, string::ToString};
 
 use crate::errors::ZcashError;
 use crate::multi_sig::MultiSigWallet;
+use zcash_vendor::zcash_script::script::Evaluable;
 
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::{
@@ -263,42 +264,146 @@ fn check_transparent_input<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
-    _multi_sig: Option<&MultiSigWallet>,
+    multi_sig: Option<&MultiSigWallet>,
     input: &transparent::pczt::Input,
 ) -> Result<bool, ZcashError> {
     let script = input.script_pubkey().clone();
-    // p2sh transparent input is not supported yet
-    let Some(TransparentAddress::PublicKeyHash(hash)) =
-        TransparentAddress::from_script_from_chain(&script)
-    else {
-        return Err(ZcashError::InvalidPczt(
-            "transparent input script pubkey is not a public key hash".to_string(),
-        ));
+    match TransparentAddress::from_script_from_chain(&script) {
+        Some(TransparentAddress::PublicKeyHash(hash)) => {
+            // 1: find my derivation (none means the input isn't ours, pass)
+            input
+                .bip32_derivation()
+                .iter()
+                .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
+                .map_or(Ok(false), |(pubkey, derivation)| {
+                    // 2: derive my pubkey
+                    super::check_transparent_derivation(
+                        params,
+                        account_index,
+                        xpub,
+                        pubkey,
+                        derivation,
+                        "input",
+                    )?;
+                    // 3: check script pubkey
+                    if hash[..] != Ripemd160::digest(Sha256::digest(pubkey))[..] {
+                        return Err(ZcashError::InvalidPczt(
+                            "transparent input script pubkey mismatch".to_string(),
+                        ));
+                    }
+                    Ok(true)
+                })
+        }
+        Some(TransparentAddress::ScriptHash(hash)) => {
+            p2sh_input_is_ours(seed_fingerprint, multi_sig, input, &hash)
+        }
+        None => Err(ZcashError::InvalidPczt(
+            "transparent input script pubkey is not a supported script".to_string(),
+        )),
+    }
+}
+
+/// Whether a P2SH input is one the imported multi-sig wallet can spend.
+///
+/// A P2SH scriptPubKey commits only to the hash of a redeem script, so — unlike P2PKH,
+/// where the scriptPubKey commits to our pubkey directly — the BIP 32 derivation the PCZT
+/// supplies proves nothing on its own. The input is ours only if the wallet itself would
+/// have produced this exact script:
+///
+/// 1. an imported wallet is required, and
+/// 2. the PCZT must supply the redeem script, and
+/// 3. it must hash to the script hash in the scriptPubKey, and
+/// 4. the wallet must derive that same address and redeem script at the claimed scope and
+///    index.
+///
+/// Step 4 subsumes checking that our own key appears in the script: the derivation names a
+/// scope and index, and `derive_address` rebuilds the sorted-multisig script from every
+/// participant key — ours among them — so a script we can reproduce is one we are party to.
+pub(crate) fn p2sh_input_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    input: &transparent::pczt::Input,
+    script_hash: &[u8; 20],
+) -> Result<bool, ZcashError> {
+    // Without a wallet there is nothing to check the script against, so the input is
+    // simply not ours. This is not an error: a PCZT may legitimately spend P2SH inputs
+    // belonging to someone else.
+    let Some(wallet) = multi_sig else {
+        return Ok(false);
     };
 
-    // 1: find my derivation (none means the input isn't ours, pass)
-    input
+    // Likewise, an input carrying no derivation of ours is somebody else's.
+    let Some((_pubkey, derivation)) = input
         .bip32_derivation()
         .iter()
         .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
-        .map_or(Ok(false), |(pubkey, derivation)| {
-            // 2: derive my pubkey
-            super::check_transparent_derivation(
-                params,
-                account_index,
-                xpub,
-                pubkey,
-                derivation,
-                "input",
-            )?;
-            // 3: check script pubkey
-            if hash[..] != Ripemd160::digest(Sha256::digest(pubkey))[..] {
-                return Err(ZcashError::InvalidPczt(
-                    "transparent input script pubkey mismatch".to_string(),
-                ));
-            }
-            Ok(true)
-        })
+    else {
+        return Ok(false);
+    };
+
+    let (scope, index) = zip_48_scope_and_index(derivation.derivation_path()).ok_or_else(|| {
+        ZcashError::InvalidPczt(
+            "transparent input bip32 derivation is not a ZIP 48 path".to_string(),
+        )
+    })?;
+
+    // The PCZT must supply the redeem script; without it nothing proves the input pays
+    // the wallet, and treating it as ours anyway would let a coordinator claim any P2SH
+    // input as ours.
+    let redeem_script = input.redeem_script().as_ref().ok_or_else(|| {
+        ZcashError::InvalidPczt("transparent P2SH input has no redeem script".to_string())
+    })?;
+
+    if script_hash[..] != Ripemd160::digest(Sha256::digest(redeem_script.to_bytes()))[..] {
+        return Err(ZcashError::InvalidPczt(
+            "transparent P2SH input redeem script does not match its script hash".to_string(),
+        ));
+    }
+
+    let (expected_address, expected_redeem_script) =
+        crate::multi_sig::address::derive_address(wallet, scope, index)?;
+    let expected_hash = match expected_address {
+        TransparentAddress::ScriptHash(hash) => hash,
+        _ => {
+            return Err(ZcashError::InvalidPczt(
+                "multi-sig wallet did not derive a P2SH address".to_string(),
+            ))
+        }
+    };
+    if &expected_hash != script_hash || expected_redeem_script.weaken() != *redeem_script {
+        return Err(ZcashError::InvalidPczt(
+            "transparent P2SH input does not pay the imported multi-sig wallet".to_string(),
+        ));
+    }
+
+    Ok(true)
+}
+
+/// Splits a ZIP 48 derivation path into the scope and address index it names.
+///
+/// Returns `None` for anything that is not
+/// `m/48'/<coin>'/<account>'/133000'/<scope>/<index>` with a non-hardened scope and index.
+pub(crate) fn zip_48_scope_and_index(
+    path: &[zcash_vendor::bip32::ChildNumber],
+) -> Option<(zip32::Scope, u32)> {
+    match path {
+        [purpose, _coin_type, _account, script_type, scope, index]
+            if purpose.is_hardened()
+                && purpose.index() == 48
+                && script_type.is_hardened()
+                && script_type.index() == crate::multi_sig::ZIP_48_P2SH_SCRIPT_TYPE
+                && !scope.is_hardened()
+                && !index.is_hardened() =>
+        {
+            let scope = match scope.index() {
+                0 => zip32::Scope::External,
+                1 => zip32::Scope::Internal,
+                _ => return None,
+            };
+            Some((scope, index.index()))
+        }
+        _ => None,
+    }
 }
 
 fn check_transparent_output<P: consensus::Parameters>(

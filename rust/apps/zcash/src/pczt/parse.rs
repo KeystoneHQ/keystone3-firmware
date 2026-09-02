@@ -471,11 +471,10 @@ fn parse_transparent<P: consensus::Parameters>(
 fn parse_transparent_input<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
-    _multi_sig: Option<&MultiSigWallet>,
+    multi_sig: Option<&MultiSigWallet>,
     input: &transparent::pczt::Input,
 ) -> Result<ParsedFrom, ZcashError> {
     let script = input.script_pubkey().clone();
-    //P2SH address is not supported by Zashi yet, we only consider P2PKH address at the moment.
     match TransparentAddress::from_script_from_chain(&script) {
         Some(TransparentAddress::PublicKeyHash(hash)) => {
             //find the pubkey in the derivation path
@@ -503,7 +502,25 @@ fn parse_transparent_input<P: consensus::Parameters>(
                 is_mine,
             ))
         }
-        _ => Err(ZcashError::InvalidPczt(
+        Some(TransparentAddress::ScriptHash(hash)) => {
+            let ta = ZcashAddress::from_transparent_p2sh(params.network_type(), hash).encode();
+            // Ownership is decided by the same rule the check enforces, so the review
+            // screen cannot disagree with what was validated.
+            let is_mine = crate::pczt::check::p2sh_input_is_ours(
+                seed_fingerprint,
+                multi_sig,
+                input,
+                &hash,
+            )
+            .unwrap_or(false);
+            Ok(ParsedFrom::new(
+                Some(ta),
+                format_zec_value(input.value().into_u64() as f64),
+                input.value().into_u64(),
+                is_mine,
+            ))
+        }
+        None => Err(ZcashError::InvalidPczt(
             "transparent input script pubkey mismatch".to_string(),
         )),
     }

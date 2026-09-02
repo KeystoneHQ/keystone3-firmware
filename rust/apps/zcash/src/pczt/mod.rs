@@ -1551,7 +1551,7 @@ pub(crate) mod multi_sig_test_support {
             zip48,
         },
         zcash_protocol::{
-            consensus::{BlockHeight, MainNetwork, NetworkUpgrade, Parameters},
+            consensus::{MainNetwork, NetworkUpgrade, Parameters},
             value::Zatoshis,
         },
         zip32::{self, Scope},

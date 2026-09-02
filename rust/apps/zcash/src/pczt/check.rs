@@ -325,6 +325,46 @@ pub(crate) fn p2sh_input_is_ours(
     input: &transparent::pczt::Input,
     script_hash: &[u8; 20],
 ) -> Result<bool, ZcashError> {
+    p2sh_is_ours(
+        seed_fingerprint,
+        multi_sig,
+        input.bip32_derivation(),
+        input.redeem_script().as_ref().map(|s| s.to_bytes()),
+        script_hash,
+        "input",
+    )
+}
+
+/// The same rule for a transparent output, which is how a P2SH change output is
+/// recognized. An output we cannot prove is ours is shown as a payment to someone else,
+/// which is the safe way round: marking it change would hide it from the user.
+pub(crate) fn p2sh_output_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    output: &transparent::pczt::Output,
+    script_hash: &[u8; 20],
+) -> Result<bool, ZcashError> {
+    p2sh_is_ours(
+        seed_fingerprint,
+        multi_sig,
+        output.bip32_derivation(),
+        output.redeem_script().as_ref().map(|s| s.to_bytes()),
+        script_hash,
+        "output",
+    )
+}
+
+fn p2sh_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    bip32_derivation: &alloc::collections::BTreeMap<
+        [u8; 33],
+        transparent::pczt::Bip32Derivation,
+    >,
+    redeem_script: Option<alloc::vec::Vec<u8>>,
+    script_hash: &[u8; 20],
+    field_label: &str,
+) -> Result<bool, ZcashError> {
     // Without a wallet there is nothing to check the script against, so the input is
     // simply not ours. This is not an error: a PCZT may legitimately spend P2SH inputs
     // belonging to someone else.
@@ -332,32 +372,35 @@ pub(crate) fn p2sh_input_is_ours(
         return Ok(false);
     };
 
-    // Likewise, an input carrying no derivation of ours is somebody else's.
-    let Some((_pubkey, derivation)) = input
-        .bip32_derivation()
+    // Likewise, one carrying no derivation of ours is somebody else's.
+    let Some((_pubkey, derivation)) = bip32_derivation
         .iter()
         .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
     else {
         return Ok(false);
     };
 
+    // A BIP 44 derivation is genuinely ours but says nothing about who can spend a P2SH
+    // script, so it is not evidence here.
     let (scope, index) = zip_48_scope_and_index(derivation.derivation_path()).ok_or_else(|| {
-        ZcashError::InvalidPczt(
-            "transparent input bip32 derivation is not a ZIP 48 path".to_string(),
-        )
+        ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} bip32 derivation is not a ZIP 48 path"
+        ))
     })?;
 
-    // The PCZT must supply the redeem script; without it nothing proves the input pays
-    // the wallet, and treating it as ours anyway would let a coordinator claim any P2SH
-    // input as ours.
-    let redeem_script = input.redeem_script().as_ref().ok_or_else(|| {
-        ZcashError::InvalidPczt("transparent P2SH input has no redeem script".to_string())
+    // The PCZT must supply the redeem script; without it nothing proves this pays the
+    // wallet, and treating it as ours anyway would let a coordinator claim any P2SH
+    // script as ours.
+    let redeem_script = redeem_script.ok_or_else(|| {
+        ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} has no redeem script"
+        ))
     })?;
 
-    if script_hash[..] != Ripemd160::digest(Sha256::digest(redeem_script.to_bytes()))[..] {
-        return Err(ZcashError::InvalidPczt(
-            "transparent P2SH input redeem script does not match its script hash".to_string(),
-        ));
+    if script_hash[..] != Ripemd160::digest(Sha256::digest(&redeem_script))[..] {
+        return Err(ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} redeem script does not match its script hash"
+        )));
     }
 
     let (expected_address, expected_redeem_script) =
@@ -370,10 +413,10 @@ pub(crate) fn p2sh_input_is_ours(
             ))
         }
     };
-    if &expected_hash != script_hash || expected_redeem_script.weaken() != *redeem_script {
-        return Err(ZcashError::InvalidPczt(
-            "transparent P2SH input does not pay the imported multi-sig wallet".to_string(),
-        ));
+    if &expected_hash != script_hash || expected_redeem_script.to_bytes() != redeem_script {
+        return Err(ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} does not pay the imported multi-sig wallet"
+        )));
     }
 
     Ok(true)
@@ -411,7 +454,7 @@ fn check_transparent_output<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
-    _multi_sig: Option<&MultiSigWallet>,
+    multi_sig: Option<&MultiSigWallet>,
     output: &transparent::pczt::Output,
 ) -> Result<(), ZcashError> {
     let script = output.script_pubkey().clone();
@@ -484,29 +527,12 @@ fn check_transparent_output<P: consensus::Parameters>(
                     ))
                 }
             }
-            // 1: find my derivation
-            let my_derivation = output
-                .bip32_derivation()
-                .iter()
-                .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint());
-            match my_derivation {
-                None => {
-                    //not my output, pass
-                    Ok(())
-                }
-                Some((pubkey, derivation)) => {
-                    super::check_transparent_derivation(
-                        params,
-                        account_index,
-                        xpub,
-                        pubkey,
-                        derivation,
-                        "output",
-                    )?;
-                    // TODO: find a proper way to check script pubkey
-                    Ok(())
-                }
-            }
+            // A P2SH output is ours only on the same evidence an input needs: the
+            // wallet has to derive this exact address and redeem script. `check_transparent_derivation`
+            // is deliberately not used — it validates a BIP 44 key, which proves nothing
+            // about who can spend a P2SH script.
+            p2sh_output_is_ours(seed_fingerprint, multi_sig, output, &hash)?;
+            Ok(())
         }
         _ => Err(ZcashError::InvalidPczt(
             "transparent output script pubkey is not a public key hash".to_string(),

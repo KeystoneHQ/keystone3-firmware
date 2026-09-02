@@ -457,7 +457,7 @@ fn parse_transparent<P: consensus::Parameters>(
         Ok::<_, ZcashError>(())
     })?;
     transparent.outputs().iter().try_for_each(|output| {
-        let parsed_to = parse_transparent_output(params, seed_fingerprint, output)?;
+        let parsed_to = parse_transparent_output(params, seed_fingerprint, multi_sig, output)?;
         parsed_transparent.add_to(parsed_to);
         Ok::<_, ZcashError>(())
     })?;
@@ -529,6 +529,7 @@ fn parse_transparent_input<P: consensus::Parameters>(
 fn parse_transparent_output<P: consensus::Parameters>(
     _params: &P,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
     output: &transparent::pczt::Output,
 ) -> Result<ParsedTo, ZcashError> {
     let script = output.script_pubkey().clone();
@@ -567,19 +568,29 @@ fn parse_transparent_output<P: consensus::Parameters>(
                 is_mine,
             ))
         }
-        Some(TransparentAddress::ScriptHash(_hash)) => {
+        Some(TransparentAddress::ScriptHash(hash)) => {
             let address = output.user_address().clone().ok_or_else(|| {
                 ZcashError::InvalidPczt("missing user address for transparent output".into())
             })?;
             let zec_value = format_zec_value(output.value().into_u64() as f64);
+            // Change only when the wallet would have produced this exact script — the
+            // same rule the check enforces, so the review screen cannot call something
+            // change that the check treated as a payment.
+            let is_change = crate::pczt::check::p2sh_output_is_ours(
+                seed_fingerprint,
+                multi_sig,
+                output,
+                &hash,
+            )
+            .unwrap_or(false);
             Ok(ParsedTo::new(
                 address,
                 zec_value,
                 output.value().into_u64(),
-                false,
+                is_change,
                 false,
                 None,
-                false,
+                is_change,
             ))
         }
         _ => Err(ZcashError::InvalidPczt(
@@ -1189,13 +1200,44 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_p2sh_output_is_never_marked_as_change() {
+    fn test_parse_p2sh_output_is_not_change_without_a_wallet() {
         let seed_fingerprint = [0x22; 32];
         let output = p2sh_output_with_matching_seed_fingerprint(seed_fingerprint);
 
-        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, &output).unwrap();
+        // A matching seed fingerprint is not enough on its own: with no imported wallet
+        // there is nothing to prove the script is ours, so it is shown as a payment.
+        let parsed =
+            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, &output).unwrap();
 
         assert!(!parsed.get_is_change());
+    }
+
+    #[test]
+    fn test_parse_marks_wallet_p2sh_change_as_change() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        let sample = support::p2sh_change_sample();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let to = parsed.get_transparent().unwrap();
+        let to = to.get_to();
+        assert_eq!(to.len(), 2, "one payment and one change output");
+        assert!(
+            to.iter().filter(|o| o.get_is_change()).count() == 1,
+            "exactly the output paying our own wallet is change"
+        );
     }
 
     fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output {
@@ -1227,7 +1269,7 @@ mod tests {
         let seed_fingerprint = [0x22; 32];
         let output = p2pkh_output_to_external_recipient(100_000);
 
-        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, &output).unwrap();
+        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, &output).unwrap();
 
         assert!(parsed.get_address().starts_with("t1"));
         assert_eq!(parsed.get_value(), "0.001 ZEC");

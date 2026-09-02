@@ -141,4 +141,19 @@ impl MultiSigWallet {
     pub fn descriptor<P: consensus::Parameters>(&self, params: &P) -> String {
         self.fvk.multipath_descriptor(params)
     }
+
+    /// Whether the seed holds one of this wallet’s participant keys.
+    ///
+    /// A wallet the device is not part of can be imported and its addresses derived, but
+    /// it could never sign for one — so this is what lets the import refuse it up front
+    /// rather than leaving the user to discover it on the signing screen.
+    ///
+    /// Needs the seed: ZIP 48 keys live under `m/48'`, so nothing derivable from the
+    /// Zcash UFVK can answer this.
+    pub fn contains_seed(&self, seed: &[u8]) -> Result<bool, ZcashError> {
+        self.fvk
+            .derive_matching_account_priv_key(seed)
+            .map(|matched| matched.is_some())
+            .map_err(|e| ZcashError::MultiSigWalletCreateError(format!("{e:?}")))
+    }
 }

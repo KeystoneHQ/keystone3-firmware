@@ -230,6 +230,7 @@ extern GUI_VIEW g_zcashBatchView;
 extern GUI_VIEW g_zcashVerifyView;
 extern GUI_VIEW g_zcashVerifyResultView;
 extern GUI_VIEW g_zcashNetworkView;
+extern GUI_VIEW g_zcashImportMultisigView;
 #endif
 #endif
 extern GUI_VIEW g_checkDeleteWalletView;

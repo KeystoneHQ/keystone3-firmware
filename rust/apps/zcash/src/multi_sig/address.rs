@@ -215,6 +215,23 @@ mod tests {
     }
 
     #[test]
+    fn a_wallet_recognizes_a_participant_seed() {
+        let params = MainNetwork;
+        let wallet = wallet_2_of_2(&params);
+        assert!(wallet.contains_seed(&[7u8; 32]).unwrap());
+        assert!(wallet.contains_seed(&[9u8; 32]).unwrap());
+    }
+
+    #[test]
+    fn a_wallet_refuses_a_seed_it_was_not_built_from() {
+        let params = MainNetwork;
+        let wallet = wallet_2_of_2(&params);
+        // Importing a wallet we hold no key for would leave the user to discover that
+        // only when signing fails.
+        assert!(!wallet.contains_seed(&[11u8; 32]).unwrap());
+    }
+
+    #[test]
     fn no_participants_is_rejected() {
         assert!(MultiSigWallet::from_key_info_expressions(
             &MainNetwork,

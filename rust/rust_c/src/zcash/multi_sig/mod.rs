@@ -4,20 +4,26 @@
 //! check and parse calls. That keeps `MultiSigWallet`’s ZIP 48 innards — participant keys,
 //! thresholds, descriptors — on the Rust side, where they are already validated.
 
-use alloc::{boxed::Box, string::ToString};
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+};
 
 use app_zcash::multi_sig::{address, wallet, MultiSigWallet};
 use cty::c_char;
 use zcash_vendor::{zcash_protocol::consensus::Network, zip32::Scope};
 
 use super::structs::NetworkType;
+use ur_registry::bytes::Bytes;
+
 use crate::common::{
     errors::RustCError,
     free::Free,
     structs::SimpleResponse,
-    types::{Ptr, PtrString},
+    types::{Ptr, PtrBytes, PtrString, PtrUR},
     utils::{convert_c_char, recover_c_char},
 };
+use crate::{extract_array, extract_ptr_with_type};
 
 /// An imported multi-sig wallet, opaque to C.
 pub struct ZcashMultiSigWallet {
@@ -56,6 +62,30 @@ pub unsafe extern "C" fn import_zcash_multi_sig_wallet(
     let creator = recover_c_char(creator);
     match wallet::import_wallet_from_descriptor(&Network::from(network), name, creator, &descriptor)
     {
+        Ok(inner) => Box::into_raw(Box::new(ZcashMultiSigWallet { inner })),
+        Err(_) => core::ptr::null_mut(),
+    }
+}
+
+/// Reads a wallet from a scanned `ur:bytes` carrying the descriptor.
+///
+/// The registry `Bytes` type is not exported to C, so the UR pointer comes back here
+/// rather than C reaching inside it.
+#[no_mangle]
+pub unsafe extern "C" fn import_zcash_multi_sig_wallet_by_ur(
+    ur: PtrUR,
+    network: NetworkType,
+) -> *mut ZcashMultiSigWallet {
+    let bytes = extract_ptr_with_type!(ur, Bytes);
+    let Ok(descriptor) = alloc::string::String::from_utf8(bytes.get_bytes()) else {
+        return core::ptr::null_mut();
+    };
+    match wallet::import_wallet_from_descriptor(
+        &Network::from(network),
+        String::new(),
+        String::new(),
+        &descriptor,
+    ) {
         Ok(inner) => Box::into_raw(Box::new(ZcashMultiSigWallet { inner })),
         Err(_) => core::ptr::null_mut(),
     }
@@ -130,6 +160,23 @@ pub unsafe extern "C" fn zcash_multi_sig_wallet_policy(
     *threshold = wallet.inner.threshold();
     *total = wallet.inner.total().min(u8::MAX as usize) as u8;
     true
+}
+
+/// Whether the seed holds one of the wallet’s participant keys.
+///
+/// A wallet the device is not part of could never be signed for, so the import screen
+/// asks this before storing one rather than letting the user find out when signing fails.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_wallet_contains_seed(
+    wallet: Ptr<ZcashMultiSigWallet>,
+    seed: PtrBytes,
+    seed_len: u32,
+) -> bool {
+    let Some(wallet) = wallet.as_ref() else {
+        return false;
+    };
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    wallet.inner.contains_seed(seed).unwrap_or(false)
 }
 
 #[no_mangle]

@@ -22,6 +22,7 @@
 #ifdef CYPHERPUNK_VERSION
 #include "gui_zcash_batch_widgets.h"
 #include "gui_scan_widgets.h"
+#include "gui_zcash_import_multisig_widgets.h"
 #endif
 
 // The order of the enumeration must be guaranteed
@@ -110,6 +111,9 @@ void handleURResult(URParseResult *urResult, URParseMultiResult *urMultiResult, 
     case ZcashBatchTx:
         GuiSetZcashBatchUrData(urResult, urMultiResult, is_multi);
         break;
+    case ZcashMultisigWalletImport:
+        GuiSetZcashMultisigWalletDataByQRCode(urResult, urMultiResult, is_multi);
+        break;
 #endif
 #ifdef BTC_ONLY
     case MultisigWalletImport:
@@ -132,6 +136,7 @@ void handleURResult(URParseResult *urResult, URParseMultiResult *urMultiResult, 
 #endif
 #ifdef CYPHERPUNK_VERSION
             || urViewType.viewType == ZcashBatchTx
+            || urViewType.viewType == ZcashMultisigWalletImport
 #endif
 #ifdef BTC_ONLY
             || urViewType.viewType == MultisigWalletImport

@@ -88,6 +88,9 @@ typedef enum {
     ERR_EXPORT_FILE_TO_MICRO_CARD_FAILED,
     ERR_SIGN_MESSAGE_INVALID_CHARACTERS,
 
+    /// The imported multi-sig wallet holds none of this device's keys.
+    ERR_MULTISIG_WALLET_NOT_MY_WALLET,
+
     ERR_ZCASH_INVALID_ACCOUNT_INDEX,
 
     ERR_AR_NOT_SETUP,

@@ -365,6 +365,13 @@ void *GuiCreateErrorCodeWindow(int32_t errCode, lv_obj_t **param, ErrorWindowCal
         titleText = _("multisig_import_wallet_exist");
         descText = _("multisig_import_wallet_exist_desc");
         break;
+    case ERR_MULTISIG_WALLET_NOT_MY_WALLET:
+        // These strings say exactly the right thing but carry a Bitcoin-specific ID.
+        // Renaming them means regenerating lv_i18n.c from data.csv, which is its own
+        // pass; reusing them here beats inventing seven translations.
+        titleText = _("rust_error_bitcoin_not_my_multisig_wallet");
+        descText = _("rust_error_bitcoin_not_my_multisig_wallet_desc");
+        break;
     case ERR_INVALID_QRCODE:
         titleText = _("scan_qr_code_error_invalid_qrcode");
         descText = _("scan_qr_code_error_invalid_qrcode_desc");

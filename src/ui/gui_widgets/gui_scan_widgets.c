@@ -170,6 +170,14 @@ void GuiScanResult(bool result, void *param)
             }
 #endif
 
+#ifdef CYPHERPUNK_VERSION
+            if (g_qrcodeViewType == ZcashMultisigWalletImport) {
+                GuiCloseCurrentWorkingView();
+                GuiFrameOpenView(&g_zcashImportMultisigView);
+                return;
+            }
+#endif
+
 #ifdef BTC_ONLY
             if (g_qrcodeViewType == MultisigWalletImport) {
                 GuiCloseCurrentWorkingView();

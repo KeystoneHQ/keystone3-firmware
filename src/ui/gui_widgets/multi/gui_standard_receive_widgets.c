@@ -1206,8 +1206,8 @@ static void ModelGetAddress(uint32_t index, AddressDataItem_t *item)
             char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
             if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) == SUCCESS_CODE && ufvk[0] != '\0') {
                 result = g_zcashAddressType == ZCASH_ADDRESS_LEGACY ?
-                         generate_zcash_transparent_address(ufvk, index) :
-                         generate_zcash_default_address(ufvk);
+                         generate_zcash_transparent_address(ufvk, index, MainNet) :
+                         generate_zcash_default_address(ufvk, MainNet);
             }
             memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
         }

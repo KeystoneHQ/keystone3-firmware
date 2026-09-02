@@ -44,6 +44,7 @@ use super::structs::{ParsedFrom, ParsedPczt, ParsedTo, ParsedTransparent};
 #[cfg(feature = "cypherpunk")]
 use super::ShieldedPool;
 use crate::errors::ZcashError;
+use crate::multi_sig::MultiSigWallet;
 
 const ZEC_DIVIDER: u32 = 100_000_000;
 
@@ -270,6 +271,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
     ufvk: &UnifiedFullViewingKey,
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
 ) -> Result<ParsedPczt, ZcashError> {
     super::validate_supported_pczt(pczt)?;
@@ -311,7 +313,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     };
     verifier
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, multi_sig, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -326,6 +328,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
 pub(crate) fn parse_pczt_cypherpunk_with_checked_shielded<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
     parsed_orchard: Option<ParsedOrchard>,
     parsed_ironwood: Option<ParsedOrchard>,
@@ -336,7 +339,7 @@ pub(crate) fn parse_pczt_cypherpunk_with_checked_shielded<P: consensus::Paramete
     // Parse the remaining transparent rows.
     Verifier::new(pczt.clone())
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, multi_sig, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -398,7 +401,7 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
 
     Verifier::new(pczt.clone())
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, None, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -444,11 +447,12 @@ fn reject_unsupported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
 fn parse_transparent<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
     transparent: &transparent::pczt::Bundle,
 ) -> Result<Option<ParsedTransparent>, ZcashError> {
     let mut parsed_transparent = ParsedTransparent::new(vec![], vec![]);
     transparent.inputs().iter().try_for_each(|input| {
-        let parsed_from = parse_transparent_input(params, seed_fingerprint, input)?;
+        let parsed_from = parse_transparent_input(params, seed_fingerprint, multi_sig, input)?;
         parsed_transparent.add_from(parsed_from);
         Ok::<_, ZcashError>(())
     })?;
@@ -467,6 +471,7 @@ fn parse_transparent<P: consensus::Parameters>(
 fn parse_transparent_input<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
+    _multi_sig: Option<&MultiSigWallet>,
     input: &transparent::pczt::Input,
 ) -> Result<ParsedFrom, ZcashError> {
     let script = input.script_pubkey().clone();

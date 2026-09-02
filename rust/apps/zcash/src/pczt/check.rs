@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::{format, string::ToString};
 
 use crate::errors::ZcashError;
+use crate::multi_sig::MultiSigWallet;
 
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::{
@@ -189,6 +190,7 @@ pub fn check_pczt_transparent<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
@@ -201,6 +203,7 @@ pub fn check_pczt_transparent<P: consensus::Parameters>(
                 seed_fingerprint,
                 account_index,
                 xpub,
+                multi_sig,
                 bundle,
                 check_sfp,
             )
@@ -219,19 +222,34 @@ fn check_transparent<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
+    multi_sig: Option<&MultiSigWallet>,
     bundle: &transparent::pczt::Bundle,
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
     let mut has_my_input = false;
     bundle.inputs().iter().try_for_each(|input| {
-        let _has = check_transparent_input(params, seed_fingerprint, account_index, xpub, input)?;
+        let _has = check_transparent_input(
+            params,
+            seed_fingerprint,
+            account_index,
+            xpub,
+            multi_sig,
+            input,
+        )?;
         if _has {
             has_my_input = true;
         }
         Ok::<_, ZcashError>(())
     })?;
     bundle.outputs().iter().try_for_each(|output| {
-        check_transparent_output(params, seed_fingerprint, account_index, xpub, output)?;
+        check_transparent_output(
+            params,
+            seed_fingerprint,
+            account_index,
+            xpub,
+            multi_sig,
+            output,
+        )?;
         Ok::<_, ZcashError>(())
     })?;
     if check_sfp && !has_my_input {
@@ -245,6 +263,7 @@ fn check_transparent_input<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
+    _multi_sig: Option<&MultiSigWallet>,
     input: &transparent::pczt::Input,
 ) -> Result<bool, ZcashError> {
     let script = input.script_pubkey().clone();
@@ -287,6 +306,7 @@ fn check_transparent_output<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
+    _multi_sig: Option<&MultiSigWallet>,
     output: &transparent::pczt::Output,
 ) -> Result<(), ZcashError> {
     let script = output.script_pubkey().clone();

@@ -158,6 +158,8 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
         &ufvk_text,
         seed_fingerprint,
         account_index,
+        // No multi-sig wallet is plumbed through the FFI yet.
+        None,
     ) {
         Ok(normalized) => {
             *checked_pczt = ZcashCheckedPczt::new(normalized, network).c_ptr();
@@ -240,6 +242,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
         bytes,
         &ufvk_text,
         seed_fingerprint,
+        None,
     ) {
         Ok(pczt) => TransactionParseResult::success(DisplayPczt::from(&pczt).c_ptr()).c_ptr(),
         Err(e) => TransactionParseResult::from(e).c_ptr(),
@@ -473,6 +476,7 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
             &check_ctx,
             seed_fingerprint,
             account_index,
+            None,
         ) {
             Ok((normalized, parsed, migration_summary, checked_signability)) => {
                 let pczt = match Pczt::parse(&normalized) {

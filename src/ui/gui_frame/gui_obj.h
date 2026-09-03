@@ -71,6 +71,7 @@ typedef int32_t(*GuiEventProcessFunc)(void *self, uint16_t usEvent, void *param,
     add(SCREEN_ZCASH_NETWORK)                   \
     add(SCREEN_BOOT_UPDATE)                     \
     add(SCREEN_ZCASH_IMPORT_MULTISIG)           \
+    add(SCREEN_ZCASH_MULTISIG_KEY)              \
 
 typedef enum {
     SCREEN_INVALID = -1,

@@ -121,6 +121,9 @@ static void GetAttentionText(char* text);
 
 static void CloseAttentionHandler(lv_event_t *e);
 static void MoreHandler(lv_event_t *e);
+#ifdef CYPHERPUNK_VERSION
+static void ZcashMultisigKeyHandler(lv_event_t *e);
+#endif
 static void TutorialHandler(lv_event_t *e);
 #ifdef CYPHERPUNK_VERSION
 static void ZcashNetworkHandler(lv_event_t *e);
@@ -578,10 +581,10 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
 #ifdef CYPHERPUNK_VERSION
     bool zcash = g_chainCard == HOME_WALLET_CARD_ZEC;
     // Address settings and verification both need a viewing key, which a mnemonic
-    // Zcash does not support has no way to produce; the network choice stands
-    // either way.
+    // Zcash does not support has no way to produce; the other rows stand either
+    // way.
     bool verifiable = IsZcashReceive();
-    rows += (zcash ? 1 : 0) + (verifiable ? 2 : 0);
+    rows += (zcash ? 2 : 0) + (verifiable ? 2 : 0);
 #endif
     g_standardReceiveWidgets.moreCont =
         GuiCreateHintBox(rows * MORE_ROW_HEIGHT + MORE_BOX_PADDING);
@@ -591,6 +594,8 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
     int row = 0;
 #ifdef CYPHERPUNK_VERSION
     if (zcash) {
+        CreateMoreRow(cont, row++, &imgTutorial, ZcashMultisigKeyHandler,
+                      _("multi_signature_title"));
         CreateMoreRow(cont, row++, &imgTutorial, ZcashNetworkHandler,
                       _("wallet_profile_network_title"));
     }
@@ -1096,6 +1101,12 @@ static void ZcashNetworkHandler(lv_event_t *e)
     GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
     GuiFrameOpenView(&g_zcashNetworkView);
 }
+
+static void ZcashMultisigKeyHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
+    GuiFrameOpenView(&g_zcashMultisigKeyView);
+}
 #endif
 
 static void MoreHandler(lv_event_t *e)
@@ -1175,8 +1186,9 @@ static bool IsAccountSwitchable()
 static bool HasMoreBtn()
 {
 #ifdef CYPHERPUNK_VERSION
-    // Zcash is the only chain with anything to put in this menu: it is the only one that
-    // runs on more than one network.
+    // Zcash is the only chain with anything to put in this menu: the device’s own ZIP 48
+    // participant key, and the network it runs on — it is the only one here that runs on
+    // more than one.
     return g_chainCard == HOME_WALLET_CARD_ZEC;
 #else
     return false;

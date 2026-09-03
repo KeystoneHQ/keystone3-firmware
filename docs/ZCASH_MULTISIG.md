@@ -41,6 +41,11 @@ zz init --identity ../zip48-wallet/dev-key.txt --new
 zz derive-account --identity ../zip48-wallet/dev-key.txt
 ```
 
+The device gives you its own expression under **Receive → ⋯ → Multi-Signature**, as a QR
+code and as text. That screen asks for your password, because the key is derived from the
+seed. On real hardware it is the only way to get this device's key, since the seed cannot
+leave it.
+
 Collect every participant’s `KEY_INFO` expression and assemble the wallet. What you want
 out of it is the [BIP 389] multipath descriptor:
 
@@ -127,10 +132,6 @@ zd pczt send
 
 ## What is deliberately not here yet
 
-- A screen showing this device’s own `KEY_INFO` expression. The firmware can produce it
-  (`zcash_multi_sig_key_info`), but nothing displays it yet, so for now take it from
-  `zd zip48 derive-account` against the same seed. On real hardware, where the seed
-  cannot leave the device, that screen is what makes joining a wallet possible at all.
 - Importing from a microSD card. Files for the simulated card go in
   `ui_simulator/assets/sd/` when that lands.
 - Renaming a wallet: an imported wallet is named after its policy, e.g. `2-of-2`.

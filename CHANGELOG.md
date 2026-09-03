@@ -4,7 +4,7 @@
 
 ### What's new
 
-1. Added support for Zcash transparent multi-sig wallets, following ZIP 48
+1. Added support for Zcash transparent multi-sig wallets, following ZIP 48. Import a wallet by scanning its BIP 389 descriptor, then review and sign P2SH spends from it.
 2. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, and the choice survives a reboot.
 
 

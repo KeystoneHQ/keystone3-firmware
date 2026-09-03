@@ -986,6 +986,51 @@ mod tests {
         );
     }
 
+    /// The whole flow a reviewer needs to see work: check the PCZT against the imported
+    /// wallet, then sign it, and confirm a signature landed on the P2SH input.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn a_p2sh_spend_checks_then_signs() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MainNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        let signed = crate::sign_checked_pczt(
+            &MainNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        // The device holds one key of a 2-of-2, so it contributes exactly its own
+        // signature; the coordinator collects the rest.
+        let signed = Pczt::parse(&signed).expect("signed PCZT parses");
+        let mut signature_count = 0;
+        Verifier::new(signed)
+            .with_transparent(|bundle| {
+                signature_count = bundle.inputs()[0].partial_signatures().len();
+                Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
+            })
+            .expect("signed PCZT has a transparent bundle");
+        assert_eq!(
+            signature_count, 1,
+            "our participant key should have signed the P2SH input"
+        );
+    }
+
     #[cfg(feature = "cypherpunk")]
     #[test]
     fn check_rejects_a_p2sh_output_claiming_a_legacy_derivation() {

@@ -215,6 +215,45 @@ mod tests {
     }
 
     #[test]
+    fn our_key_info_expression_is_what_the_wallet_is_built_from() {
+        use crate::multi_sig::key_info_expression;
+
+        let params = MainNetwork;
+        // A wallet assembled from the expression this device publishes must be one it can
+        // then recognize as its own — otherwise a user could never join a wallet.
+        let ours = key_info_expression(&params, &[7u8; 32], 0).unwrap();
+        let theirs = key_info_expression(&params, &[9u8; 32], 0).unwrap();
+        let wallet = MultiSigWallet::from_key_info_expressions(
+            &params,
+            "test".into(),
+            "keystone".into(),
+            2,
+            &[ours, theirs],
+        )
+        .unwrap();
+        assert!(wallet.contains_seed(&[7u8; 32]).unwrap());
+    }
+
+    #[test]
+    fn key_info_expressions_differ_by_network_and_account() {
+        use crate::multi_sig::key_info_expression;
+
+        let main = key_info_expression(&MainNetwork, &[7u8; 32], 0).unwrap();
+        assert_ne!(main, key_info_expression(&TestNetwork, &[7u8; 32], 0).unwrap());
+        assert_ne!(main, key_info_expression(&MainNetwork, &[7u8; 32], 1).unwrap());
+    }
+
+    /// A seed buffer the keystore never filled is all zeros. Handing out a key for it
+    /// would give a coordinator a participant nobody can sign for.
+    #[test]
+    fn no_key_info_for_a_trivial_seed() {
+        use crate::multi_sig::key_info_expression;
+
+        assert!(key_info_expression(&MainNetwork, &[0u8; 64], 0).is_err());
+        assert!(key_info_expression(&TestNetwork, &[0xffu8; 64], 0).is_err());
+    }
+
+    #[test]
     fn a_wallet_recognizes_a_participant_seed() {
         let params = MainNetwork;
         let wallet = wallet_2_of_2(&params);

@@ -127,8 +127,10 @@ zd pczt send
 
 ## What is deliberately not here yet
 
-- Exporting this device’s `KEY_INFO` expression from the device. For now take it from
-  `zd zip48 derive-account` against the same seed.
+- A screen showing this device’s own `KEY_INFO` expression. The firmware can produce it
+  (`zcash_multi_sig_key_info`), but nothing displays it yet, so for now take it from
+  `zd zip48 derive-account` against the same seed. On real hardware, where the seed
+  cannot leave the device, that screen is what makes joining a wallet possible at all.
 - Importing from a microSD card. Files for the simulated card go in
   `ui_simulator/assets/sd/` when that lands.
 - Renaming a wallet: an imported wallet is named after its policy, e.g. `2-of-2`.

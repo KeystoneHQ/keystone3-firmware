@@ -67,6 +67,25 @@ pub unsafe extern "C" fn import_zcash_multi_sig_wallet(
     }
 }
 
+/// This device's own participant key, as a BIP 388 `KEY_INFO` expression.
+///
+/// What a user hands a coordinator so it can build a wallet that includes this device.
+/// Takes the seed because ZIP 48 keys live under `m/48'`, outside anything the Zcash UFVK
+/// covers.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_key_info(
+    seed: PtrBytes,
+    seed_len: u32,
+    account: u32,
+    network: NetworkType,
+) -> *mut SimpleResponse<c_char> {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    match app_zcash::multi_sig::key_info_expression(&Network::from(network), seed, account) {
+        Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
 /// Reads a wallet from a scanned `ur:bytes` carrying the descriptor.
 ///
 /// The registry `Bytes` type is not exported to C, so the UR pointer comes back here

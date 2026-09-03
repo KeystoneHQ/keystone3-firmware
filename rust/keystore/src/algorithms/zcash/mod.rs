@@ -133,7 +133,9 @@ pub fn derive_ufvk<P: consensus::Parameters>(
         .map_err(|e| KeystoreError::DerivationError(e.to_string()))
 }
 
-fn ensure_non_trivial_seed(seed: &[u8]) -> Result<()> {
+/// Refuses a seed the keystore never filled — what a zeroed or erased buffer holds,
+/// rather than anything a mnemonic produces.
+pub fn ensure_non_trivial_seed(seed: &[u8]) -> Result<()> {
     ensure_valid_seed(seed)
 }
 

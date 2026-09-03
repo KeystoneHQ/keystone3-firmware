@@ -20,6 +20,7 @@ use core::num::NonZeroU8;
 use zcash_vendor::{
     transparent::zip48,
     zcash_protocol::consensus::{self, NetworkConstants},
+    zip32,
 };
 
 use crate::ZcashError;
@@ -61,6 +62,25 @@ pub fn zip_48_path<P: consensus::Parameters>(params: &P, account: u32) -> String
         account,
         ZIP_48_P2SH_SCRIPT_TYPE
     )
+}
+
+/// This device’s own participant key, as a BIP 388 `KEY_INFO` expression.
+///
+/// This is what a user contributes to a coordinator building a multi-sig wallet. It is
+/// derived from the seed because ZIP 48 keys live under `m/48'`, outside anything the
+/// Zcash UFVK covers — so a device that could not produce this could never join a wallet.
+pub fn key_info_expression<P: consensus::Parameters>(
+    params: &P,
+    seed: &[u8],
+    account: u32,
+) -> Result<String, ZcashError> {
+    keystore::algorithms::zcash::ensure_non_trivial_seed(seed)
+        .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?;
+    let account = zip32::AccountId::try_from(account)
+        .map_err(|_| ZcashError::InvalidDataError("invalid account index".to_string()))?;
+    zip48::AccountPrivKey::from_seed(params, seed, account)
+        .map(|key| key.to_account_pubkey().key_info_expression(params))
+        .map_err(|e| ZcashError::MultiSigWalletCreateError(format!("{e:?}")))
 }
 
 /// A ZIP 48 P2SH multi-sig wallet as the device holds it.

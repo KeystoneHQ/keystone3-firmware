@@ -10,6 +10,7 @@
 #include "gui_setup_widgets.h"
 #include "account_manager.h"
 #include "flash_address.h"
+#include "version.h"
 
 #define MAX_FILE_CONTENT_LEN 1000000
 #define MAX_FILE_SIZE_LIST (1024 * 256)
@@ -164,7 +165,8 @@ int FatfsFileCopy(const TCHAR* source, const TCHAR* dest)
     bool sourceOpen = false, destOpen = false;
     uint8_t *data = NULL;
     uint8_t oldPercent = 0;
-    const bool isSdUpdate = strcmp(source, "0:/keystone3.bin") == 0 && strcmp(dest, "1:/keystone3.bin") == 0;
+    const bool isSdUpdate = strcmp(source, SD_CARD_OTA_BIN_PATH) == 0
+                            && strcmp(dest, INTERNAL_STORAGE_OTA_BIN_PATH) == 0;
     uint8_t sourceHead[SD_OTA_HEADER_BYTES];
 
     printf("file copy from %s to %s\n", source, dest);
@@ -210,7 +212,7 @@ int FatfsFileCopy(const TCHAR* source, const TCHAR* dest)
         g_otaCopyWriter = osThreadGetId();
     }
     while (copyOffset < fileSize) {
-        if (strcmp(source, "0:/keystone3.bin") == 0 && !SdCardInsert()) {
+        if (strcmp(source, SD_CARD_OTA_BIN_PATH) == 0 && !SdCardInsert()) {
             res = FR_NOT_READY;
             break;
         }

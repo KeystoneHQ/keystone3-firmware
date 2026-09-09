@@ -1,4 +1,5 @@
 #include "service_file_trans.h"
+#include "version.h"
 #include "stdio.h"
 #include "protocol_codec.h"
 #include "string.h"
@@ -39,7 +40,6 @@
 #define MAX_FILE_SIZE               (8 * 1024 * 1024)       // update max file size
 #define MAX_FILE_NAME_LENGTH        32
 #define FILE_TRANS_TIME_OUT         10000
-#define DEFAULT_FILE_NAME           "keystone3.bin"
 
 #define CHECK_POINTER(ptr) do { \
     if ((ptr) == NULL) { \
@@ -129,7 +129,7 @@ static int ValidateAndSetFileName(Tlv_t *tlvArray, FileTransInfo_t *fileTransInf
         return -1;
     }
 
-    if (strcmp("keystone3.bin", tlvArray->pValue) != 0) {
+    if (strcmp(OTA_BIN_FILE_NAME, tlvArray->pValue) != 0) {
         return -1;
     }
     int written = snprintf(fileTransInfo->fileName, MAX_FILE_NAME_LENGTH + 3, "1:%s", (const char *)tlvArray->pValue);

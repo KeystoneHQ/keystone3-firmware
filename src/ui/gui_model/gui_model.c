@@ -1927,7 +1927,7 @@ static int32_t ModelUpdateBoot(const void *inData, uint32_t inDataLen)
     if (g_walletOperationAborted) {
         return ERR_GENERAL_FAIL;
     }
-#ifdef BUILD_PRODUCTION
+#if defined(BUILD_PRODUCTION) && !defined(FORGEBOX)
     osDelay(1000);
     SetPageLockScreen(false);
     int32_t ret = UpdateBootFromFlash();

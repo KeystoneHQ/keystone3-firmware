@@ -1,4 +1,6 @@
-#ifdef BUILD_PRODUCTION
+// Writing the boot area is the one thing ForgeBox says can brick the device,
+// so on ForgeBox this compiles to nothing at all — see `NeedUpdateBoot`.
+#if defined(BUILD_PRODUCTION) && !defined(FORGEBOX)
 #include "define.h"
 #include "mhscpu.h"
 #include "user_fatfs.h"

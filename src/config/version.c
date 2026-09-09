@@ -86,7 +86,9 @@ void GetBootVersionNumber(char *version)
 #ifndef COMPILE_SIMULATOR
 bool NeedUpdateBoot(void)
 {
-#ifndef BUILD_PRODUCTION
+// On ForgeBox the boot area belongs to the device: it is documented as
+// unwritable, and `UpdateBootFromFlash` is not compiled in at all.
+#if !defined(BUILD_PRODUCTION) || defined(FORGEBOX)
     return false;
 #endif
     uint32_t major, minor, build;

@@ -37,6 +37,16 @@ if(BUILD_PRODUCTION)
     set(BUILD_ENVIRONMENT "PRODUCTION")
 endif()
 
+# Which device the image is for. Orthogonal to BUILD_VARIANT, which says which
+# coins it supports, and to BUILD_ENVIRONMENT.
+if(FORGEBOX)
+    set(BUILD_DEVICE "FORGEBOX")
+    add_compile_definitions(FORGEBOX)
+else()
+    set(BUILD_DEVICE "KEYSTONE3")
+endif()
+message(STATUS "build device: " ${BUILD_DEVICE})
+
 set(CMAKE_C_FLAGS_DEBUG "-O0 -g2 -ggdb")
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 

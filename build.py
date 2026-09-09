@@ -54,6 +54,8 @@ def build_firmware(environment, options, bin_type):
         if option == "simulator":
             cmd += ' -DBUILD_TYPE=Simulator'
             cmd += ' -DCMAKE_BUILD_TYPE=Debug'
+        if option == "forgebox":
+            cmd += ' -DFORGEBOX=true'
         # add more option here.
 
     cmd += " -DRU_SUPPORT=true"

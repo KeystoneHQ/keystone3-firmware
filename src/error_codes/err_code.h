@@ -100,6 +100,11 @@ typedef enum {
     ERR_GD25_BUSY_TIMEOUT,
     ERR_GD25_LOCK,
     ERR_INVALID_PSBT_FILE,
+
+    /// The wallet list would no longer fit its flash region. Distinct from the
+    /// count limit: descriptors vary in length, so the region can fill first.
+    ERR_MULTISIG_WALLET_NO_ROOM,
+
     ERR_END,
 } Error_Code;
 

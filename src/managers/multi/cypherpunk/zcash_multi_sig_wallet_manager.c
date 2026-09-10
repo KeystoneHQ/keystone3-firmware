@@ -62,7 +62,12 @@ static char *DupString(const char *value)
     return copy;
 }
 
-static void SaveToFlash(uint8_t accountIndex)
+/// Serializes the wallet list and persists it, secure-element hash first.
+///
+/// Returns `SUCCESS_CODE`, or an error having written nothing — in which case the
+/// caller must undo whatever it changed in `g_wallets`, since flash still holds the
+/// previous list.
+static int32_t SaveToFlash(uint8_t accountIndex)
 {
     ASSERT(accountIndex < 3);
     uint32_t addr = WalletFlashAddress(accountIndex);
@@ -84,7 +89,18 @@ static void SaveToFlash(uint8_t accountIndex)
     cJSON_Delete(rootJson);
 
     uint32_t size = strlen(retStr);
-    ASSERT(size < SPI_FLASH_SIZE_USER1_MULTI_SIG_DATA - 4);
+    // `MAX_ZCASH_MULTI_SIG_WALLET_NUMBER` descriptors at
+    // `ZCASH_MULTI_SIG_DESCRIPTOR_MAX_LEN` are several times this region, so the count
+    // limit does not bound the list — a few long descriptors reach the ceiling first.
+    // Refusing the write leaves the stored list intact and lets the caller say so;
+    // asserting here would reset the device instead.
+    if (size >= SPI_FLASH_SIZE_USER1_MULTI_SIG_DATA - 4) {
+        printf("zcash multisig wallet list needs %lu bytes, region holds %lu\r\n",
+               (unsigned long)size,
+               (unsigned long)(SPI_FLASH_SIZE_USER1_MULTI_SIG_DATA - 4));
+        EXT_FREE(retStr);
+        return ERR_MULTISIG_WALLET_NO_ROOM;
+    }
 
     // The secure element hash goes first, and nothing is erased until it
     // lands. Writing flash first leaves a window where the region holds a list
@@ -98,7 +114,7 @@ static void SaveToFlash(uint8_t accountIndex)
     if (hashRet != SUCCESS_CODE) {
         printf("set zcash multisig hash failed, not writing wallets\r\n");
         EXT_FREE(retStr);
-        return;
+        return hashRet;
     }
 
     for (uint32_t eraseAddr = addr;
@@ -110,6 +126,7 @@ static void SaveToFlash(uint8_t accountIndex)
     int len = Gd25FlashWriteBuffer(addr + 4, (uint8_t *)retStr, size);
     ASSERT(len == size);
     EXT_FREE(retStr);
+    return SUCCESS_CODE;
 }
 
 int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex)
@@ -183,20 +200,30 @@ int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex)
 }
 
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *descriptor,
-        NetworkType network)
+        NetworkType network, int32_t *error)
 {
+    int32_t ignored = SUCCESS_CODE;
+    if (error == NULL) {
+        error = &ignored;
+    }
+    *error = SUCCESS_CODE;
+
     if (name == NULL || descriptor == NULL) {
+        *error = ERR_MULTISIG_WALLET_CONFIG_INVALID;
         return NULL;
     }
     if (g_walletCount >= MAX_ZCASH_MULTI_SIG_WALLET_NUMBER) {
+        *error = ERR_MULTISIG_WALLET_NO_ROOM;
         return NULL;
     }
     // Reject anything that is not a wallet we could actually use, so the list cannot
     // fill up with entries that fail only later, on the signing screen.
     if (!is_zcash_multi_sig_wallet_descriptor((PtrString)descriptor, network)) {
+        *error = ERR_MULTISIG_WALLET_CONFIG_INVALID;
         return NULL;
     }
     if (ZcashMultiSigWalletByDescriptor(descriptor) != NULL) {
+        *error = ERR_MULTISIG_WALLET_EXIST;
         return NULL;
     }
 
@@ -206,7 +233,14 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *
     g_wallets[g_walletCount].network = network;
     g_walletCount++;
 
-    SaveToFlash(GetCurrentAccountIndex());
+    // Flash still holds the previous list, so a failure here has to undo the append —
+    // otherwise the wallet works until the next unlock and then silently vanishes.
+    *error = SaveToFlash(GetCurrentAccountIndex());
+    if (*error != SUCCESS_CODE) {
+        g_walletCount--;
+        FreeItem(&g_wallets[g_walletCount]);
+        return NULL;
+    }
     if (g_currentWallet < 0) {
         ZcashMultiSigWalletSetCurrent(0);
     }
@@ -229,8 +263,10 @@ bool ZcashMultiSigWalletDelete(const char *descriptor)
         if (g_currentWallet >= g_walletCount) {
             g_currentWallet = g_walletCount > 0 ? 0 : -1;
         }
-        SaveToFlash(GetCurrentAccountIndex());
-        return true;
+        // A shorter list cannot outgrow the region, so this only fails if the secure
+        // element does. The wallet is gone from this session either way; false says it
+        // will be back after the next unlock, because flash still holds the old list.
+        return SaveToFlash(GetCurrentAccountIndex()) == SUCCESS_CODE;
     }
     return false;
 }

@@ -31,11 +31,16 @@ typedef struct ZcashMultiSigWalletItem {
 int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex);
 
 /// Stores a wallet and persists the list. Returns NULL when the descriptor does not
-/// parse, names a wallet already stored, or the list is full.
+/// parse, names a wallet already stored, or there is no room for it.
+///
+/// `error` (may be NULL) says which: `ERR_MULTISIG_WALLET_CONFIG_INVALID`,
+/// `ERR_MULTISIG_WALLET_EXIST`, or `ERR_MULTISIG_WALLET_NO_ROOM` — the last covering
+/// both the count limit and a list too long for its flash region.
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *descriptor,
-        NetworkType network);
+        NetworkType network, int32_t *error);
 
-/// Removes a wallet by descriptor and persists the list.
+/// Removes a wallet by descriptor and persists the list. False when no wallet matched,
+/// or when the removal could not be persisted and so will not survive a reboot.
 bool ZcashMultiSigWalletDelete(const char *descriptor);
 
 int ZcashMultiSigWalletCount(void);

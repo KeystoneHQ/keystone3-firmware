@@ -372,6 +372,13 @@ void *GuiCreateErrorCodeWindow(int32_t errCode, lv_obj_t **param, ErrorWindowCal
         titleText = _("rust_error_bitcoin_not_my_multisig_wallet");
         descText = _("rust_error_bitcoin_not_my_multisig_wallet_desc");
         break;
+    case ERR_MULTISIG_WALLET_NO_ROOM:
+        // Same reuse as above: "Multisig Limit Reached" is what the import screen
+        // already shows when the count is reached, and running out of flash is the
+        // same thing from the user's side.
+        titleText = _("manage_multi_wallet_add_limit_title");
+        descText = _("manage_multi_wallet_add_limit_desc");
+        break;
     case ERR_INVALID_QRCODE:
         titleText = _("scan_qr_code_error_invalid_qrcode");
         descText = _("scan_qr_code_error_invalid_qrcode_desc");

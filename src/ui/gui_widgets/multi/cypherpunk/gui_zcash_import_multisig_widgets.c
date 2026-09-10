@@ -207,15 +207,17 @@ void GuiZcashImportMultisigVerifyPasswordSuccess(void)
     char name[ZCASH_MULTI_SIG_NAME_MAX_LEN] = {0};
     DefaultWalletName(name, sizeof(name));
     SimpleResponse_c_char *descriptor = WalletDescriptor();
+    int32_t addError = ERR_MULTISIG_WALLET_CONFIG_INVALID;
     bool stored = descriptor != NULL && descriptor->error_code == 0 &&
-                  ZcashMultiSigWalletAdd(name, descriptor->data, GetZcashNetworkType()) != NULL;
+                  ZcashMultiSigWalletAdd(name, descriptor->data, GetZcashNetworkType(),
+                                         &addError) != NULL;
     if (descriptor != NULL) {
         free_simple_response_c_char(descriptor);
     }
     if (!stored) {
         GuiDeleteKeyboardWidget(g_keyboardWidget);
-        g_noticeWindow = GuiCreateErrorCodeWindow(ERR_MULTISIG_WALLET_CONFIG_INVALID,
-                         &g_noticeWindow, (ErrorWindowCallback)GuiCloseCurrentWorkingView);
+        g_noticeWindow = GuiCreateErrorCodeWindow(addError, &g_noticeWindow,
+                         (ErrorWindowCallback)GuiCloseCurrentWorkingView);
         return;
     }
 

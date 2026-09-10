@@ -63,6 +63,9 @@ typedef struct __Atecc608bConfig_t {
 #pragma pack()
 
 void Atecc608bInit(void);
+#ifdef FORGEBOX
+bool ForgeBoxAtecc608bBindFailed(void);
+#endif
 int32_t Atecc608bGetRng(uint8_t *rngArray, uint32_t num);
 int32_t Atecc608bEncryptWrite(uint8_t slot, uint8_t block, const uint8_t *data);
 int32_t Atecc608bEncryptRead(uint8_t slot, uint8_t block, uint8_t *data);
@@ -73,10 +76,14 @@ int32_t Atecc608bDeriveKey(uint8_t slot, const uint8_t *authKey);
 int32_t Atecc608bKdfNoAuth(uint8_t slot, const uint8_t *inData, uint32_t inLen, uint8_t *outData);
 int32_t Atecc608bDeriveKeyNoAuth(uint8_t slot);
 // gen-2 config manifest writer + blank-chip bootstrap — run on a BLANK chip only.
+#ifndef FORGEBOX
 int32_t Atecc608bWriteConfigGen2(void);
+#endif
 // **********
 int32_t Atecc608bGenDevicePubkey(uint8_t* pubkey);
 int32_t Atecc608bSignMessageWithDeviceKey(uint8_t *messageHash, uint8_t *signature);
+#ifndef FORGEBOX
 void Atecc608bTest(int argc, char *argv[]);
+#endif
 
 #endif

@@ -25,6 +25,15 @@
 #define CHECK_ATECC608B_RET(content, ret)   {if (ret != ATCA_SUCCESS) {printf("%s err,0x%X\r\n", content, (unsigned int)(ret)); break; }}
 
 static int32_t Atecc608bBinding(void);
+#ifdef FORGEBOX
+static bool g_bindFailed = false;
+
+/// @brief Whether the 608B declined to bind. See `Atecc608bBinding`.
+bool ForgeBoxAtecc608bBindFailed(void)
+{
+    return g_bindFailed;
+}
+#endif
 static void GetIoProtectKey(uint8_t *ioProtectKey);
 static void GetAuthKey(uint8_t *authKey);
 static void GetEncryptKey(uint8_t *encryptKey);
@@ -316,11 +325,22 @@ static int32_t Atecc608bBinding(void)
         } else {
             //OTP key doesn't exist
             if (!isLock) {
+#ifdef FORGEBOX
+                // `Atecc608bWriteConfigGen2` ends in `atcab_lock_config_zone`
+                // and `atcab_lock_data_zone`, both one-way in silicon. Binding
+                // a blank chip would permanently make a ForgeBox’s 608B a
+                // Keystone gen-2 part keyed to this MCU’s OTP. A ForgeBox that
+                // reaches here is not a device we know how to provision, so
+                // say so and let `SeManagerInit` report it.
+                printf("err,608b blank; not provisioning on ForgeBox\r\n");
+                ret = ERR_ATECC608B_BIND;
+#else
                 // first binding logic
                 TrngGet(keys, sizeof(keys));
                 WriteOtpData(OTP_ADDR_ATECC608B, keys, sizeof(keys));
                 //  return 0 for writing config successfully
                 ret = Atecc608bWriteConfigGen2();
+#endif
             } else {
                 printf("err,OTP key doesn't exist,SE lock\r\n");
                 ret = ERR_ATECC608B_BIND;
@@ -329,7 +349,14 @@ static int32_t Atecc608bBinding(void)
     } while (0);
     CLEAR_ARRAY(keys);
 
+#ifdef FORGEBOX
+    // Not asserting: the ForgeBox branches above deliberately decline to bind,
+    // and `assert` here is `while (1)` with a blank screen. Carry the failure
+    // to `SeManagerInit`, which reports what the secure elements actually are.
+    g_bindFailed = (ret != SUCCESS_CODE);
+#else
     assert(ret == 0);
+#endif
     return ret;
 #endif
 }
@@ -512,6 +539,10 @@ static const uint16_t g_gen2KeyConfig[16] = {
 ///        and before any limited-use op, else the affected keys become unusable) -> shared keys
 ///        0/1/2 + genkey 14 -> lock_data.
 /// @return err code.
+#ifndef FORGEBOX
+// Ends in `atcab_lock_config_zone` / `atcab_lock_data_zone`, both one-way in
+// silicon. Compiled out on ForgeBox so absence from the image is checkable,
+// and any future caller is a build error rather than a permanent lock.
 int32_t Atecc608bWriteConfigGen2(void)
 {
     int32_t ret;
@@ -572,6 +603,7 @@ int32_t Atecc608bWriteConfigGen2(void)
     CLEAR_ARRAY(matchCount);
     return ret;
 }
+#endif
 
 /// @brief Before using a slot as a key, authorizion is required.
 /// @param
@@ -662,6 +694,10 @@ int32_t Atecc608bSignMessageWithDeviceKey(uint8_t *messageHash, uint8_t *signatu
 /// @brief
 /// @param argc Test arg count.
 /// @param argv Test arg values.
+#ifndef FORGEBOX
+// Debug console command that can lock the secure element outright, so a
+// ForgeBox build does not carry it even as dead code. Its only caller,
+// test/test_cmd.c, is already excluded from production builds.
 void Atecc608bTest(int argc, char *argv[])
 {
     int32_t ret;
@@ -882,3 +918,4 @@ void Atecc608bTest(int argc, char *argv[])
         }
     }
 }
+#endif

@@ -120,13 +120,26 @@ static int32_t DS28S60_GetInfo(void);
 static int32_t DS28S60_GetBlockProtection(DS28S60_BlockProtection_t *blockProtection, uint8_t block);
 static int32_t DS28S60_SetBlockProtection(const DS28S60_BlockProtection_t *blockProtection, uint8_t block);
 static void DS28S60_GetHmacKey(uint8_t *key, const DS28S60_Info_t *info, uint8_t pg, uint8_t cmd);
+#ifndef FORGEBOX
 static int32_t DS28S60_WriteSecret(void);
 static int32_t DS28S60_Setup(void);
 static int32_t ConfirmBlockSettings(void);
+#endif
 static int32_t DS28S60_SendCmdAndGetResult(uint8_t cmd, uint8_t *para, uint8_t paraLen, uint8_t expectedLen, uint8_t *resultArray);
 static int32_t DS28S60_TrySendCmdAndGetResult(uint8_t cmd, uint8_t *para, uint8_t paraLen, uint8_t expectedLen, uint8_t *resultArray);
 static int32_t DS28S60_Binding(void);
+#ifdef FORGEBOX
+static bool g_bindFailed = false;
+
+/// @brief Whether the DS28S60 declined to bind. See `DS28S60_Binding`.
+bool ForgeBoxDs28s60BindFailed(void)
+{
+    return g_bindFailed;
+}
+#endif
+#ifndef FORGEBOX
 static int32_t DS28S60_SetProtection_From_Index(uint8_t index);
+#endif
 static void DS28S60_PrintInfo(void);
 static void GetMasterSecret(uint8_t *masterSecret);
 static void GetBindingPageData(uint8_t *bindingPageData);
@@ -243,6 +256,10 @@ static void DS28S60_GetHmacKey(uint8_t *key, const DS28S60_Info_t *info, uint8_t
     CLEAR_ARRAY(partialSecret);
 }
 
+#ifndef FORGEBOX
+// One-way protection bits, including on block 20 which holds page 82.
+// Compiled out on ForgeBox so absence from the image is checkable, and any
+// future caller is a build error rather than a permanent write.
 static int32_t DS28S60_WriteSecret(void)
 {
     int32_t ret;
@@ -350,6 +367,7 @@ static int32_t ConfirmBlockSettings(void)
 
     return ret;
 }
+#endif
 
 //resultArray does not contain len-byte and result-byte.
 static int32_t DS28S60_SendCmdAndGetResult(uint8_t cmd, uint8_t *para, uint8_t paraLen, uint8_t expectedLen, uint8_t *resultArray)
@@ -449,16 +467,33 @@ static int32_t DS28S60_Binding(void)
                 ret = ERR_DS28S60_BIND;
 #endif
             } else {
+#ifdef FORGEBOX
+                // `ConfirmBlockSettings` re-enters `DS28S60_SetProtection_From_Index`
+                // for any block missing APH, which re-runs `DS28S60_WriteSecret`
+                // and sets one-way protection bits — including on block 20, the
+                // one holding page 82.
+                printf("skip block settings on ForgeBox\r\n");
+                ret = SUCCESS_CODE;
+#else
                 printf("confirm block settings\r\n");
                 ret = ConfirmBlockSettings();
+#endif
             }
         } else {
             //OTP key doesn't exist
             if (!blockProtection.Prot.b.WP) {
+#ifdef FORGEBOX
+                // `DS28S60_Setup` sets WP/RP on the secret block and APH|EPH on
+                // every user block 0-22. Those bits are one-way, and block 20
+                // holds page 82 — the page ForgeBox documents as untouchable.
+                printf("err,ds28s60 unprotected; not binding on ForgeBox\r\n");
+                ret = ERR_DS28S60_BIND;
+#else
                 TrngGet(keys, sizeof(keys));
                 WriteOtpData(OTP_ADDR_DS28S60, keys, sizeof(keys));
                 ret = DS28S60_Setup();
                 CHECK_ERRCODE_BREAK("ds28s60 setup", ret);
+#endif
             } else {
                 printf("err,OTP key doesn't exist and ds28s60 protect\r\n");
                 ret = ERR_DS28S60_BIND;
@@ -466,8 +501,14 @@ static int32_t DS28S60_Binding(void)
         }
     } while (0);
     CLEAR_ARRAY(keys);
-    // assert if binding error
+#ifdef FORGEBOX
+    // Not asserting: the ForgeBox branches above deliberately decline to bind,
+    // and `assert` here is `while (1)` with a blank screen. Carry the failure
+    // to `SeManagerInit`, which reports what the secure elements actually are.
+    g_bindFailed = (ret != SUCCESS_CODE);
+#else
     assert(ret == 0);
+#endif
 
     return ret;
 #endif
@@ -757,6 +798,10 @@ static void GetPartialSecret(uint8_t *partialSecret)
 #endif
 }
 
+#ifndef FORGEBOX
+// Debug console command that can lock the secure element outright, so a
+// ForgeBox build does not carry it even as dead code. Its only caller,
+// test/test_cmd.c, is already excluded from production builds.
 void DS28S60_Test(int argc, char *argv[])
 {
     uint8_t *data, pageData[32];
@@ -877,3 +922,4 @@ void DS28S60_Test(int argc, char *argv[])
         printf("DS28S60_Setup=%d\r\n", (int)ret);
     }
 }
+#endif

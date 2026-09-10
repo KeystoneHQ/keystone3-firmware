@@ -25,6 +25,13 @@ typedef struct ZcashMultiSigWalletItem {
     char *descriptor;
     /// `MainNet` or `TestNet`, as the descriptor’s keys encode.
     NetworkType network;
+    /// Whether a passphrase was in effect when this wallet was imported.
+    ///
+    /// A passphrase changes the seed, so the two sessions hold different ZIP 48 keys and
+    /// neither can sign for the other’s wallets — but they share this list, because they
+    /// share an account index. Recorded so each session shows only its own, as the
+    /// Bitcoin manager does.
+    bool passphrase;
 } ZcashMultiSigWalletItem_t;
 
 /// Reads this account’s wallets from flash. Call once per unlock.
@@ -43,8 +50,14 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *
 /// or when the removal could not be persisted and so will not survive a reboot.
 bool ZcashMultiSigWalletDelete(const char *descriptor);
 
+/// Every wallet stored for this account, whichever session imported it. This is what the
+/// flash region has to hold, so it is what the import limit counts.
 int ZcashMultiSigWalletCount(void);
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByIndex(int index);
+/// As `ZcashMultiSigWalletByIndex`, but NULL for a wallet belonging to the other side of
+/// the passphrase. Callers that walk the list for something the user acts on — showing
+/// it, or checking a PCZT against it — want this one.
+ZcashMultiSigWalletItem_t *ZcashMultiSigWalletUsableByIndex(int index);
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByDescriptor(const char *descriptor);
 
 /// The wallet currently selected on the Zcash home screen, or NULL if none is.

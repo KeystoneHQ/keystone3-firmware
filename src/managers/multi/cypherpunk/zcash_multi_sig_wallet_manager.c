@@ -12,6 +12,7 @@
 #include "drv_gd25qxx.h"
 #include "err_code.h"
 #include "flash_address.h"
+#include "keystore.h"
 #include "librust_c.h"
 #include "log_print.h"
 #include "se_manager.h"
@@ -81,6 +82,7 @@ static int32_t SaveToFlash(uint8_t accountIndex)
         cJSON_AddStringToObject(item, "name", g_wallets[i].name);
         cJSON_AddStringToObject(item, "descriptor", g_wallets[i].descriptor);
         cJSON_AddNumberToObject(item, "network", (int)g_wallets[i].network);
+        cJSON_AddBoolToObject(item, "passphrase", g_wallets[i].passphrase);
         cJSON_AddItemToArray(walletList, item);
     }
     cJSON_AddItemToObject(rootJson, "zcash_multi_sig_wallet_list", walletList);
@@ -179,6 +181,7 @@ int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex)
             cJSON *wallet = cJSON_GetArrayItem(walletList, i);
             cJSON *order = cJSON_GetObjectItem(wallet, "order");
             cJSON *network = cJSON_GetObjectItem(wallet, "network");
+            cJSON *passphrase = cJSON_GetObjectItem(wallet, "passphrase");
 
             GetStringValue(wallet, "name", strCache, ZCASH_MULTI_SIG_DESCRIPTOR_MAX_LEN);
             g_wallets[g_walletCount].name = DupString(strCache);
@@ -187,6 +190,10 @@ int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex)
             g_wallets[g_walletCount].order = order == NULL ? g_walletCount : order->valueint;
             g_wallets[g_walletCount].network =
                 network != NULL && network->valueint == TestNet ? TestNet : MainNet;
+            // Absent in lists written before this field existed, which were necessarily
+            // imported without a passphrase — that flow could not reach the import screen.
+            g_wallets[g_walletCount].passphrase =
+                passphrase != NULL && cJSON_IsTrue(passphrase);
             g_walletCount++;
         }
         SRAM_FREE(strCache);
@@ -231,6 +238,7 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *
     g_wallets[g_walletCount].name = DupString(name);
     g_wallets[g_walletCount].descriptor = DupString(descriptor);
     g_wallets[g_walletCount].network = network;
+    g_wallets[g_walletCount].passphrase = PassphraseExist(GetCurrentAccountIndex());
     g_walletCount++;
 
     // Flash still holds the previous list, so a failure here has to undo the append —
@@ -282,6 +290,15 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByIndex(int index)
         return NULL;
     }
     return &g_wallets[index];
+}
+
+ZcashMultiSigWalletItem_t *ZcashMultiSigWalletUsableByIndex(int index)
+{
+    ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(index);
+    if (item == NULL || item->passphrase != PassphraseExist(GetCurrentAccountIndex())) {
+        return NULL;
+    }
+    return item;
 }
 
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByDescriptor(const char *descriptor)

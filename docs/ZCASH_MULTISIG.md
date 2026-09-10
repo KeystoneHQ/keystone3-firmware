@@ -41,10 +41,10 @@ zz init --identity ../zip48-wallet/dev-key.txt --new
 zz derive-account --identity ../zip48-wallet/dev-key.txt
 ```
 
-The device gives you its own expression under **Receive → ⋯ → Multi-Signature**, as a QR
-code and as text. That screen asks for your password, because the key is derived from the
-seed. On real hardware it is the only way to get this device's key, since the seed cannot
-leave it.
+The device gives you its own expression under **Receive → ⋯ → Multi-Signature**, as a
+`ur:bytes` QR code and as text. That screen asks for your password, because the key is
+derived from the seed. On real hardware it is the only way to get this device's key, since
+the seed cannot leave it.
 
 Collect every participant’s `KEY_INFO` expression and assemble the wallet. What you want
 out of it is the [BIP 389] multipath descriptor:
@@ -111,7 +111,9 @@ Scan the PCZT the same way as the descriptor. The review screen should show:
 - the input marked as **yours**, because the wallet reproduces its address and redeem
   script;
 - any output paying back to the wallet marked as **change**;
-- every other output as a payment.
+- every other output as a payment;
+- the wallet’s name and how many signatures the PCZT already carries, e.g. `2-of-2  0/2`
+  for one nobody has signed yet. The count is what arrived, before this device signs.
 
 Approve, enter your password, and the device returns a signed PCZT as a QR code.
 
@@ -130,9 +132,25 @@ zd pczt combine
 zd pczt send
 ```
 
+## Managing wallets
+
+**Receive → ⋯ → MultiSig Wallet** lists what the device holds. A wallet’s details show
+its policy and first receive address, **Verify** pages through its external addresses to
+compare more than the first against the coordinator, and **Delete** removes it after
+asking for your password.
+
+Which wallet is “current” only decides what a scanned PCZT is tried against *first* — the
+device tries them all, so a spend from any imported wallet signs without selecting it
+beforehand.
+
+A passphrase changes the seed, so wallets imported with one in effect are kept apart from
+those imported without: each session sees and signs for only its own.
+
 ## What is deliberately not here yet
 
 - Importing from a microSD card. Files for the simulated card go in
   `ui_simulator/assets/sd/` when that lands.
 - Renaming a wallet: an imported wallet is named after its policy, e.g. `2-of-2`.
-- Managing several wallets from the UI. Up to five are stored, and the first is selected.
+- Shielded multi-sig. ZIP 48 is transparent-only, and there is no threshold signing for
+  Orchard in the pinned crates, so a combined transparent-and-shielded multi-sig account
+  waits on ZIP 316 rev 2.

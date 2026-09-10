@@ -220,7 +220,9 @@ static void BuildList(void)
 
     int current = ZcashMultiSigWalletCurrentIndex();
     for (int i = 0; i < count; i++) {
-        ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(i);
+        // Skips wallets belonging to the other side of the passphrase: this session holds
+        // a different seed and could not sign for them.
+        ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletUsableByIndex(i);
         if (item == NULL) {
             continue;
         }

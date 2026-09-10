@@ -499,6 +499,11 @@ static PtrT_TransactionCheckResult CheckAgainstStoredWallets(void *data, PtrStri
         // spending from the wallet on screen — this loop runs once, and any error the user
         // does see is the one for the wallet they thought they were using.
         int index = restore >= 0 ? (restore + i) % count : i;
+        // A wallet imported on the other side of the passphrase is derived from a
+        // different seed, so this session could not sign for it whatever the PCZT says.
+        if (ZcashMultiSigWalletUsableByIndex(index) == NULL) {
+            continue;
+        }
         ZcashMultiSigWalletSetCurrent(index);
         FreeCheckedPczt();
         PtrT_TransactionCheckResult result =
@@ -520,6 +525,14 @@ static PtrT_TransactionCheckResult CheckAgainstStoredWallets(void *data, PtrStri
 
     ZcashMultiSigWalletSetCurrent(restore);
     FreeCheckedPczt();
+    if (firstError == NULL) {
+        // Every stored wallet belongs to the other side of the passphrase, so none was
+        // tried. Check once with no wallet to get the ordinary “none of these inputs are
+        // mine” answer rather than returning nothing at all.
+        return check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                         shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                         NULL, &g_checkedPczt);
+    }
     return firstError;
 }
 #endif

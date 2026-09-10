@@ -10,6 +10,9 @@
 #include "account_manager.h"
 #include "se_interface.h"
 #include "hmac.h"
+#ifdef FORGEBOX
+#include <stdlib.h>
+#endif
 
 #define DS28S60_DATA_ADDR                           0x1000
 #define ATECC608B_DATA_ADDR                         0x2000
@@ -635,6 +638,18 @@ int32_t SE_HmacEncryptRead(uint8_t *data, uint8_t page)
 int32_t SE_HmacEncryptWrite(const uint8_t *data, uint8_t page)
 {
     uint8_t buffer[JSON_MAX_LEN] = {0};
+#ifdef FORGEBOX
+    // ForgeBox documents page 82 as the device’s, holding the fingerprint AES
+    // key. Nothing in a ForgeBox build should reach here with it, so abort
+    // rather than let a UI flow write it quietly and only be noticed on
+    // hardware. This is the one hazard the simulator links: the secure-element
+    // drivers, boot_update.c and the tamper handling are not in its source set,
+    // so the build-time symbol check is what covers those.
+    if (page == PAGE_PF_AES_KEY) {
+        printf("FORGEBOX BARRIER: write to secure element page %d (PAGE_PF_AES_KEY)\n", page);
+        abort();
+    }
+#endif
     if (page == PAGE_PF_ENCRYPTED_PASSWORD) {
     } else if (page == PAGE_WALLET1_PUB_KEY_HASH) {
 

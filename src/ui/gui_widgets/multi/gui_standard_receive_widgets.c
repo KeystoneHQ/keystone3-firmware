@@ -123,6 +123,7 @@ static void CloseAttentionHandler(lv_event_t *e);
 static void MoreHandler(lv_event_t *e);
 #ifdef CYPHERPUNK_VERSION
 static void ZcashMultisigKeyHandler(lv_event_t *e);
+static void ZcashManageMultisigHandler(lv_event_t *e);
 #endif
 static void TutorialHandler(lv_event_t *e);
 #ifdef CYPHERPUNK_VERSION
@@ -584,7 +585,7 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
     // Zcash does not support has no way to produce; the other rows stand either
     // way.
     bool verifiable = IsZcashReceive();
-    rows += (zcash ? 2 : 0) + (verifiable ? 2 : 0);
+    rows += (zcash ? 3 : 0) + (verifiable ? 2 : 0);
 #endif
     g_standardReceiveWidgets.moreCont =
         GuiCreateHintBox(rows * MORE_ROW_HEIGHT + MORE_BOX_PADDING);
@@ -596,6 +597,8 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
     if (zcash) {
         CreateMoreRow(cont, row++, &imgTutorial, ZcashMultisigKeyHandler,
                       _("multi_signature_title"));
+        CreateMoreRow(cont, row++, &imgTutorial, ZcashManageMultisigHandler,
+                      _("wallet_profile_multi_sign_title"));
         CreateMoreRow(cont, row++, &imgTutorial, ZcashNetworkHandler,
                       _("wallet_profile_network_title"));
     }
@@ -1107,6 +1110,12 @@ static void ZcashMultisigKeyHandler(lv_event_t *e)
     GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
     GuiFrameOpenView(&g_zcashMultisigKeyView);
 }
+
+static void ZcashManageMultisigHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
+    GuiFrameOpenView(&g_zcashManageMultisigView);
+}
 #endif
 
 static void MoreHandler(lv_event_t *e)
@@ -1186,9 +1195,9 @@ static bool IsAccountSwitchable()
 static bool HasMoreBtn()
 {
 #ifdef CYPHERPUNK_VERSION
-    // Zcash is the only chain with anything to put in this menu: the device’s own ZIP 48
-    // participant key, and the network it runs on — it is the only one here that runs on
-    // more than one.
+    // Zcash is the only chain with anything to put in this menu: its participant key,
+    // its multi-sig wallets, and the network it runs on — it is the only one here that
+    // runs on more than one.
     return g_chainCard == HOME_WALLET_CARD_ZEC;
 #else
     return false;

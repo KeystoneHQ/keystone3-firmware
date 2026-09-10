@@ -23,7 +23,11 @@
 typedef enum {
     ZCASH_MANAGE_TILE_LIST = 0,
     ZCASH_MANAGE_TILE_DETAIL,
+    ZCASH_MANAGE_TILE_ADDRESSES,
 } ZcashManageTile;
+
+/// Addresses shown per page of the verification list.
+#define ADDRESSES_PER_PAGE 5
 
 static PageWidget_t *g_pageWidget = NULL;
 static KeyboardWidget_t *g_keyboardWidget = NULL;
@@ -31,13 +35,17 @@ static lv_obj_t *g_noticeWindow = NULL;
 static lv_obj_t *g_tileView = NULL;
 static lv_obj_t *g_listTile = NULL;
 static lv_obj_t *g_detailTile = NULL;
+static lv_obj_t *g_addressTile = NULL;
 static ZcashManageTile g_currentTile = ZCASH_MANAGE_TILE_LIST;
 /// Which wallet the detail tile is showing. Held as an index rather than a pointer
 /// because deleting compacts the array underneath us.
 static int g_detailIndex = -1;
+/// First address index on the page the verification list is showing.
+static uint32_t g_addressPage = 0;
 
 static void BuildList(void);
 static void BuildDetail(void);
+static void BuildAddresses(void);
 static void GotoTile(ZcashManageTile tile);
 
 static void WalletRowHandler(lv_event_t *e)
@@ -127,6 +135,75 @@ static lv_obj_t *CreateField(lv_obj_t *parent, const char *label, const char *va
     return cont;
 }
 
+static void VerifyAddressesHandler(lv_event_t *e)
+{
+    g_addressPage = 0;
+    GotoTile(ZCASH_MANAGE_TILE_ADDRESSES);
+}
+
+static void BackToDetailHandler(lv_event_t *e)
+{
+    GotoTile(ZCASH_MANAGE_TILE_DETAIL);
+}
+
+static void AddressPrevHandler(lv_event_t *e)
+{
+    if (g_addressPage >= ADDRESSES_PER_PAGE) {
+        g_addressPage -= ADDRESSES_PER_PAGE;
+        BuildAddresses();
+    }
+}
+
+static void AddressNextHandler(lv_event_t *e)
+{
+    g_addressPage += ADDRESSES_PER_PAGE;
+    BuildAddresses();
+}
+
+/// The wallet's external addresses, a page at a time, for comparing against whatever the
+/// coordinator derives. The import screen shows only index 0, which proves the two agree
+/// about the first address and nothing else.
+static void BuildAddresses(void)
+{
+    lv_obj_clean(g_addressTile);
+
+    ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(g_detailIndex);
+    if (item == NULL) {
+        return;
+    }
+    ZcashMultiSigWallet *wallet =
+        import_zcash_multi_sig_wallet(item->descriptor, item->name, "", item->network);
+    if (wallet == NULL) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < ADDRESSES_PER_PAGE; i++) {
+        uint32_t index = g_addressPage + i;
+        char label[BUFFER_SIZE_32] = {0};
+        snprintf_s(label, sizeof(label), "%lu", (unsigned long)index);
+        SimpleResponse_c_char *address =
+            zcash_multi_sig_wallet_address(wallet, false, index, item->network);
+        CreateField(g_addressTile, label,
+                    address != NULL && address->error_code == 0 ? address->data : "",
+                    i * 116, 108);
+        if (address != NULL) {
+            free_simple_response_c_char(address);
+        }
+    }
+    free_zcash_multi_sig_wallet(wallet);
+
+    if (g_addressPage >= ADDRESSES_PER_PAGE) {
+        lv_obj_t *prev = GuiCreateTextBtn(g_addressTile, "<");
+        lv_obj_set_size(prev, 96, 66);
+        lv_obj_align(prev, LV_ALIGN_TOP_LEFT, 36, ADDRESSES_PER_PAGE * 116 + 8);
+        lv_obj_add_event_cb(prev, AddressPrevHandler, LV_EVENT_CLICKED, NULL);
+    }
+    lv_obj_t *next = GuiCreateTextBtn(g_addressTile, ">");
+    lv_obj_set_size(next, 96, 66);
+    lv_obj_align(next, LV_ALIGN_TOP_RIGHT, -36, ADDRESSES_PER_PAGE * 116 + 8);
+    lv_obj_add_event_cb(next, AddressNextHandler, LV_EVENT_CLICKED, NULL);
+}
+
 static void BuildList(void)
 {
     lv_obj_clean(g_listTile);
@@ -200,14 +277,19 @@ static void BuildDetail(void)
         free_zcash_multi_sig_wallet(wallet);
     }
 
+    lv_obj_t *verifyBtn = GuiCreateTextBtn(g_detailTile, _("Verify"));
+    lv_obj_set_size(verifyBtn, 408, 66);
+    lv_obj_align(verifyBtn, LV_ALIGN_TOP_MID, 0, 288);
+    lv_obj_add_event_cb(verifyBtn, VerifyAddressesHandler, LV_EVENT_CLICKED, NULL);
+
     lv_obj_t *setBtn = GuiCreateTextBtn(g_detailTile, _("manage_multi_wallet_set_default"));
     lv_obj_set_size(setBtn, 408, 66);
-    lv_obj_align(setBtn, LV_ALIGN_TOP_MID, 0, 288);
+    lv_obj_align(setBtn, LV_ALIGN_TOP_MID, 0, 370);
     lv_obj_add_event_cb(setBtn, SetCurrentHandler, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *delBtn = GuiCreateTextBtn(g_detailTile, _("Delete"));
     lv_obj_set_size(delBtn, 408, 66);
-    lv_obj_align(delBtn, LV_ALIGN_TOP_MID, 0, 370);
+    lv_obj_align(delBtn, LV_ALIGN_TOP_MID, 0, 452);
     lv_obj_set_style_bg_color(delBtn, DEEP_ORANGE_COLOR, LV_PART_MAIN);
     lv_obj_add_event_cb(delBtn, DeleteHandler, LV_EVENT_CLICKED, NULL);
 }
@@ -221,11 +303,16 @@ static void GotoTile(ZcashManageTile tile)
                        _("wallet_profile_multi_sign_title"));
         SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN,
                          CloseCurrentViewHandler, NULL);
-    } else {
+    } else if (tile == ZCASH_MANAGE_TILE_DETAIL) {
         BuildDetail();
         SetMidBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_MID_LABEL,
                        _("manage_multi_wallet_detail_title"));
         SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, BackToListHandler,
+                         NULL);
+    } else {
+        BuildAddresses();
+        SetMidBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_MID_LABEL, _("Address"));
+        SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, BackToDetailHandler,
                          NULL);
     }
     lv_obj_set_tile_id(g_tileView, tile, 0, LV_ANIM_OFF);
@@ -239,6 +326,7 @@ void GuiZcashManageMultisigWidgetsInit(void)
     g_tileView = GuiCreateTileView(cont);
     g_listTile = lv_tileview_add_tile(g_tileView, ZCASH_MANAGE_TILE_LIST, 0, LV_DIR_HOR);
     g_detailTile = lv_tileview_add_tile(g_tileView, ZCASH_MANAGE_TILE_DETAIL, 0, LV_DIR_HOR);
+    g_addressTile = lv_tileview_add_tile(g_tileView, ZCASH_MANAGE_TILE_ADDRESSES, 0, LV_DIR_HOR);
 
     g_detailIndex = -1;
     GotoTile(ZCASH_MANAGE_TILE_LIST);
@@ -258,6 +346,8 @@ void GuiZcashManageMultisigWidgetsDeInit(void)
     g_tileView = NULL;
     g_listTile = NULL;
     g_detailTile = NULL;
+    g_addressTile = NULL;
+    g_addressPage = 0;
     g_detailIndex = -1;
     ClearSecretCache();
 }

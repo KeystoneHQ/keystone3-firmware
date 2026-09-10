@@ -51,7 +51,22 @@ int32_t PowerOnSelfCheck(void)
     uint32_t wipeFlag = 0xFFFFFFFF;
     int32_t readSize = Gd25FlashReadBuffer(SPI_FLASH_ADDR_PROTECT_PARAM, (uint8_t *)&wipeFlag, sizeof(wipeFlag));
     assert(readSize == sizeof(wipeFlag));
+#ifdef UNVERIFIED_HARDWARE
+    // Wiping after ten failed passcode attempts is a feature worth having, and
+    // is wanted here. But `AccountManagerIsNeedReset` is
+    // `loginPasswordErrorCount >= 10` read from secure-element page 88, and an
+    // unwritten page reads 0xFF — 255 — so on a board whose page 88 we have not
+    // established, the very first boot wipes the secure element and all 16 MB
+    // of SPI flash before any UI exists, then reboots into the same check.
+    //
+    // Settle it by reading page 88 on real hardware and confirming the counter
+    // byte is a plausible count rather than erased flash, then build with
+    // `verified-hardware`. The explicit wipe flag below is someone’s decision
+    // and stays either way; it is only the inference that is held.
+    if (wipeFlag == DEVICE_WIPE_FLAG_MAGIC_NUM) {
+#else
     if (wipeFlag == DEVICE_WIPE_FLAG_MAGIC_NUM || AccountManagerIsNeedReset()) {
+#endif
         DrawStringOnLcd(190, 408, "Loading...", 0xFFFF, &openSans_24);
         uint32_t c = 0x666666;
         DrawStringOnLcd(170, 456, "About 1 minute", (uint16_t)(((c & 0xF80000) >> 16) | ((c & 0xFC00) >> 13) | ((c & 0x1C00) << 3) | ((c & 0xF8) << 5)), &openSans_20);

@@ -6,6 +6,7 @@
 
 #include "account_manager.h"
 #include "gui.h"
+#include "gui_animating_qrcode.h"
 #include "gui_button.h"
 #include "gui_fullscreen_mode.h"
 #include "gui_hintbox.h"
@@ -27,14 +28,6 @@ static char *g_keyInfo = NULL;
 
 static void ShowKeyInfo(void);
 
-/// Builds the fullscreen copy of the QR when it is tapped.
-static lv_obj_t *CreateKeyInfoQRCode(lv_obj_t *parent, uint16_t w, uint16_t h)
-{
-    lv_obj_t *qrcode = lv_qrcode_create(parent, w, BLACK_COLOR, WHITE_COLOR);
-    lv_qrcode_update(qrcode, g_keyInfo, g_keyInfo == NULL ? 0 : strnlen_s(g_keyInfo, 512));
-    return qrcode;
-}
-
 void GuiZcashMultisigKeyWidgetsInit(void)
 {
     g_pageWidget = CreatePageWidget();
@@ -52,6 +45,9 @@ void GuiZcashMultisigKeyWidgetsInit(void)
 
 void GuiZcashMultisigKeyWidgetsDeInit(void)
 {
+    // Also releases the encoder the QR is animating from, so leaving the screen does not
+    // leave a timer pumping fragments at a destroyed object.
+    GuiAnimatingQRCodeDestroyTimer();
     GuiFullscreenModeCleanUp();
     if (g_keyboardWidget != NULL) {
         GuiDeleteKeyboardWidget(g_keyboardWidget);
@@ -79,7 +75,8 @@ void GuiZcashMultisigKeyVerifyPasswordSuccess(void)
         response = zcash_multi_sig_key_info(seed, len, 0, GetZcashNetworkType());
     }
     memset_s(seed, sizeof(seed), 0, sizeof(seed));
-    ClearSecretCache();
+    // The password stays cached until `GuiGetZcashMultisigKeyUrData` has run: the UR is
+    // built on the model thread, after this returns, and it needs the seed too.
 
     GuiDeleteKeyboardWidget(g_keyboardWidget);
 
@@ -100,6 +97,25 @@ void GuiZcashMultisigKeyVerifyPasswordSuccess(void)
     ShowKeyInfo();
 }
 
+/// Builds the `ur:bytes` carrying this device's `KEY_INFO` expression.
+///
+/// Runs on the model thread, which is why the password is still cached when it does. The
+/// seed is re-derived here rather than held in a static between the two: the cached
+/// password is what every other signing screen keeps alive, and a raw seed is not.
+static UREncodeResult *GuiGetZcashMultisigKeyUrData(void)
+{
+    uint8_t seed[64] = {0};
+    int len = GetCurrentAccountSeedLen();
+    // NULL on a failed read, as `gui_btc.c` returns; the QR then reports a failure.
+    UREncodeResult *result = NULL;
+    if (GetAccountSeed(GetCurrentAccountIndex(), seed, SecretCacheGetPassword()) == SUCCESS_CODE) {
+        result = zcash_multi_sig_key_info_by_ur(seed, len, 0, GetZcashNetworkType());
+    }
+    memset_s(seed, sizeof(seed), 0, sizeof(seed));
+    ClearSecretCache();
+    return result;
+}
+
 static void ShowKeyInfo(void)
 {
     lv_obj_t *parent = g_pageWidget->contentZone;
@@ -110,13 +126,13 @@ static void ShowKeyInfo(void)
     lv_obj_set_style_bg_opa(qrCont, LV_OPA_10 + LV_OPA_2, LV_PART_MAIN);
     lv_obj_set_style_radius(qrCont, 24, LV_PART_MAIN);
 
-    lv_obj_t *qrCode = lv_qrcode_create(qrCont, 336, BLACK_COLOR, WHITE_COLOR);
-    lv_obj_align(qrCode, LV_ALIGN_CENTER, 0, 0);
-    lv_qrcode_update(qrCode, g_keyInfo, strnlen_s(g_keyInfo, 512));
-    lv_obj_add_flag(qrCode, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(qrCode, GuiFullscreenModeHandler, LV_EVENT_CLICKED, NULL);
-    GuiFullscreenModeInit(480, 800, WHITE_COLOR);
-    GuiFullscreenModeCreateObject(CreateKeyInfoQRCode, 420, 420);
+    // An animated UR rather than a bare string in a static QR: it is what the import
+    // direction already speaks, so a coordinator can dispatch on the type instead of
+    // guessing from the contents, and it survives an expression too long for one code.
+    lv_obj_t *qrCodeCont = GuiCreateContainerWithParent(qrCont, 336, 336);
+    lv_obj_align(qrCodeCont, LV_ALIGN_CENTER, 0, 0);
+    GuiAnimatingQRCodeInitWithCustomSize(qrCodeCont, GuiGetZcashMultisigKeyUrData, true,
+                                         336, 336, NULL);
 
     // The text as well as the QR: a coordinator may want it pasted rather than scanned.
     lv_obj_t *label = GuiCreateIllustrateLabel(parent, g_keyInfo);

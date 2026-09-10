@@ -14,13 +14,14 @@ use cty::c_char;
 use zcash_vendor::{zcash_protocol::consensus::Network, zip32::Scope};
 
 use super::structs::NetworkType;
-use ur_registry::bytes::Bytes;
+use ur_registry::{bytes::Bytes, traits::RegistryItem};
 
 use crate::common::{
     errors::RustCError,
     free::Free,
     structs::SimpleResponse,
     types::{Ptr, PtrBytes, PtrString, PtrUR},
+    ur::{UREncodeResult, FRAGMENT_MAX_LENGTH_DEFAULT},
     utils::{convert_c_char, recover_c_char},
 };
 use crate::{extract_array, extract_ptr_with_type};
@@ -83,6 +84,37 @@ pub unsafe extern "C" fn zcash_multi_sig_key_info(
     match app_zcash::multi_sig::key_info_expression(&Network::from(network), seed, account) {
         Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// The same `KEY_INFO` expression as [`zcash_multi_sig_key_info`], as a `ur:bytes`.
+///
+/// The text alone leaves a coordinator sniffing the QR's contents to work out what it
+/// scanned, and a static QR cannot fragment if the expression outgrows one code. Import
+/// already travels as `ur:bytes` — a descriptor being plain text — so this makes the two
+/// directions symmetric without inventing a registry type, which would mean forking the
+/// pinned `ur-registry` crate.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_key_info_by_ur(
+    seed: PtrBytes,
+    seed_len: u32,
+    account: u32,
+    network: NetworkType,
+) -> *mut UREncodeResult {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    let text =
+        match app_zcash::multi_sig::key_info_expression(&Network::from(network), seed, account) {
+            Ok(text) => text,
+            Err(e) => return UREncodeResult::from(e).c_ptr(),
+        };
+    match Bytes::new(text.into_bytes()).try_into() {
+        Ok(data) => UREncodeResult::encode(
+            data,
+            Bytes::get_registry_type().get_type(),
+            FRAGMENT_MAX_LENGTH_DEFAULT,
+        )
+        .c_ptr(),
+        Err(e) => UREncodeResult::from(e).c_ptr(),
     }
 }
 

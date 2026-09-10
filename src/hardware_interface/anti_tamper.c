@@ -22,7 +22,20 @@
 #define TAMPER_MARK                 0x5A
 // #define TAMPER_OTP_FLAG
 
+#ifndef UNVERIFIED_HARDWARE
 static bool TamperEraseInfo(void);
+#endif
+
+#ifdef UNVERIFIED_HARDWARE
+static bool g_tamperReading = true;
+
+/// @brief What the tamper inputs read at startup, on a build that does not act
+///        on them. See `TamperStartup`.
+bool ForgeBoxTamperReading(void)
+{
+    return g_tamperReading;
+}
+#endif
 
 /// @brief Called when startup.
 void TamperStartup(void)
@@ -30,6 +43,22 @@ void TamperStartup(void)
     if (ReadTamperInput() && SensorTamperStatus()) {
         printf("tamper ok\r\n");
     } else {
+#ifdef UNVERIFIED_HARDWARE
+        // Everything below erases both secure elements and writes a permanent
+        // tamper mark, after which the device reports itself destroyed forever.
+        // That is the correct response to a real tamper — it is the point of
+        // shipping a tamper mesh — and it is wanted here too. What is missing is
+        // evidence that a false reading is not routine on this board: the
+        // sensors and their GPIOs may differ, and this runs at main.c:66, before
+        // the screen exists to say what happened.
+        //
+        // Settle it by confirming ReadTamperInput and SensorTamperStatus read
+        // true across power cycles, lid states and temperature on real
+        // hardware, then build with `verified-hardware` to restore it. Until
+        // then, record what was read; the diagnostic reports it later.
+        g_tamperReading = false;
+        printf("tamper reads as detected; not acted on\r\n");
+#else
         printf("tamper detected!!!\r\n");
         SYSCTRL_PLLConfig(SYSCTRL_PLL_108MHz);
 #ifdef BUILD_PRODUCTION
@@ -63,6 +92,7 @@ void TamperStartup(void)
                 EnterDeepSleep();
             }
         }
+#endif
     }
 }
 
@@ -77,10 +107,18 @@ void TamperIntHandler(void)
 void TamperBackgroundHandler(void)
 {
     printf("tamper background handler\r\n");
+#ifdef UNVERIFIED_HARDWARE
+    // Same reasoning as `TamperStartup`, and more pressing: the interrupt is
+    // armed on a pin configured GPIO_Mode_IN_FLOATING with both edges
+    // (drv_exti.c:15-25), so on a board that does not drive it, acting is a
+    // wipe-and-reboot loop rather than a single mistake.
+    g_tamperReading = false;
+#else
     if (!TamperEraseInfo()) {
         printf("background tamper erase incomplete\r\n");
     }
     SystemReboot();
+#endif
 }
 
 /// @brief Check the device whether be tampered.
@@ -129,6 +167,7 @@ void TamperTest(int argc, char *argv[])
     printf("tamper read=%d\r\n", ReadTamperInput());
 }
 
+#ifndef UNVERIFIED_HARDWARE
 static bool TamperEraseInfo(void)
 {
     uint8_t pageData[32];
@@ -165,3 +204,4 @@ static bool TamperEraseInfo(void)
     }
     return success;
 }
+#endif

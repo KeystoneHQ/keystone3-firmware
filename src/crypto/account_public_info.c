@@ -21,6 +21,7 @@
 #include "gui_home_widgets.h"
 #include "user_fatfs.h"
 #include "multi_sig_wallet_manager.h"
+#include "zcash_multi_sig_wallet_manager.h"
 #include "log_print.h"
 #include "rsa.h"
 #include "secret_cache.h"
@@ -1132,6 +1133,10 @@ int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool
     ret = LoadCurrentAccountMultisigWallet(password);
     CHECK_ERRCODE_RETURN_INT(ret);
     LoadCurrentAccountMultiReceiveIndex();
+#endif
+#ifdef CYPHERPUNK_VERSION
+    ret = ZcashMultiSigWalletLoad(accountIndex);
+    CHECK_ERRCODE_RETURN_INT(ret);
 #endif
     printf("acount public key info sitch over\r\n");
     //PrintInfo();

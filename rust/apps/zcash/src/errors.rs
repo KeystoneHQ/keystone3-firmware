@@ -26,6 +26,12 @@ pub enum ZcashError {
     UnsupportedMnemonic,
     #[error("Passphrase wallets cannot share Bonsai public keys by scanning a QR code.")]
     BonsaiPassphraseKeyRequest,
+    /// A P2SH input or output carries this device's seed fingerprint on a ZIP 48 path,
+    /// but pays a wallet none of the imported ones reproduces. Distinct from
+    /// [`ZcashError::InvalidPczt`] because the PCZT is well formed and the user can act
+    /// on it — import the wallet — where a malformed one only warrants rescanning.
+    #[error("transparent P2SH {0} does not pay any imported multi-sig wallet")]
+    PcztNotMyMultiSigWallet(String),
     #[error("failed to parse multi-sig wallet, {0}")]
     MultiSigWalletParseError(String),
     #[error("failed to import multi-sig xpub, {0}")]

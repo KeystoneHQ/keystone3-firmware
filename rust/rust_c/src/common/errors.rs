@@ -221,6 +221,7 @@ pub enum ErrorCodes {
     ZcashMultiSigWalletCreateError,
     ZcashMultiSigWalletAddressCalError,
     ZcashMultiSigUnsupportedWalletFormat,
+    ZcashPcztNotMyMultiSigWallet,
 
     // Monero
     MoneroUnknownError = 1600,
@@ -595,6 +596,7 @@ impl From<&ZcashError> for ErrorCodes {
             ZcashError::BonsaiInsufficientEntropy => Self::ZcashBonsaiInsufficientEntropy,
             ZcashError::UnsupportedMnemonic => Self::ZcashUnsupportedMnemonic,
             ZcashError::BonsaiPassphraseKeyRequest => Self::ZcashBonsaiPassphraseKeyRequest,
+            ZcashError::PcztNotMyMultiSigWallet(_) => Self::ZcashPcztNotMyMultiSigWallet,
             ZcashError::MultiSigWalletParseError(_) => Self::ZcashMultiSigWalletParseError,
             ZcashError::MultiSigWalletImportXpubError(_) => {
                 Self::ZcashMultiSigWalletImportXpubError

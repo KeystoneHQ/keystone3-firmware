@@ -414,9 +414,7 @@ fn p2sh_is_ours(
         }
     };
     if &expected_hash != script_hash || expected_redeem_script.to_bytes() != redeem_script {
-        return Err(ZcashError::InvalidPczt(format!(
-            "transparent P2SH {field_label} does not pay the imported multi-sig wallet"
-        )));
+        return Err(ZcashError::PcztNotMyMultiSigWallet(field_label.to_string()));
     }
 
     Ok(true)
@@ -980,10 +978,10 @@ mod tests {
         let sample = crate::pczt::multi_sig_test_support::p2sh_foreign_change_sample();
         let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
 
-        assert_invalid_pczt(
-            check_sample(&sample, Some(&wallet)),
-            "transparent P2SH output does not pay the imported multi-sig wallet",
-        );
+        match check_sample(&sample, Some(&wallet)) {
+            Err(ZcashError::PcztNotMyMultiSigWallet(field)) if field == "output" => {}
+            other => panic!("expected PcztNotMyMultiSigWallet(\"output\"), got {other:?}"),
+        }
     }
 
     /// The whole flow a reviewer needs to see work: check the PCZT against the imported

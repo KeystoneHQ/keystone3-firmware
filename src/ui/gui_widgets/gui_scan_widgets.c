@@ -264,6 +264,10 @@ void GuiTransactionCheckFailed(PtrT_TransactionCheckResult result)
     case ZcashUnsupportedMnemonic:
     case ZcashBonsaiInsufficientEntropy:
     case ZcashBonsaiPassphraseKeyRequest:
+    // A well-formed PCZT for a wallet this device has not imported. Without this it fell
+    // to the default below and read as a corrupt QR code, which invites rescanning the
+    // one thing that will never help.
+    case ZcashPcztNotMyMultiSigWallet:
 #endif
         GuiCreateRustErrorWindow(result->error_code, result->error_message, NULL, GuiScanResumeAfterError);
         break;

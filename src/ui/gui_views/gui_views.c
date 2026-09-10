@@ -444,6 +444,13 @@ void *GuiCreateRustErrorWindow(int32_t errCode, const char* errMessage, lv_obj_t
     case BitcoinWalletTypeError:
     case MasterFingerprintMismatch:
     case UnsupportedTransaction:
+#ifdef CYPHERPUNK_VERSION
+    // “The transaction doesn’t belong to the current wallet” is exactly right for a PCZT
+    // spending from a multi-sig wallet this device has not imported, so it reuses these
+    // rather than adding a key — new strings mean regenerating lv_i18n.c from data.csv,
+    // which every variant links.
+    case ZcashPcztNotMyMultiSigWallet:
+#endif
         titleText = _("rust_error_not_my_transaction");
         descText = _("rust_error_not_my_transaction_desc");
         break;

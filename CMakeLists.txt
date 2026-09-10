@@ -39,7 +39,12 @@ endif()
 
 # Which device the image is for. Orthogonal to BUILD_VARIANT, which says which
 # coins it supports, and to BUILD_ENVIRONMENT.
-if(FORGEBOX)
+if(FORGEBOX_PROBE)
+    # A probe reports what the hardware is and stops. It implies FORGEBOX: the
+    # point is to look at a ForgeBox without changing it.
+    set(BUILD_DEVICE "FORGEBOX_PROBE")
+    add_compile_definitions(FORGEBOX FORGEBOX_PROBE)
+elseif(FORGEBOX)
     set(BUILD_DEVICE "FORGEBOX")
     add_compile_definitions(FORGEBOX)
 else()

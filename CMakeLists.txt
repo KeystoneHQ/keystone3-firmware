@@ -59,6 +59,21 @@ if(FORGEBOX)
     list(APPEND CHECK_IMAGE_FLAGS --forgebox)
 endif()
 
+# The address mh1903b.ld pins `.data_parser_section` to, which `.bss` must stay
+# below. Read out of the linker script rather than written here as well: a copy
+# would go stale the moment the map moved, and this is a ceiling nothing else
+# enforces — the link is happy to run `.bss` straight through it.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/mh1903b.ld DATA_PARSER_LINE
+     REGEX "\\.data_parser_section[ \t]+0x[0-9A-Fa-f]+")
+string(REGEX MATCH "0x[0-9A-Fa-f]+" RAM_CEILING "${DATA_PARSER_LINE}")
+if(NOT RAM_CEILING)
+    message(FATAL_ERROR
+            "no .data_parser_section address in mh1903b.ld; check_image cannot "
+            "bound .bss without it")
+endif()
+message(STATUS "RAM ceiling for .bss: " ${RAM_CEILING})
+list(APPEND CHECK_IMAGE_FLAGS --max-ebss ${RAM_CEILING})
+
 # Destructive responses to a hardware signal we have not validated on this
 # board — distinct from the FORGEBOX gates above, which say what the device *is*
 # and never come back. This one is a hold: each behavior it covers is wanted,

@@ -4,11 +4,17 @@
 Run from the build, not from the packaging, so that it holds however the
 firmware was built — build.py, build.sh, Docker or a bare cmake invocation.
 
-Two kinds of check:
+Three kinds of check:
 
   * the image asks to be written only where it belongs. mh1903b.ld puts FLASH
     at 0x01081000, the first byte above the boot area, and nothing else
     enforces that — a segment below it means someone edited the linker script.
+
+  * `.bss` stays below the address mh1903b.ld pins `.data_parser_section` to.
+    The link does not catch this: SRAM runs to 0x20100000, so `.bss` has room
+    to grow past that address before the region itself overflows, and the
+    section it would collide with is presently empty — so an overrun links
+    clean and silently takes the memory the region was reserving.
 
   * on a ForgeBox, none of the functions that can permanently alter the device
     is present, and no bootloader is staged inside the app image.
@@ -56,8 +62,23 @@ def load_addresses(elf, readelf):
 
 
 def symbols(elf, nm):
+    """Every symbol, mapped to its address — None for the undefined ones, whose
+    `nm` line carries no value."""
     out = subprocess.run([nm, elf], check=True, stdout=subprocess.PIPE).stdout.decode()
-    return {line.split()[-1] for line in out.splitlines() if line.strip()}
+    table = {}
+    for line in out.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        # "200fa140 B _ebss", or "         U memcpy" for an undefined one.
+        value = None
+        if len(fields) >= 3:
+            try:
+                value = int(fields[0], 16)
+            except ValueError:
+                value = None
+        table[fields[-1]] = value
+    return table
 
 
 def main():
@@ -66,6 +87,9 @@ def main():
     p.add_argument("--image", help="the padded image, checked for a staged bootloader")
     p.add_argument("--forgebox", action="store_true")
     p.add_argument("--unverified-hardware", action="store_true")
+    p.add_argument("--max-ebss", type=lambda v: int(v, 0),
+                   help="address `_ebss` must stay below; derive it from "
+                        "mh1903b.ld rather than writing it out twice")
     p.add_argument("--nm", default="arm-none-eabi-nm")
     p.add_argument("--readelf", default="arm-none-eabi-readelf")
     args = p.parse_args()
@@ -77,6 +101,16 @@ def main():
                      % (addr, BOOT_AREA_END))
 
         present = symbols(args.elf, args.nm)
+
+        if args.max_ebss is not None:
+            if "_ebss" not in present or present["_ebss"] is None:
+                fail("no _ebss address in the image; the RAM ceiling is unchecked")
+            ebss = present["_ebss"]
+            if ebss >= args.max_ebss:
+                fail("_ebss is 0x%08x, at or above the 0x%08x ceiling: .bss has "
+                     "grown into the region reserved above it, which the link "
+                     "does not refuse" % (ebss, args.max_ebss))
+
         banned = FORBIDDEN + (HELD if args.unverified_hardware else [])
         if args.forgebox:
             for name in banned:

@@ -1639,6 +1639,12 @@ int32_t DeleteAccountPublicInfoFlash(uint8_t accountIndex)
         }
     }
     FreePublicKeyRam();
+#ifdef CYPHERPUNK_VERSION
+    // Same reason: the region above is erased, but the parsed wallets stay in RAM until
+    // the next unlock reloads them, so a deleted account's descriptors would otherwise
+    // still be readable — and spendable-looking — from the Zcash screens.
+    ZcashMultiSigWalletFree();
+#endif
     return result;
 }
 

@@ -50,6 +50,9 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByDescriptor(const char *descripto
 /// The wallet currently selected on the Zcash home screen, or NULL if none is.
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletCurrent(void);
 void ZcashMultiSigWalletSetCurrent(int index);
+/// Which wallet `ZcashMultiSigWalletCurrent` returns, or -1 for none. For callers that
+/// try each wallet in turn and want to put the selection back afterwards.
+int ZcashMultiSigWalletCurrentIndex(void);
 
 /// Borrows the parsed wallet for the current selection, for the FFI calls that take one.
 /// NULL when no wallet is selected. Owned by the manager; do not free.

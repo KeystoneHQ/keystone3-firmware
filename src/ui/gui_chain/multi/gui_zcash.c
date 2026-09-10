@@ -455,6 +455,57 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     return container;
 }
 
+#ifdef CYPHERPUNK_VERSION
+/// Checks the PCZT against each stored wallet, leaving the one it belongs to selected.
+///
+/// A PCZT names its wallet only by the redeem script on the input, so the device has to
+/// try them. Selecting the match here means the parse and signing paths keep reading
+/// `ZcashMultiSigWalletCurrentHandle()` and see the right wallet, and a user who has
+/// imported several never has to pick the right one before scanning.
+static PtrT_TransactionCheckResult CheckAgainstStoredWallets(void *data, PtrString ufvk,
+        uint8_t *sfp, uint32_t accountIndex, bool disabled, bool overUsb, bool shortSeed,
+        bool passphraseWallet)
+{
+    int count = ZcashMultiSigWalletCount();
+    if (count <= 0) {
+        FreeCheckedPczt();
+        return check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                         shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                         NULL, &g_checkedPczt);
+    }
+
+    int restore = ZcashMultiSigWalletCurrentIndex();
+    PtrT_TransactionCheckResult firstError = NULL;
+    for (int i = 0; i < count; i++) {
+        // Start from the selected wallet, so with one stored — or in the ordinary case of
+        // spending from the wallet on screen — this loop runs once, and any error the user
+        // does see is the one for the wallet they thought they were using.
+        int index = restore >= 0 ? (restore + i) % count : i;
+        ZcashMultiSigWalletSetCurrent(index);
+        FreeCheckedPczt();
+        PtrT_TransactionCheckResult result =
+            check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                      shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                      ZcashMultiSigWalletCurrentHandle(), &g_checkedPczt);
+        if (result != NULL && result->error_code == 0) {
+            if (firstError != NULL) {
+                free_TransactionCheckResult(firstError);
+            }
+            return result;
+        }
+        if (firstError == NULL) {
+            firstError = result;
+        } else {
+            free_TransactionCheckResult(result);
+        }
+    }
+
+    ZcashMultiSigWalletSetCurrent(restore);
+    FreeCheckedPczt();
+    return firstError;
+}
+#endif
+
 /// Checks a Zcash request. `overUsb` says whether it came over USB, where Bonsai is refused.
 PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
 {
@@ -475,9 +526,9 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
-                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), GetZcashNetworkType(),
-                                     ZcashMultiSigWalletCurrentHandle(), &g_checkedPczt);
+    return CheckAgainstStoredWallets(data, ufvk, sfp, zcash_account_index,
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed,
+                                     GetIsTempAccount());
 #endif
 }
 

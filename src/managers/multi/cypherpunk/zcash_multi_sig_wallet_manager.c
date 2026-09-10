@@ -299,6 +299,11 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletCurrent(void)
     return ZcashMultiSigWalletByIndex(g_currentWallet);
 }
 
+int ZcashMultiSigWalletCurrentIndex(void)
+{
+    return g_currentWallet;
+}
+
 void ZcashMultiSigWalletSetCurrent(int index)
 {
     if (index == g_currentWallet) {

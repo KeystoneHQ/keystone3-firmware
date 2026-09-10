@@ -1029,6 +1029,47 @@ mod tests {
         );
     }
 
+    /// What the review screen reports: how far through a 2-of-2 round the PCZT is.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn signature_status_counts_what_the_pczt_carries() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MainNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        assert_eq!(
+            crate::multi_sig::signature_status(&checked, &wallet).unwrap(),
+            Some((0, 2)),
+            "nothing has signed this yet, and the wallet needs two"
+        );
+
+        let signed = crate::sign_checked_pczt(
+            &MainNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        assert_eq!(
+            crate::multi_sig::signature_status(&signed, &wallet).unwrap(),
+            Some((1, 2)),
+            "this device contributes one share, so a co-signer is still owed"
+        );
+    }
+
     #[cfg(feature = "cypherpunk")]
     #[test]
     fn check_rejects_a_p2sh_output_claiming_a_legacy_derivation() {

@@ -13,7 +13,7 @@ use app_zcash::multi_sig::{address, wallet, MultiSigWallet};
 use cty::c_char;
 use zcash_vendor::{zcash_protocol::consensus::Network, zip32::Scope};
 
-use super::structs::NetworkType;
+use super::structs::{NetworkType, ZcashCheckedPczt};
 use ur_registry::{bytes::Bytes, traits::RegistryItem};
 
 use crate::common::{
@@ -115,6 +115,38 @@ pub unsafe extern "C" fn zcash_multi_sig_key_info_by_ur(
         )
         .c_ptr(),
         Err(e) => UREncodeResult::from(e).c_ptr(),
+    }
+}
+
+/// How many signatures the checked PCZT’s transparent inputs carry, and how many the
+/// wallet needs, so the review screen can say where a signing round has got to.
+///
+/// False when there is no wallet, no checked PCZT, or nothing transparent to count —
+/// leave the row off rather than showing zeroes.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_multi_sig_signature_status(
+    checked_pczt: Ptr<ZcashCheckedPczt>,
+    wallet: Ptr<ZcashMultiSigWallet>,
+    present: *mut u32,
+    required: *mut u32,
+) -> bool {
+    let (Some(checked), Some(wallet)) = (checked_pczt.as_ref(), wallet.as_ref()) else {
+        return false;
+    };
+    if present.is_null() || required.is_null() {
+        return false;
+    }
+    let Some(data) = checked.data.as_ref() else {
+        return false;
+    };
+    let bytes = core::slice::from_raw_parts(data.data, data.size);
+    match app_zcash::multi_sig::signature_status(bytes, &wallet.inner) {
+        Ok(Some((held, threshold))) => {
+            *present = held;
+            *required = threshold;
+            true
+        }
+        _ => false,
     }
 }
 

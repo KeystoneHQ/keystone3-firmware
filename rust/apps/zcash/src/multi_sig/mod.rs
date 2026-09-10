@@ -177,3 +177,36 @@ impl MultiSigWallet {
             .map_err(|e| ZcashError::MultiSigWalletCreateError(format!("{e:?}")))
     }
 }
+
+/// How many signatures a PCZT’s transparent inputs already carry, against how many the
+/// wallet needs.
+///
+/// The count is the *fewest* held by any input, because the transaction is spendable only
+/// once every input has met the threshold — reporting the best-signed input would say a
+/// round was finished while another input still needed a co-signer.
+///
+/// `None` when there are no transparent inputs, so a caller can leave the row off a
+/// shielded-only transaction rather than showing “0 of 2”.
+pub fn signature_status(
+    pczt_bytes: &[u8],
+    wallet: &MultiSigWallet,
+) -> Result<Option<(u32, u32)>, ZcashError> {
+    use zcash_vendor::pczt::{roles::verifier::Verifier, Pczt};
+
+    let pczt = Pczt::parse(pczt_bytes)
+        .map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
+    let mut fewest: Option<usize> = None;
+    Verifier::new(pczt)
+        .with_transparent(
+            |bundle| -> Result<(), zcash_vendor::pczt::roles::verifier::TransparentError<ZcashError>> {
+                for input in bundle.inputs() {
+                    let held = input.partial_signatures().len();
+                    fewest = Some(fewest.map_or(held, |least: usize| least.min(held)));
+                }
+                Ok(())
+            },
+        )
+        .map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
+
+    Ok(fewest.map(|held| (held as u32, u32::from(wallet.threshold()))))
+}

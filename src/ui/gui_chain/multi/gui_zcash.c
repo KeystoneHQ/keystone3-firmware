@@ -161,6 +161,24 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value, last_view);
     last_view = CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 
+#ifdef CYPHERPUNK_VERSION
+    // Where the signing round has got to, and which wallet it is for. A multi-sig spend
+    // takes several passes between co-signers, and without this the device gives the user
+    // no way to tell a first signature from a last one.
+    uint32_t present = 0;
+    uint32_t required = 0;
+    ZcashMultiSigWalletItem_t *walletItem = ZcashMultiSigWalletCurrent();
+    if (walletItem != NULL &&
+            zcash_multi_sig_signature_status(g_checkedPczt, ZcashMultiSigWalletCurrentHandle(),
+                                             &present, &required)) {
+        // The count is before this device signs, so it is what the PCZT arrived with.
+        char status[BUFFER_SIZE_64] = {0};
+        snprintf_s(status, sizeof(status), "%s  %u/%u", walletItem->name, present, required);
+        last_view = CreateTransactionItemView(container, _("multi_signature_title"), status,
+                                              last_view);
+    }
+#endif
+
     if (data->transparent != NULL) {
         last_view = GuiZcashOverviewTransparent(parent, last_view, data->transparent);
     }

@@ -52,6 +52,17 @@ else()
 endif()
 message(STATUS "build device: " ${BUILD_DEVICE})
 
+# Destructive responses to a hardware signal we have not validated on this
+# board — distinct from the FORGEBOX gates above, which say what the device *is*
+# and never come back. This one is a hold: each behavior it covers is wanted,
+# and comes back as soon as someone confirms it reads correctly here. Held by
+# default, because the cost of being wrong is a device we cannot repair; pass
+# `-o forgebox,verified-hardware` to lift it once you have checked.
+if(FORGEBOX AND NOT VERIFIED_HARDWARE)
+    add_compile_definitions(UNVERIFIED_HARDWARE)
+    message(STATUS "unverified hardware: destructive responses held")
+endif()
+
 set(CMAKE_C_FLAGS_DEBUG "-O0 -g2 -ggdb")
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 

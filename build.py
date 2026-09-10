@@ -58,6 +58,8 @@ def build_firmware(environment, options, bin_type):
             cmd += ' -DFORGEBOX=true'
         if option == "probe":
             cmd += ' -DFORGEBOX_PROBE=true'
+        if option == "verified-hardware":
+            cmd += ' -DVERIFIED_HARDWARE=true'
         # add more option here.
 
     cmd += " -DRU_SUPPORT=true"

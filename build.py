@@ -72,6 +72,13 @@ def build_firmware(environment, options, bin_type):
         # A simulator build produces `build/simulator` rather than a firmware
         # image, so there is nothing to pad.
         make_result = os.system('python3 padding_bin_file.py mh1903.bin')
+        if make_result == 0:
+            # The staged-bootloader check needs the padded image, which only exists
+            # once padding_bin_file has run — everything else is checked at link time
+            # from CMake, so that it holds for builds that never call this script.
+            checker = os.path.join(source_path, 'tools', 'check_image', 'check_image.py')
+            flags = ' --forgebox' if 'forgebox' in options else ''
+            make_result = os.system('python3 %s --image mh1903_full.bin%s' % (checker, flags))
     return make_result
 
 

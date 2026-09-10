@@ -52,6 +52,13 @@ else()
 endif()
 message(STATUS "build device: " ${BUILD_DEVICE})
 
+# Passed to tools/check_image, which refuses to produce an image that could
+# permanently damage the device it is built for.
+set(CHECK_IMAGE_FLAGS "")
+if(FORGEBOX)
+    list(APPEND CHECK_IMAGE_FLAGS --forgebox)
+endif()
+
 # Destructive responses to a hardware signal we have not validated on this
 # board — distinct from the FORGEBOX gates above, which say what the device *is*
 # and never come back. This one is a hold: each behavior it covers is wanted,
@@ -60,6 +67,7 @@ message(STATUS "build device: " ${BUILD_DEVICE})
 # `-o forgebox,verified-hardware` to lift it once you have checked.
 if(FORGEBOX AND NOT VERIFIED_HARDWARE)
     add_compile_definitions(UNVERIFIED_HARDWARE)
+    list(APPEND CHECK_IMAGE_FLAGS --unverified-hardware)
     message(STATUS "unverified hardware: destructive responses held")
 endif()
 
@@ -404,6 +412,15 @@ if(COMPILE_KEYSTONE)
 
         COMMAND ${CMAKE_SIZE} --format=berkeley ${PROJECT_NAME}.elf ${PROJECT_NAME}.hex
         COMMENT "Building firmware images and printing their sizes"
+
+        # Attached to the link rather than to any one build script, so that it
+        # holds however the firmware was built. See tools/check_image.
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/check_image/check_image.py
+                --elf ${ELF_FILE}
+                --nm ${CROSS_COMPILE_PREFIX}-nm
+                --readelf ${CROSS_COMPILE_PREFIX}-readelf
+                ${CHECK_IMAGE_FLAGS}
+        COMMENT "Checking the image cannot damage the device"
     )
 else()
     project(simulator)

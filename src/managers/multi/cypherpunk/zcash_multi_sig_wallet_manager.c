@@ -12,6 +12,9 @@
 #include "drv_gd25qxx.h"
 #include "err_code.h"
 #include "flash_address.h"
+// For `GetNetworkType`, which decides whether a stored wallet is one this session can
+// use. `account_public_info.c` and `account_manager.c` reach for it for the same reason.
+#include "gui_home_widgets.h"
 #include "keystore.h"
 #include "librust_c.h"
 #include "log_print.h"
@@ -296,6 +299,13 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletUsableByIndex(int index)
 {
     ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(index);
     if (item == NULL || item->passphrase != PassphraseExist(GetCurrentAccountIndex())) {
+        return NULL;
+    }
+    // A wallet on the other network derives addresses this device is not currently
+    // showing and cannot be spent from while that is so. Listing it would offer the user
+    // an address they must not use; trying it during a check would report a mismatch
+    // against a wallet that was never a candidate.
+    if (item->network != GetNetworkType(HOME_WALLET_CARD_ZEC)) {
         return NULL;
     }
     return item;

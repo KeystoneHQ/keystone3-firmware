@@ -61,6 +61,11 @@ void GuiZcashSetNetwork(NetworkType network)
     // so it must not outlive the change.
     FreeCheckedPczt();
 
+    // The selected multi-sig wallet may belong to the network just left, in which case
+    // it is no longer one this device offers. Dropping the selection lets the next check
+    // choose among the wallets that are now eligible.
+    ZcashMultiSigWalletSetCurrent(-1);
+
     // The UFVK needs nothing: both networks' keys were decrypted at login, and
     // `GetZcashUFVK` reads the selection.
 }

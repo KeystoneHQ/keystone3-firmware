@@ -239,9 +239,12 @@ if(NOT BTC_ONLY)
     list(APPEND INCLUDE_DIR src/webusb_protocol/general src/webusb_protocol/general/eapdu_services)
 endif()
 
-if(NOT BUILD_PRODUCTION)
+# Not on a ForgeBox — see the matching guard in firmware.cmake, which also
+# explains `TEST_CMD_ENABLED`.
+if(NOT BUILD_PRODUCTION AND NOT FORGEBOX)
     list(APPEND INCLUDE_DIR test)
     set(TEST_CMD test)
+    add_compile_definitions(TEST_CMD_ENABLED)
 endif()
     
 file(GLOB GUI_CUSTOM_VIEW_WIDGETS

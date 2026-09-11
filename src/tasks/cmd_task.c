@@ -2,7 +2,8 @@
 #include "cmsis_os.h"
 #include "general_msg.h"
 #include "user_msg.h"
-#ifndef BUILD_PRODUCTION
+#include "user_memory.h"
+#ifdef TEST_CMD_ENABLED
 #include "test_cmd.h"
 #endif
 #include "mhscpu.h"
@@ -38,7 +39,9 @@ static void CmdTask(void *pvParameter)
         switch (rcvMsg.id) {
         case MSG_TEST_CMD_FRAME:
             g_testCmdRcvBuffer[rcvMsg.value - 3] = 0;
+#ifdef TEST_CMD_ENABLED
             CompareAndRunTestCmd((char *)g_testCmdRcvBuffer + 1);
+#endif
             break;
         default:
             break;

@@ -38,6 +38,13 @@ FORBIDDEN = [
     "Atecc608bTest",
     "DS28S60_WriteSecret",
     "DS28S60_Test",
+]
+
+# The same, but in translation units that are `#ifdef BUILD_PRODUCTION` in full:
+# src/boot_update.c and src/driver/drv_qspi_flash.c. Forbidden on a ForgeBox whatever
+# the environment, but only *expected* on a Keystone built for production — a debug
+# image legitimately has neither.
+FORBIDDEN_PRODUCTION = [
     "UpdateBootFromFlash",
     "QspiFlashEraseAndWrite",
 ]
@@ -87,6 +94,9 @@ def main():
     p.add_argument("--image", help="the padded image, checked for a staged bootloader")
     p.add_argument("--forgebox", action="store_true")
     p.add_argument("--unverified-hardware", action="store_true")
+    p.add_argument("--production", action="store_true",
+                   help="the image was built with BUILD_PRODUCTION, so the symbols "
+                        "in production-only translation units are expected present")
     p.add_argument("--max-ebss", type=lambda v: int(v, 0),
                    help="address `_ebss` must stay below; derive it from "
                         "mh1903b.ld rather than writing it out twice")
@@ -111,7 +121,8 @@ def main():
                      "grown into the region reserved above it, which the link "
                      "does not refuse" % (ebss, args.max_ebss))
 
-        banned = FORBIDDEN + (HELD if args.unverified_hardware else [])
+        banned = (FORBIDDEN + FORBIDDEN_PRODUCTION
+                  + (HELD if args.unverified_hardware else []))
         if args.forgebox:
             for name in banned:
                 if name in present:
@@ -120,7 +131,11 @@ def main():
         else:
             # The converse, so the check cannot quietly decay into looking for
             # something that no longer exists under either name and passing.
-            for name in banned:
+            # `FORBIDDEN_PRODUCTION` only where production put it there.
+            expected = FORBIDDEN + (HELD if args.unverified_hardware else [])
+            if args.production:
+                expected += FORBIDDEN_PRODUCTION
+            for name in expected:
                 if name not in present:
                     fail("Keystone image is missing %s; the ForgeBox check is "
                          "testing nothing" % name)

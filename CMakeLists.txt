@@ -59,6 +59,12 @@ if(FORGEBOX)
     list(APPEND CHECK_IMAGE_FLAGS --forgebox)
 endif()
 
+# src/boot_update.c and src/driver/drv_qspi_flash.c are `#ifdef BUILD_PRODUCTION` in
+# full, so the symbols they define are only expected in a production image.
+if(BUILD_PRODUCTION)
+    list(APPEND CHECK_IMAGE_FLAGS --production)
+endif()
+
 # The address mh1903b.ld pins `.data_parser_section` to, which `.bss` must stay
 # below. Read out of the linker script rather than written here as well: a copy
 # would go stale the moment the map moved, and this is a ceiling nothing else

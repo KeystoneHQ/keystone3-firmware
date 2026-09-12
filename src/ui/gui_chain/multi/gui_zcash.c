@@ -32,6 +32,24 @@ static void FreeCheckedPczt(void)
     }
 }
 
+#ifdef CYPHERPUNK_VERSION
+void GuiZcashSetNetwork(NetworkType network)
+{
+    if (GetNetworkType(HOME_WALLET_CARD_ZEC) == network) {
+        return;
+    }
+    SetNetworkType(HOME_WALLET_CARD_ZEC, network);
+
+    // A checked PCZT has the old network baked into it — `ZcashCheckedPczt` records the
+    // network the check ran under precisely so parse and sign cannot disagree with it —
+    // so it must not outlive the change.
+    FreeCheckedPczt();
+
+    // The UFVK needs nothing: both networks' keys were decrypted at login, and
+    // `GetZcashUFVK` reads the selection.
+}
+#endif
+
 #define CHECK_FREE_PARSE_RESULT(result)                                                             \
     if (result != NULL)                                                                             \
     {                                                                                               \

@@ -1,3 +1,12 @@
+## Unreleased
+
+**Cypherpunk:**
+
+### What's new
+
+1. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, and the choice survives a reboot.
+
+
 ## 4.0.6 (2026-12-22)
 
 **Web3:**

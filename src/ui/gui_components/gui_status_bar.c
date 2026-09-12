@@ -43,7 +43,7 @@ typedef struct StatusBar {
     lv_obj_t *batteryCharging;
     lv_obj_t *batteryPadImg;
     lv_obj_t *betaImg;
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     lv_obj_t *testNetImg;
 #endif
 } StatusBar_t;
@@ -293,7 +293,7 @@ void GuiStatusBarInit(void)
         img = GuiCreateImg(cont, &imgBeta);
         g_guiStatusBar.betaImg = img;
     }
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     img = GuiCreateImg(cont, &imgTestNet);
     g_guiStatusBar.testNetImg = img;
     lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
@@ -381,6 +381,21 @@ void GuiStatusBarSetTestNet(void)
     RefreshStatusBar();
 }
 #else
+#ifdef CYPHERPUNK_VERSION
+void GuiStatusBarSetTestNet(void)
+{
+    // Zcash is the only chain in this build that runs on more than one network, and
+    // taking a testnet address for a mainnet one is exactly the mistake a permanent
+    // indicator earns its place preventing. No wallet-index condition as on the Bitcoin
+    // side: this build has no `GetCurrentWalletIndex`.
+    if (GetNetworkType(HOME_WALLET_CARD_ZEC) == TestNet && GetCurrentAccountIndex() < 3) {
+        lv_obj_clear_flag(g_guiStatusBar.testNetImg, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_guiStatusBar.testNetImg, LV_OBJ_FLAG_HIDDEN);
+    }
+    RefreshStatusBar();
+}
+#endif
 const char *GetWalletNameByIndex(WALLET_LIST_INDEX_ENUM index)
 {
     if (index == WALLET_LIST_ETERNL) {
@@ -508,7 +523,7 @@ static void RefreshStatusBar(void)
     if (!lv_obj_has_flag(g_guiStatusBar.usbImg, LV_OBJ_FLAG_HIDDEN)) {
         next = g_guiStatusBar.usbImg;
     }
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     lv_obj_align_to(g_guiStatusBar.testNetImg, next, LV_ALIGN_OUT_LEFT_MID, -10, 0);
     next = g_guiStatusBar.testNetImg;
 #endif

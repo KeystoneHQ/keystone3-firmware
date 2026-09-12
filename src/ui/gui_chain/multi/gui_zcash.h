@@ -10,6 +10,10 @@ void GuiZcashOverview(lv_obj_t *parent, void *totalData);
 PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb);
 NetworkType GetZcashNetworkType(void);
 #ifdef CYPHERPUNK_VERSION
+/// Selects the Zcash network and drops the state that was bound to the old one.
+void GuiZcashSetNetwork(NetworkType network);
+#endif
+#ifdef CYPHERPUNK_VERSION
 typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,
     PtrBytes seedFingerprint,
     uint32_t accountIndex,

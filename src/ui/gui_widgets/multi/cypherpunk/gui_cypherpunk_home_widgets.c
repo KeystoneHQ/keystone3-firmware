@@ -503,6 +503,17 @@ NetworkType GetNetworkType(HOME_WALLET_CARD_ENUM index)
     return g_walletState[index].network;
 }
 
+void SetNetworkType(HOME_WALLET_CARD_ENUM index, NetworkType network)
+{
+    if (g_walletState[index].network == network) {
+        return;
+    }
+    g_walletState[index].network = network;
+    // Writes flash as well as RAM, as `SetIsTestNet` does on the Bitcoin side — the
+    // selection is expected to survive a reboot, and there is no separate commit step.
+    AccountPublicHomeCoinSet(g_walletState, NUMBER_OF_ARRAYS(g_walletState));
+}
+
 void GuiHomeDeInit(void)
 {
     if (g_pageWidget != NULL) {

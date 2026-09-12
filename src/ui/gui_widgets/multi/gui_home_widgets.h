@@ -50,6 +50,9 @@ void GuiHomeCancelArSetup(void);
 void RecalculateManageWalletState(void);
 const ChainCoinCard_t* GetCoinCardByIndex(HOME_WALLET_CARD_ENUM index);
 NetworkType GetNetworkType(HOME_WALLET_CARD_ENUM index);
+/// Selects the network for a chain and persists it. Only Zcash on the cypherpunk
+/// firmware acts on this; the other chains are mainnet-only.
+void SetNetworkType(HOME_WALLET_CARD_ENUM index, NetworkType network);
 void GuiHomeDeInit(void);
 void GuiShowRsaSetupasswordHintbox(void);
 void GuiShowRsaInitializatioCompleteHintbox(bool receive, const char *address);

@@ -730,6 +730,9 @@ void AccountPublicHomeCoinGet(WalletState_t *walletList, uint8_t count)
             cJSON_AddItemToObject(jsonItem, "defaultWallet", cJSON_CreateNumber(SINGLE_WALLET));
             cJSON_AddItemToObject(jsonItem, "defaultPassphraseWallet", cJSON_CreateNumber(SINGLE_WALLET));
 #endif
+#ifdef CYPHERPUNK_VERSION
+            cJSON_AddItemToObject(jsonItem, "network", cJSON_CreateNumber(MainNet));
+#endif
             cJSON_AddItemToObject(rootJson, walletList[i].name, jsonItem);
         }
         retStr = cJSON_PrintBuffered(rootJson, SPI_FLASH_SIZE_USER1_MUTABLE_DATA - 4, false);
@@ -756,6 +759,9 @@ void AccountPublicHomeCoinGet(WalletState_t *walletList, uint8_t count)
             walletList[i].testNet = GetBoolValue(item, "testNet", false);
             walletList[i].defaultWallet = GetIntValue(item, "defaultWallet", SINGLE_WALLET);
             walletList[i].defaultPassphraseWallet = GetIntValue(item, "defaultPassphraseWallet", SINGLE_WALLET);
+#endif
+#ifdef CYPHERPUNK_VERSION
+            walletList[i].network = (NetworkType)GetIntValue(item, "network", MainNet);
 #endif
         }
     }
@@ -825,6 +831,15 @@ void AccountPublicHomeCoinSet(WalletState_t *walletList, uint8_t count)
                 needUpdate = true;
             } else if (GetIntValue(item, "defaultPassphraseWallet", SINGLE_WALLET) != walletList[i].defaultPassphraseWallet) {
                 cJSON_ReplaceItemInObject(item, "defaultPassphraseWallet", cJSON_CreateNumber(walletList[i].defaultPassphraseWallet));
+                needUpdate = true;
+            }
+#endif
+#ifdef CYPHERPUNK_VERSION
+            if (cJSON_GetObjectItem(item, "network") == NULL) {
+                cJSON_AddItemToObject(item, "network", cJSON_CreateNumber(walletList[i].network));
+                needUpdate = true;
+            } else if ((NetworkType)GetIntValue(item, "network", MainNet) != walletList[i].network) {
+                cJSON_ReplaceItemInObject(item, "network", cJSON_CreateNumber(walletList[i].network));
                 needUpdate = true;
             }
 #endif

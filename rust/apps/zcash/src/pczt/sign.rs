@@ -938,7 +938,7 @@ mod tests {
     #[test]
     fn test_sign_pczt_ironwood_spend_rejects_unsupported_zip32_path() {
         let sample = crate::pczt::test_support::sample_ironwood_pczt();
-        for path in crate::pczt::test_support::unsupported_orchard_spend_paths() {
+        for (path, reason) in crate::pczt::test_support::unsupported_orchard_spend_paths() {
             let pczt = crate::pczt::test_support::ironwood_pczt_with_spend_derivation(
                 &sample.bytes,
                 sample.seed_fingerprint,
@@ -947,7 +947,7 @@ mod tests {
 
             assert_invalid_pczt_message(
                 sign_pczt(Pczt::parse(&pczt).unwrap(), &sample.seed),
-                "unsupported Ironwood spend ZIP 32 derivation path",
+                &alloc::format!("unsupported Ironwood spend ZIP 32 derivation path: {reason}"),
             );
         }
     }

@@ -1104,7 +1104,7 @@ fn signable_action_decision<P: consensus::Parameters>(
     let matched_account = pczt::matching_seed_supported_orchard_account_parts(
         seed_fingerprint,
         spend_derivation,
-        params.network_type().coin_type(),
+        params.coin_type(),
         pool.shielded_pool(),
     )?;
     match matched_account {
@@ -2154,7 +2154,7 @@ mod tests {
             .unwrap()
             .get_is_mine());
 
-        for path in pczt::test_support::unsupported_orchard_spend_paths() {
+        for (path, reason) in pczt::test_support::unsupported_orchard_spend_paths() {
             let pczt = pczt::test_support::ironwood_pczt_with_spend_derivation(
                 &sample.bytes,
                 sample.seed_fingerprint,
@@ -2176,7 +2176,7 @@ mod tests {
                     &sample.seed_fingerprint,
                     0,
                 ),
-                "unsupported Ironwood spend ZIP 32 derivation path",
+                &alloc::format!("unsupported Ironwood spend ZIP 32 derivation path: {reason}"),
             );
         }
     }
@@ -2184,7 +2184,10 @@ mod tests {
     #[test]
     fn test_parse_and_check_ignore_dummy_ironwood_spend_zip32_metadata() {
         let sample = pczt::test_support::sample_ironwood_pczt();
-        let mut paths = pczt::test_support::unsupported_orchard_spend_paths();
+        let mut paths: Vec<_> = pczt::test_support::unsupported_orchard_spend_paths()
+            .into_iter()
+            .map(|(path, _reason)| path)
+            .collect();
         paths.push(pczt::test_support::orchard_spend_path_for_account(1));
 
         for path in paths {

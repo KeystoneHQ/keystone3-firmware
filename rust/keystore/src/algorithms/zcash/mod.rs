@@ -12,6 +12,89 @@ use crate::algorithms::utils::ensure_valid_seed;
 
 use crate::errors::{KeystoreError, Result};
 
+/// The value a hardened child index names, without the hardened bit.
+///
+/// The inverse of `zip32::ChildIndex::hardened`, which the crate itself does not expose.
+/// Total: every `ChildIndex` is hardened by construction — `hardened` asserts its
+/// argument is below 2³¹ before setting the bit, and `from_index` rejects anything with
+/// the bit clear — so the subtraction cannot underflow, and the result is always a value
+/// `zip32::AccountId` accepts.
+fn unharden(index: zip32::ChildIndex) -> u32 {
+    index.index() - (1 << 31)
+}
+
+/// The ZIP 32 account path `m/32'/<coin_type>'/<account>'`, where a unified account's keys
+/// live.
+///
+/// The path is a function of the coin type and the account, so it is written out here
+/// rather than at each site that needs one. A recorded path and the key derived under it
+/// can then only come to disagree in one place.
+///
+/// Taking the coin type rather than `consensus::Parameters` follows
+/// `zcash_transparent::zip48::AccountPrivKey`, which splits `from_seed` from a
+/// coin-type-taking constructor for the same reason; callers holding parameters pass
+/// `params.coin_type()`.
+pub fn zip32_account_path(coin_type: u32, account: zip32::AccountId) -> [zip32::ChildIndex; 3] {
+    [
+        zip32::ChildIndex::hardened(32),
+        zip32::ChildIndex::hardened(coin_type),
+        account.into(),
+    ]
+}
+
+/// Why a path is not a ZIP 32 account path for the coin type it was checked against.
+///
+/// The arity is fixed by the argument type, so only the components can be wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zip32PathError {
+    /// The purpose component is something other than ZIP 32's `32'`.
+    NotZip32 { purpose: u32 },
+    /// The path names a coin type, and so a network, other than the expected one.
+    CoinTypeMismatch { expected: u32, actual: u32 },
+    /// The account component does not name an account index.
+    ///
+    /// Unreachable while `unharden` is total, which makes it land exactly in the range
+    /// `zip32::AccountId` accepts — but that range is another crate's invariant, and the
+    /// firmware's panic handler logs and spins rather than unwinding, so a wrong
+    /// assumption here would hang the device instead of failing the derivation.
+    NotAnAccount { account: u32 },
+}
+
+impl core::fmt::Display for Zip32PathError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotZip32 { purpose } => write!(f, "purpose is {purpose}', not 32'"),
+            Self::CoinTypeMismatch { expected, actual } => {
+                write!(f, "coin type is {actual}', expected {expected}'")
+            }
+            Self::NotAnAccount { account } => write!(f, "{account}' is not an account index"),
+        }
+    }
+}
+
+/// The account a ZIP 32 account path names under `coin_type`. Retraction of
+/// `zip32_account_path`, which is injective, so this recovers exactly the account that
+/// produced the path.
+pub fn zip32_account_from_path(
+    coin_type: u32,
+    path: &[zip32::ChildIndex; 3],
+) -> core::result::Result<zip32::AccountId, Zip32PathError> {
+    let [purpose, path_coin_type, account] = path;
+    if *purpose != zip32::ChildIndex::hardened(32) {
+        return Err(Zip32PathError::NotZip32 {
+            purpose: unharden(*purpose),
+        });
+    }
+    if *path_coin_type != zip32::ChildIndex::hardened(coin_type) {
+        return Err(Zip32PathError::CoinTypeMismatch {
+            expected: coin_type,
+            actual: unharden(*path_coin_type),
+        });
+    }
+    let account = unharden(*account);
+    zip32::AccountId::try_from(account).map_err(|_| Zip32PathError::NotAnAccount { account })
+}
+
 pub fn derive_ufvk<P: consensus::Parameters>(
     params: &P,
     seed: &[u8],
@@ -167,5 +250,44 @@ mod tests {
         let result = calculate_seed_fingerprint(&ff_seed);
         assert!(result.is_err());
         assert!(matches!(result, Err(KeystoreError::SeedError(_))));
+    }
+
+    const MAINNET_COIN_TYPE: u32 = 133;
+    const TESTNET_COIN_TYPE: u32 = 1;
+
+    /// `zip32_account_from_path` is a retraction of `zip32_account_path`, so it recovers
+    /// the account from any path that coin type produced.
+    #[test]
+    fn account_paths_round_trip() {
+        for account_id in [0, 1, 7, (1 << 31) - 1] {
+            let account = zip32::AccountId::try_from(account_id).expect("valid account");
+            for coin_type in [MAINNET_COIN_TYPE, TESTNET_COIN_TYPE] {
+                let path = zip32_account_path(coin_type, account);
+                assert_eq!(zip32_account_from_path(coin_type, &path), Ok(account));
+            }
+        }
+    }
+
+    /// Both ways a path can fail to be this coin type's, told apart. The coin type case is
+    /// the one that matters: it is a path for the other network, which names keys that are
+    /// nothing to do with this one.
+    #[test]
+    fn account_paths_name_their_own_coin_type_and_purpose() {
+        let account = zip32::AccountId::ZERO;
+        let path = zip32_account_path(MAINNET_COIN_TYPE, account);
+
+        assert_eq!(
+            zip32_account_from_path(TESTNET_COIN_TYPE, &path),
+            Err(Zip32PathError::CoinTypeMismatch {
+                expected: TESTNET_COIN_TYPE,
+                actual: MAINNET_COIN_TYPE,
+            })
+        );
+
+        let bip44 = [zip32::ChildIndex::hardened(44), path[1], path[2]];
+        assert_eq!(
+            zip32_account_from_path(MAINNET_COIN_TYPE, &bip44),
+            Err(Zip32PathError::NotZip32 { purpose: 44 })
+        );
     }
 }

@@ -314,29 +314,22 @@ pub(crate) fn matching_seed_supported_orchard_account_parts(
         return Ok(None);
     }
 
-    let unsupported_path = || {
+    let unsupported_path = |reason: alloc::string::String| {
         crate::errors::ZcashError::InvalidPczt(alloc::format!(
-            "unsupported {pool} spend ZIP 32 derivation path"
+            "unsupported {pool} spend ZIP 32 derivation path: {reason}"
         ))
     };
 
-    let [purpose, path_coin_type, account_index] = derivation_path else {
-        return Err(unsupported_path());
-    };
-
-    if purpose != &zcash_vendor::zip32::ChildIndex::hardened(32)
-        || path_coin_type != &zcash_vendor::zip32::ChildIndex::hardened(coin_type)
-    {
-        return Err(unsupported_path());
-    }
-
-    let account_index = account_index
-        .index()
-        .checked_sub(1 << 31)
-        .ok_or_else(unsupported_path)?;
-    zcash_vendor::zip32::AccountId::try_from(account_index)
+    let derivation_path: &[zcash_vendor::zip32::ChildIndex; 3] =
+        derivation_path.try_into().map_err(|_| {
+            unsupported_path(alloc::format!(
+                "{} components, expected 3",
+                derivation_path.len()
+            ))
+        })?;
+    keystore::algorithms::zcash::zip32_account_from_path(coin_type, derivation_path)
         .map(Some)
-        .map_err(|_| unsupported_path())
+        .map_err(|e| unsupported_path(alloc::format!("{e}")))
 }
 
 /// Returns whether a PCZT carries anything the transparent-only path cannot
@@ -621,19 +614,27 @@ pub(crate) mod test_support {
         }
     }
 
-    pub(crate) fn unsupported_orchard_spend_paths() -> Vec<Vec<u32>> {
+    /// Paths a mainnet check must refuse, each with the reason it gives for refusing, so
+    /// that the two are told apart rather than lumped under one message.
+    pub(crate) fn unsupported_orchard_spend_paths() -> Vec<(Vec<u32>, &'static str)> {
         vec![
-            vec![
-                zip32::ChildIndex::hardened(32).index(),
-                zip32::ChildIndex::hardened(1).index(),
-                zip32::ChildIndex::hardened(0).index(),
-            ],
-            vec![
-                zip32::ChildIndex::hardened(32).index(),
-                zip32::ChildIndex::hardened(133).index(),
-                zip32::ChildIndex::hardened(0).index(),
-                zip32::ChildIndex::hardened(0).index(),
-            ],
+            (
+                vec![
+                    zip32::ChildIndex::hardened(32).index(),
+                    zip32::ChildIndex::hardened(1).index(),
+                    zip32::ChildIndex::hardened(0).index(),
+                ],
+                "coin type is 1', expected 133'",
+            ),
+            (
+                vec![
+                    zip32::ChildIndex::hardened(32).index(),
+                    zip32::ChildIndex::hardened(133).index(),
+                    zip32::ChildIndex::hardened(0).index(),
+                    zip32::ChildIndex::hardened(0).index(),
+                ],
+                "4 components, expected 3",
+            ),
         ]
     }
 

@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use bitcoin::bip32::{ChildNumber, DerivationPath};
 use zcash_vendor::{
     zcash_keys::keys::UnifiedSpendingKey,
-    zcash_protocol::consensus,
+    zcash_protocol::consensus::{self, NetworkConstants},
     zip32::{self, fingerprint::SeedFingerprint},
 };
 
@@ -95,6 +95,17 @@ pub fn zip32_account_from_path(
     zip32::AccountId::try_from(account).map_err(|_| Zip32PathError::NotAnAccount { account })
 }
 
+/// A BIP 32 path as three hardened ZIP 32 child indices, or `None` if it is not three
+/// components or any of them is unhardened.
+fn zip32_components(path: &DerivationPath) -> Option<[zip32::ChildIndex; 3]> {
+    let [purpose, coin_type, account] = <&[ChildNumber; 3]>::try_from(path.as_ref()).ok()?;
+    Some([
+        zip32::ChildIndex::from_index(u32::from(*purpose))?,
+        zip32::ChildIndex::from_index(u32::from(*coin_type))?,
+        zip32::ChildIndex::from_index(u32::from(*account))?,
+    ])
+}
+
 pub fn derive_ufvk<P: consensus::Parameters>(
     params: &P,
     seed: &[u8],
@@ -103,33 +114,23 @@ pub fn derive_ufvk<P: consensus::Parameters>(
     ensure_non_trivial_seed(seed)?;
     let account_path = DerivationPath::from_str(account_path.to_lowercase().as_str())
         .map_err(|e| KeystoreError::DerivationError(e.to_string()))?;
-    if account_path.len() != 3 {
-        return Err(KeystoreError::DerivationError(format!(
-            "invalid account path: {account_path}"
-        )));
-    }
-    //should be hardened(32) hardened(133) hardened(account_id)
-    let purpose = account_path[0];
-    let coin_type = account_path[1];
-    let account_id = account_path[2];
-    match (purpose, coin_type, account_id) {
-        (
-            ChildNumber::Hardened { index: 32 },
-            ChildNumber::Hardened { index: 133 },
-            ChildNumber::Hardened { index: account_id },
-        ) => {
-            let account_index = zip32::AccountId::try_from(account_id)
-                .map_err(|_e| KeystoreError::DerivationError("invalid account index".into()))?;
-            let usk = UnifiedSpendingKey::from_seed(params, seed, account_index)
-                .map_err(|e| KeystoreError::DerivationError(e.to_string()))?;
-            let ufvk = usk.to_unified_full_viewing_key();
-            ufvk.encode(params)
-                .map_err(|e| KeystoreError::DerivationError(e.to_string()))
-        }
-        _ => Err(KeystoreError::DerivationError(format!(
-            "invalid account path: {account_path}"
-        ))),
-    }
+    let invalid = |reason| {
+        KeystoreError::DerivationError(format!("invalid account path {account_path}: {reason}"))
+    };
+    // `UnifiedSpendingKey::from_seed` derives under `params.coin_type()` whatever this
+    // path says, so the path is checked against the same coin type — a literal 133 would
+    // accept a path on testnet and then produce a key somewhere else.
+    let account_index = zip32_account_from_path(
+        params.coin_type(),
+        &zip32_components(&account_path)
+            .ok_or_else(|| invalid("not three hardened components".to_string()))?,
+    )
+    .map_err(|e| invalid(e.to_string()))?;
+    let usk = UnifiedSpendingKey::from_seed(params, seed, account_index)
+        .map_err(|e| KeystoreError::DerivationError(e.to_string()))?;
+    usk.to_unified_full_viewing_key()
+        .encode(params)
+        .map_err(|e| KeystoreError::DerivationError(e.to_string()))
 }
 
 fn ensure_non_trivial_seed(seed: &[u8]) -> Result<()> {

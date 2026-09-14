@@ -255,6 +255,31 @@ mod tests {
     const MAINNET_COIN_TYPE: u32 = 133;
     const TESTNET_COIN_TYPE: u32 = 1;
 
+    /// The coin type follows the network, so each one accepts only its own path and
+    /// produces a key under its own HRP. Deriving testnet at `m/32'/133'` would record a
+    /// path the key was not derived under.
+    #[test]
+    fn each_network_derives_under_its_own_coin_type() {
+        use zcash_vendor::zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
+
+        let seed = [7u8; 64];
+
+        let mainnet = derive_ufvk(&MAIN_NETWORK, &seed, "M/32'/133'/0'")
+            .expect("mainnet derives at coin type 133");
+        assert!(mainnet.starts_with("uview1"), "got {mainnet}");
+
+        let testnet = derive_ufvk(&TEST_NETWORK, &seed, "M/32'/1'/0'")
+            .expect("testnet derives at coin type 1");
+        assert!(testnet.starts_with("uviewtest1"), "got {testnet}");
+
+        assert_ne!(mainnet, testnet, "the two networks are different keys");
+
+        // Each rejects the other's path rather than deriving somewhere the path does not
+        // name, which is what a literal 133 check lets through.
+        assert!(derive_ufvk(&TEST_NETWORK, &seed, "M/32'/133'/0'").is_err());
+        assert!(derive_ufvk(&MAIN_NETWORK, &seed, "M/32'/1'/0'").is_err());
+    }
+
     /// `zip32_account_from_path` is a retraction of `zip32_account_path`, so it recovers
     /// the account from any path that coin type produced.
     #[test]

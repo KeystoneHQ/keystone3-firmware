@@ -116,6 +116,8 @@ static int GetMaxAddressIndex(void);
 /// One overflow-menu row, and the slack the hint box needs around however many there are.
 #define MORE_ROW_HEIGHT 84
 #define MORE_BOX_PADDING 48
+/// How far below the top of the hint box the first row sits.
+#define MORE_BOX_TOP_INSET 24
 
 static void GetAttentionText(char* text);
 
@@ -557,14 +559,16 @@ void GuiStandardReceivePrevTile(void)
     GuiStandardReceiveGotoTile(RECEIVE_TILE_QRCODE);
 }
 
-/// One row of the overflow menu. Rows stack downwards from the top of the hint box, so
-/// the caller counts them off and the box is sized to match.
-static void CreateMoreRow(lv_obj_t *cont, int row, const void *icon,
+/// One row of the overflow menu. Rows stack downwards from the top of the hint box, which
+/// `GuiCreateHintBox` draws against the bottom of the 800-pixel screen — so where a row
+/// goes depends on how tall the box is, and the caller passes that along with the row.
+static void CreateMoreRow(lv_obj_t *cont, uint16_t boxHeight, int row, const void *icon,
                           lv_event_cb_t handler, const char *text)
 {
     lv_obj_t *btn = lv_btn_create(cont);
     lv_obj_set_size(btn, 456, MORE_ROW_HEIGHT);
-    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 36 + row * MORE_ROW_HEIGHT + 572);
+    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0,
+                 800 - boxHeight + MORE_BOX_TOP_INSET + row * MORE_ROW_HEIGHT);
     lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_outline_width(btn, 0, LV_PART_MAIN);
@@ -587,29 +591,29 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
     bool verifiable = IsZcashReceive();
     rows += (zcash ? 3 : 0) + (verifiable ? 2 : 0);
 #endif
-    g_standardReceiveWidgets.moreCont =
-        GuiCreateHintBox(rows * MORE_ROW_HEIGHT + MORE_BOX_PADDING);
+    uint16_t boxHeight = rows * MORE_ROW_HEIGHT + MORE_BOX_PADDING;
+    g_standardReceiveWidgets.moreCont = GuiCreateHintBox(boxHeight);
     lv_obj_add_event_cb(lv_obj_get_child(g_standardReceiveWidgets.moreCont, 0), CloseHintBoxHandler, LV_EVENT_CLICKED, &g_standardReceiveWidgets.moreCont);
     lv_obj_t *cont = g_standardReceiveWidgets.moreCont;
 
     int row = 0;
 #ifdef CYPHERPUNK_VERSION
     if (zcash) {
-        CreateMoreRow(cont, row++, &imgTutorial, ZcashMultisigKeyHandler,
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashMultisigKeyHandler,
                       _("multi_signature_title"));
-        CreateMoreRow(cont, row++, &imgTutorial, ZcashManageMultisigHandler,
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashManageMultisigHandler,
                       _("wallet_profile_multi_sign_title"));
-        CreateMoreRow(cont, row++, &imgTutorial, ZcashNetworkHandler,
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashNetworkHandler,
                       _("wallet_profile_network_title"));
     }
     if (verifiable) {
-        CreateMoreRow(cont, row++, &imgAddressType, OpenZcashAddressSettingsHandler,
+        CreateMoreRow(cont, boxHeight, row++, &imgAddressType, OpenZcashAddressSettingsHandler,
                       _("receive_btc_more_address_settings"));
-        CreateMoreRow(cont, row++, &imgVerifyAddress, OpenZcashVerifyHandler,
+        CreateMoreRow(cont, boxHeight, row++, &imgVerifyAddress, OpenZcashVerifyHandler,
                       _("zcash_verify_entry"));
     }
 #endif
-    CreateMoreRow(cont, row, &imgTutorial, TutorialHandler, _("Tutorial"));
+    CreateMoreRow(cont, boxHeight, row, &imgTutorial, TutorialHandler, _("Tutorial"));
 }
 
 static void GuiStandardReceiveGotoTile(StandardReceiveTile tile)

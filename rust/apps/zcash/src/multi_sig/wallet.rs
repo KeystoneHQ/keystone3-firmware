@@ -7,6 +7,10 @@
 //! expression to `zip48::AccountPubKey::parse_key_info_expression`, which is what
 //! actually validates the derivation, the network and the key.
 //!
+//! A trailing [BIP 380] checksum is optional, as coordinators differ on whether they
+//! append one, but when present it must match.
+//!
+//! [BIP 380]: https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki#checksum
 //! [BIP 389]: https://github.com/bitcoin/bips/blob/master/bip-0389.mediawiki
 
 use alloc::{
@@ -24,9 +28,78 @@ const DESCRIPTOR_SUFFIX: &str = "))";
 /// The BIP 389 multipath suffix ZIP 48 uses: external chain then internal chain.
 const MULTIPATH_SUFFIX: &str = "/<0;1>/*";
 
+/// The characters a descriptor may contain, ordered so that each one’s position encodes a
+/// 5-bit symbol and a group number.
+const CHECKSUM_INPUT_CHARSET: &str =
+    "0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
+/// The bech32 character set the checksum is written in.
+const CHECKSUM_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const CHECKSUM_GENERATOR: [u64; 5] = [
+    0xf5dee51989,
+    0xa9fdca3312,
+    0x1bab10e32d,
+    0x3706b1677a,
+    0x644d626ffd,
+];
+
+/// One step of the BCH code’s polynomial reduction.
+fn checksum_polymod_step(chk: u64, value: u64) -> u64 {
+    let top = chk >> 35;
+    let mut chk = ((chk & 0x7_ffff_ffff) << 5) ^ value;
+    for (i, generator) in CHECKSUM_GENERATOR.iter().enumerate() {
+        if (top >> i) & 1 == 1 {
+            chk ^= generator;
+        }
+    }
+    chk
+}
+
+/// The BIP 380 checksum of a descriptor, or `None` if it contains a character outside
+/// the descriptor character set. Follows the BIP’s reference `descsum_create`, folding
+/// each group of three characters’ group numbers in as one extra symbol.
+fn descriptor_checksum(descriptor: &str) -> Option<String> {
+    let mut chk = 1;
+    let (mut groups, mut group_count) = (0, 0);
+    for c in descriptor.chars() {
+        let position = CHECKSUM_INPUT_CHARSET.find(c)? as u64;
+        chk = checksum_polymod_step(chk, position & 31);
+        groups = groups * 3 + (position >> 5);
+        group_count += 1;
+        if group_count == 3 {
+            chk = checksum_polymod_step(chk, groups);
+            (groups, group_count) = (0, 0);
+        }
+    }
+    if group_count > 0 {
+        chk = checksum_polymod_step(chk, groups);
+    }
+    for _ in 0..8 {
+        chk = checksum_polymod_step(chk, 0);
+    }
+    chk ^= 1;
+    Some(
+        (0..8)
+            .map(|i| CHECKSUM_CHARSET[((chk >> (5 * (7 - i))) & 31) as usize] as char)
+            .collect(),
+    )
+}
+
+/// The descriptor without its checksum, having checked the checksum if there is one.
+fn strip_checksum(descriptor: &str) -> Result<&str, ZcashError> {
+    match descriptor.rsplit_once('#') {
+        None => Ok(descriptor),
+        Some((body, checksum)) if descriptor_checksum(body).as_deref() == Some(checksum) => {
+            Ok(body)
+        }
+        Some(_) => Err(ZcashError::MultiSigWalletParseError(
+            "descriptor checksum does not match".to_string(),
+        )),
+    }
+}
+
 /// The threshold and participant `KEY_INFO` expressions of a multipath descriptor.
 fn parse_multipath_descriptor(descriptor: &str) -> Result<(u8, Vec<String>), ZcashError> {
-    let descriptor = descriptor.trim();
+    let descriptor = strip_checksum(descriptor.trim())?;
     let body = descriptor
         .strip_prefix(DESCRIPTOR_PREFIX)
         .and_then(|rest| rest.strip_suffix(DESCRIPTOR_SUFFIX))
@@ -199,6 +272,20 @@ mod tests {
     /// A testnet 2-of-2 descriptor built from two zcash-devtool `zip48 derive-account`
     /// keys, with its BIP 380 checksum computed by the BIP’s reference Python code.
     const CHECKSUMMED_TESTNET_DESCRIPTOR: &str = "sh(sortedmulti(2,[397556c3/48'/1'/0'/133000']tpubDEHPJfMdkCaEQAbLgYKynLKuMCrLa4Ev8RCuWpM7m4iZgyQrY7hucZ6UNegmZ24VGsew34nK1b8nZx3Fg2EuyKvyiWYadeWKJnxCVpTA9av/<0;1>/*,[53b59538/48'/1'/0'/133000']tpubDFmm5grRAYaVLYGPsRiZ87cELps4wRDQ6qLySLS8ridV6gGxtPz8sjLCw9DN8hTrVGayLVebtot5fRNHPNPumy74weNM1wkehBwBn7AvMHn/<0;1>/*))#880zp4qa";
+
+    /// The checksum vectors from BIP 380.
+    #[test]
+    fn descriptor_checksum_matches_bip_380() {
+        assert_eq!(
+            descriptor_checksum("raw(deadbeef)").as_deref(),
+            Some("89f8spxm")
+        );
+        assert_ne!(
+            descriptor_checksum("raw(deedbeef)").as_deref(),
+            Some("89f8spxm")
+        );
+        assert_eq!(descriptor_checksum("raw(Ü)"), None);
+    }
 
     #[test]
     fn a_descriptor_with_its_checksum_imports() {

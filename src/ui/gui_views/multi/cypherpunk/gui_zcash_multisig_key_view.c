@@ -1,5 +1,6 @@
 #ifdef CYPHERPUNK_VERSION
 
+#include "gui_animating_qrcode.h"
 #include "gui_obj.h"
 #include "gui_resource.h"
 #include "gui_views.h"
@@ -40,6 +41,12 @@ int32_t GuiZcashMultisigKeyViewEventProcess(void *self, uint16_t usEvent, void *
             break;
         }
         GuiZcashMultisigKeyPasswordErrorCount(param);
+        break;
+    case SIG_BACKGROUND_UR_GENERATE_SUCCESS:
+        GuiAnimantingQRCodeFirstUpdate((char *)param, usLen);
+        break;
+    case SIG_BACKGROUND_UR_UPDATE:
+        GuiAnimatingQRCodeUpdate((char *)param, usLen);
         break;
     default:
         return ERR_GUI_UNHANDLED;

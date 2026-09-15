@@ -481,6 +481,7 @@ void GuiHomeRefresh(void)
     }
     GUI_DEL_OBJ(g_moreHintbox)
     AccountPublicHomeCoinGet(g_walletState, NUMBER_OF_ARRAYS(g_walletState));
+    GuiStatusBarSetTestNet();
     UpdateHomeConnectWalletCard(GestureNone);
     if (isFirstBeta && SOFTWARE_VERSION_BUILD % 2) {
         CreateBetaNotice();

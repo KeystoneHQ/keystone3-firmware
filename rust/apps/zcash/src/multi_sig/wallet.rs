@@ -196,6 +196,32 @@ mod tests {
         ));
     }
 
+    /// A testnet 2-of-2 descriptor built from two zcash-devtool `zip48 derive-account`
+    /// keys, with its BIP 380 checksum computed by the BIP’s reference Python code.
+    const CHECKSUMMED_TESTNET_DESCRIPTOR: &str = "sh(sortedmulti(2,[397556c3/48'/1'/0'/133000']tpubDEHPJfMdkCaEQAbLgYKynLKuMCrLa4Ev8RCuWpM7m4iZgyQrY7hucZ6UNegmZ24VGsew34nK1b8nZx3Fg2EuyKvyiWYadeWKJnxCVpTA9av/<0;1>/*,[53b59538/48'/1'/0'/133000']tpubDFmm5grRAYaVLYGPsRiZ87cELps4wRDQ6qLySLS8ridV6gGxtPz8sjLCw9DN8hTrVGayLVebtot5fRNHPNPumy74weNM1wkehBwBn7AvMHn/<0;1>/*))#880zp4qa";
+
+    #[test]
+    fn a_descriptor_with_its_checksum_imports() {
+        // Coordinators commonly append the checksum, and the device must read the
+        // descriptor they export.
+        assert!(is_valid_wallet_descriptor(
+            &TestNetwork,
+            CHECKSUMMED_TESTNET_DESCRIPTOR
+        ));
+    }
+
+    #[test]
+    fn a_descriptor_with_a_wrong_checksum_is_rejected() {
+        let (body, _) = CHECKSUMMED_TESTNET_DESCRIPTOR.split_once('#').unwrap();
+        for wrong in ["880zp4qb", "880zp4q", "880zp4qaq", ""] {
+            let descriptor = format!("{body}#{wrong}");
+            assert!(
+                !is_valid_wallet_descriptor(&TestNetwork, &descriptor),
+                "{descriptor}"
+            );
+        }
+    }
+
     #[test]
     fn surrounding_whitespace_is_tolerated() {
         let params = MainNetwork;

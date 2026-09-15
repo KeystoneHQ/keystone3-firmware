@@ -1085,4 +1085,92 @@ mod tests {
             "transparent P2SH output bip32 derivation is not a ZIP 48 path",
         );
     }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_input_carrying_only_a_co_signer_derivation() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        // Every participant of a standard ZIP 48 wallet derives the same path, so the
+        // co-signer’s derivation names the address as well as ours would.
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample_with_co_signer_derivations(
+            MainNetwork,
+        );
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        match check_sample(&sample, Some(&wallet)) {
+            Ok(true) => {}
+            other => panic!("expected the input to be ours, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_co_signer_derivation_naming_another_address() {
+        // The derivation claims external address 1, but the input pays address 0. That
+        // is a coordinator mislabelling the input, not an input belonging to someone else.
+        let sample = crate::pczt::multi_sig_test_support::p2sh_sample_with_co_signer_derivation_for(1);
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        match check_sample(&sample, Some(&wallet)) {
+            Err(ZcashError::PcztNotMyMultiSigWallet(field)) if field == "input" => {}
+            other => panic!("expected PcztNotMyMultiSigWallet(\"input\"), got {other:?}"),
+        }
+    }
+
+    /// The round a real group runs: a testnet spend whose coordinator could attach only
+    /// the co-signer’s derivations still checks, and this device adds its own signature.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn a_testnet_p2sh_spend_with_only_co_signer_derivations_checks_then_signs() {
+        use zcash_vendor::zcash_protocol::consensus::TestNetwork;
+
+        use crate::pczt::multi_sig_test_support as support;
+
+        let sample = support::p2sh_change_sample_with_co_signer_derivations(TestNetwork);
+        let wallet = support::sample_wallet_for(&TestNetwork);
+
+        let checked = crate::check_pczt_cypherpunk(
+            &TestNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        let signed = crate::sign_checked_pczt(
+            &TestNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        let our_pubkey = support::participant_pubkey(
+            &TestNetwork,
+            &support::OUR_SEED,
+            zip32::Scope::External,
+            0,
+        );
+        let signed = Pczt::parse(&signed).expect("signed PCZT parses");
+        let mut signers = alloc::vec::Vec::new();
+        Verifier::new(signed)
+            .with_transparent(|bundle| {
+                signers = bundle.inputs()[0]
+                    .partial_signatures()
+                    .keys()
+                    .copied()
+                    .collect();
+                Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
+            })
+            .expect("signed PCZT has a transparent bundle");
+        assert_eq!(
+            signers,
+            [our_pubkey],
+            "exactly this device’s key should have signed the P2SH input"
+        );
+    }
 }

@@ -1240,6 +1240,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_parse_uses_a_co_signer_derivation_for_ownership() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // What a coordinator that knows only the key information vector sends: the review
+        // screen must reach the same verdict as with our own derivation attached.
+        let sample = support::p2sh_change_sample_with_co_signer_derivations(MAIN_NETWORK);
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().iter().all(|input| input.get_is_mine()),
+            "the input pays our wallet"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            1,
+            "exactly the output paying our own wallet is change"
+        );
+    }
+
     fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output {
         let hash = [0x11; 20];
         let script_pubkey = {

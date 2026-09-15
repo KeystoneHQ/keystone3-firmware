@@ -36,6 +36,7 @@ use {
     blake2b_simd::Hash,
     core::cell::{Cell, RefCell},
     zcash_vendor::zcash_protocol::consensus::NetworkConstants,
+    zcash_vendor::zcash_script::script::Evaluable,
 };
 
 #[cfg(feature = "cypherpunk")]
@@ -577,17 +578,7 @@ fn transparent_key_path_for_input(
             continue;
         }
 
-        let path = {
-            let mut ret = "m".to_string();
-            for i in path.derivation_path().iter() {
-                if i.is_hardened() {
-                    ret.push_str(&format!("/{}'", i.index()));
-                } else {
-                    ret.push_str(&format!("/{}", i.index()));
-                }
-            }
-            ret
-        };
+        let path = derivation_path_string(path.derivation_path());
 
         match get_public_key_by_seed(seed, &path) {
             Ok(my_pubkey) if my_pubkey.serialize().to_vec().eq(pubkey) => return Ok(Some(path)),
@@ -596,7 +587,58 @@ fn transparent_key_path_for_input(
         }
     }
 
+    #[cfg(feature = "cypherpunk")]
+    if let Some(path) = p2sh_key_path_from_any_derivation(seed, input)? {
+        return Ok(Some(path));
+    }
+
     Ok(None)
+}
+
+/// Our key path for a P2SH input that carries only other participants’ derivations.
+///
+/// Every key of a standard ZIP 48 wallet shares the derivation path, so any participant’s
+/// names where our key is. The input is ours to sign when the key this seed derives there
+/// is pushed by the redeem script; the check has already matched that script against the
+/// imported wallet.
+#[cfg(feature = "cypherpunk")]
+fn p2sh_key_path_from_any_derivation(
+    seed: &[u8],
+    input: &transparent::pczt::Input,
+) -> Result<Option<String>, ZcashError> {
+    let Some(redeem_script) = input.redeem_script().as_ref() else {
+        return Ok(None);
+    };
+    let redeem_script = redeem_script.to_bytes();
+
+    for derivation in input.bip32_derivation().values() {
+        if super::check::zip_48_scope_and_index(derivation.derivation_path()).is_none() {
+            continue;
+        }
+        let path = derivation_path_string(derivation.derivation_path());
+        let my_pubkey = get_public_key_by_seed(seed, &path)
+            .map_err(|e| ZcashError::SigningError(e.to_string()))?
+            .serialize();
+        // A compressed key appears in a multisig script as a 33-byte push.
+        let push = [&[0x21][..], &my_pubkey[..]].concat();
+        if redeem_script.windows(push.len()).any(|window| window == push) {
+            return Ok(Some(path));
+        }
+    }
+
+    Ok(None)
+}
+
+fn derivation_path_string(path: &[zcash_vendor::bip32::ChildNumber]) -> String {
+    let mut ret = "m".to_string();
+    for i in path.iter() {
+        if i.is_hardened() {
+            ret.push_str(&format!("/{}'", i.index()));
+        } else {
+            ret.push_str(&format!("/{}", i.index()));
+        }
+    }
+    ret
 }
 
 #[cfg(feature = "cypherpunk")]

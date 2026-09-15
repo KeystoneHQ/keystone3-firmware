@@ -372,21 +372,32 @@ fn p2sh_is_ours(
         return Ok(false);
     };
 
-    // Likewise, one carrying no derivation of ours is somebody else's.
-    let Some((_pubkey, derivation)) = bip32_derivation
-        .iter()
-        .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
-    else {
-        return Ok(false);
+    // The derivation only names the address to check. Ours is preferred, but any
+    // participant’s ZIP 48 derivation will do: every key of a standard wallet shares the
+    // path, and a coordinator that knows the wallet only from its key information vector
+    // has no seed fingerprint of ours to attach. The checks below establish ownership.
+    let (scope, index) = match bip32_derivation
+        .values()
+        .find(|derivation| seed_fingerprint == derivation.seed_fingerprint())
+    {
+        // A BIP 44 derivation is genuinely ours but says nothing about who can spend a
+        // P2SH script, so it is not evidence here.
+        Some(derivation) => {
+            zip_48_scope_and_index(derivation.derivation_path()).ok_or_else(|| {
+                ZcashError::InvalidPczt(format!(
+                    "transparent P2SH {field_label} bip32 derivation is not a ZIP 48 path"
+                ))
+            })?
+        }
+        None => match bip32_derivation
+            .values()
+            .find_map(|derivation| zip_48_scope_and_index(derivation.derivation_path()))
+        {
+            Some(scope_and_index) => scope_and_index,
+            // One naming no ZIP 48 address at all is somebody else's.
+            None => return Ok(false),
+        },
     };
-
-    // A BIP 44 derivation is genuinely ours but says nothing about who can spend a P2SH
-    // script, so it is not evidence here.
-    let (scope, index) = zip_48_scope_and_index(derivation.derivation_path()).ok_or_else(|| {
-        ZcashError::InvalidPczt(format!(
-            "transparent P2SH {field_label} bip32 derivation is not a ZIP 48 path"
-        ))
-    })?;
 
     // The PCZT must supply the redeem script; without it nothing proves this pays the
     // wallet, and treating it as ours anyway would let a coordinator claim any P2SH

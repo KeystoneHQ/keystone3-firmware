@@ -1,155 +1,166 @@
 # Testing Zcash multi-sig in the simulator
 
-This walks through a complete transparent (P2SH) multi-sig spend on the cypherpunk
-simulator: build a wallet with two participants, import it, check the address the device
-derives against the coordinator’s, then approve and sign a spend from it.
+This walks through a complete transparent (P2SH) multi-sig spend on testnet with the
+cypherpunk simulator: build a wallet with two participants, import it, check the address
+the device derives against the coordinator’s, then sign a spend with both and broadcast it.
 
-`zd` below is [`zcash-devtool`]; it can also be `cargo run --release --` from that repo.
+`zd` below is [`zcash-devtool`] built with `--features pczt-qr`; it can also be
+`cargo run --release --features pczt-qr --` from that repo.
 
 [`zcash-devtool`]: https://github.com/zcash/zcash-devtool
 
 ## 1. Build and run the simulator
 
 ```bash
-nix run .#cypherpunk-simulator
-```
-
-That supplies SDL2, the pinned Rust nightly from `rust-toolchain` and the Python
-environment from `requirements.txt`, so nothing has to be installed by hand. Without Nix:
-
-```bash
 python3 build.py -t cypherpunk -o simulator && ./build/simulator
 ```
 
-which needs SDL2, `cbindgen` and the pinned toolchain yourself — and, on macOS, a
-self-signed Keychain **Code Signing** certificate named exactly `keystone simulator`.
+That needs SDL2, `cbindgen` and the pinned toolchain — and, on macOS, a self-signed
+Keychain **Code Signing** certificate named exactly `keystone simulator`.
 
-Set up a wallet in the simulator first (create or import a seed phrase). Zcash needs at
-least 256 bits of entropy, so use a 24-word phrase or a 33-word Shamir share.
+The review screens read their layouts from `ui_simulator/assets/page_*.json`, which the
+repository does not contain; without `page_zcash.json` a transaction review is blank. Its
+content is the `REMAPVIEW_ZCASH` string in
+`src/ui/gui_analyze/multi/cypherpunk/gui_cypherpunk_analyze.h`, unescaped.
+
+Create or import a wallet with a 24-word phrase (or a 33-word Shamir share — Zcash needs
+at least 256 bits of entropy), then switch to testnet under **Receive → ⋯ → Network**. The
+status bar shows a testnet badge.
+
+### Scanning QR codes
+
+- **macOS** — the simulator reads QR codes off the first display, which needs Screen
+  Recording permission. macOS asks on behalf of the terminal that launched the simulator,
+  so allow that terminal and restart it. Show codes as black-on-white images; a QR drawn in
+  a terminal is often inverted or low-contrast, and does not scan.
+- **Linux/Windows** — comment out `#define GET_QR_DATA_FROM_SCREEN` in
+  `ui_simulator/simulator_model.c`, then put the UR string in
+  `ui_simulator/assets/qrcode_data.txt` (one fragment per line, no blank lines).
+
+Press **Scan** on the home page to read one.
 
 ## 2. Build a 2-of-2 wallet
 
 Each participant derives a [ZIP 48] account key at
 `m/48'/<coin_type>'/<account>'/133000'` and publishes it as a [BIP 388] `KEY_INFO`
-expression. One of them must be the device’s own seed — the import refuses a wallet it
-holds no key for, since it could never sign for one.
+expression. One of them must be the device’s own seed: the import refuses a wallet it holds
+no key for, since it could never sign for one.
 
 ```bash
-mkdir -p ../zip48-wallet
-alias zz="zd zip48 --wallet-dir ../zip48-wallet"
-zz init --identity ../zip48-wallet/dev-key.txt --new
-zz derive-account --identity ../zip48-wallet/dev-key.txt
+alias zz="zd zip48 --wallet-dir zip48-wallet"
+zz init --identity zip48-wallet/key.txt --new --network test
+zz derive-account --identity zip48-wallet/key.txt > zip48-wallet/key-A.txt
 ```
 
-The device gives you its own expression under **Receive → ⋯ → Multi-Signature**, as a
-`ur:bytes` QR code and as text. That screen asks for your password, because the key is
-derived from the seed. On real hardware it is the only way to get this device's key, since
-the seed cannot leave it.
+The device gives its own expression under **Receive → ⋯ → Multi-Signature**, as a
+`ur:bytes` QR code and as text, after asking for your password. On testnet it starts
+`[<fingerprint>/48'/1'/0'/133000']tpub`. Save it as `zip48-wallet/key-B.txt`.
 
-Collect every participant’s `KEY_INFO` expression and assemble the wallet. What you want
-out of it is the [BIP 389] multipath descriptor:
+The device imports the [BIP 389] multipath descriptor built from the participants’
+expressions, with an optional [BIP 380] checksum:
 
+```bash
+cat zip48-wallet/key-A.txt zip48-wallet/key-B.txt > zip48-wallet/kiv.txt
+echo "sh(sortedmulti(2,$(cat zip48-wallet/key-A.txt)/<0;1>/*,$(cat zip48-wallet/key-B.txt)/<0;1>/*))"
 ```
-sh(sortedmulti(2,[<fingerprint>/48'/133'/0'/133000']xpub…/<0;1>/*,[…]xpub…/<0;1>/*))
-```
 
-That descriptor *is* the wallet as far as the device is concerned: it carries the
-threshold and every participant’s key, derivation and network. There is no separate
-wallet file, verification code or key list to keep in step with it.
+That descriptor *is* the wallet as far as the device is concerned: it carries the threshold
+and every participant’s key, derivation and network.
 
 [ZIP 48]: https://zips.z.cash/zip-0048
+[BIP 380]: https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki#checksum
 [BIP 388]: https://github.com/bitcoin/bips/blob/master/bip-0388.mediawiki
 [BIP 389]: https://github.com/bitcoin/bips/blob/master/bip-0389.mediawiki
 
-## 3. Import it
+## 3. Import it and check the address
 
-The descriptor is plain text, so it travels as a `ur:bytes` QR code. Feed it to the
-simulator’s scanner:
+Encode the descriptor text as a `ur:bytes` QR code (a CBOR byte string under the `bytes` UR
+type) and scan it. The device shows the wallet’s policy and its **first receive address**,
+asks for your password — it needs the seed to tell whether the wallet is one of yours — and
+stores it.
 
-- **macOS** — the simulator reads QR codes off the screen. Display the QR anywhere on
-  screen and press `Scan` on the device’s home page.
-- **Linux/Windows** — comment out `#define GET_QR_DATA_FROM_SCREEN` in
-  `ui_simulator/simulator_model.c`, then paste the UR string into
-  `ui_simulator/assets/qrcode_data.txt` (one fragment per line, no blank lines) and press
-  `Scan`.
-
-The device shows the wallet’s policy and its **first receive address**, asks for your
-password — it needs the seed to tell whether the wallet is one of yours — and stores it.
-
-## 4. Check the address
-
-The address on that screen must match what the coordinator derives for the same wallet at
-external index 0:
+That address must match the coordinator’s:
 
 ```bash
-zz derive-address --identity ../zip48-wallet/dev-key.txt
+zz derive-address --key-info zip48-wallet/kiv.txt --required 2 --address-index 0
 ```
 
-If these differ, stop: the device and the coordinator disagree about the wallet, and any
-spend built against it would be unsignable.
+If they differ, stop: the device and the coordinator disagree about the wallet, and any
+spend built against it would be unsignable. The same command prints the address’s
+`script_pubkey` and redeem script, which the spend needs.
 
-## 5. Build a spend
+## 4. Fund it and build a spend
 
-Fund the multisig address, then build a PCZT that spends from it. `create-manual` is the
-one to use, because it takes the transparent inputs directly:
+Send testnet ZEC to the address; a testnet faucet that pays transparent addresses will do.
+Then build a PCZT spending that coin. `create-manual` takes the input directly, and has no
+change output, so it pays the whole input less the fee to `--address`:
 
 ```bash
-zd pczt create-manual --help
-zd pczt update-with-derivation   # attach each participant's BIP 32 derivation
-zd pczt to-qr                    # render it for the simulator
+zd pczt --wallet-dir zip48-wallet create-manual --network test \
+  --coins '[{"txid":"<txid>","out_index":0,"value":<zatoshis>,
+            "script_pubkey":"<script_pubkey>","redeem_script":"<redeem script>"}]' \
+  --address <recipient> --output unsigned.pczt
+zd pczt --wallet-dir zip48-wallet update-with-derivation --identity zip48-wallet/key.txt \
+  transparent "m/48'/1'/0'/133000'/0/0" unsigned.pczt --output derived.pczt
+zd pczt --wallet-dir zip48-wallet sign --identity zip48-wallet/key.txt \
+  derived.pczt --output signed-A.pczt
 ```
 
-The PCZT must carry, for the input being spent, both the **redeem script** and a
-**BIP 32 derivation** naming a ZIP 48 path. The device requires both: a P2SH scriptPubKey
-commits only to a hash of the redeem script, so a derivation alone proves nothing about
-who can spend it, and the device will not treat such an input as its own.
+For the input it spends, the device requires the **redeem script** and a ZIP 48
+**derivation** for the address — from any participant, since they all share the path. A
+P2SH scriptPubKey commits only to a hash of the redeem script, so the device checks that
+the imported wallet reproduces both the address and the script before treating the input
+as its own.
 
-## 6. Approve and sign
+Render `signed-A.pczt` as a `ur:zcash-pczt` QR code: `zd pczt to-qr` does, in the terminal.
 
-Scan the PCZT the same way as the descriptor. The review screen should show:
+## 5. Approve and sign
 
-- the input marked as **yours**, because the wallet reproduces its address and redeem
-  script;
-- any output paying back to the wallet marked as **change**;
-- every other output as a payment;
-- the wallet’s name and how many signatures the PCZT already carries, e.g. `2-of-2  0/2`
-  for one nobody has signed yet. The count is what arrived, before this device signs.
+Scan the PCZT. The review screen should show:
 
-Approve, enter your password, and the device returns a signed PCZT as a QR code.
+- the input marked as **yours**;
+- outputs as payments, including one paying back to the wallet — it is marked as **change**
+  only when it carries its own ZIP 48 derivation and redeem script, which `create-manual`
+  does not add;
+- the wallet’s name and how many signatures the PCZT already carries, e.g. `2-of-2  1/2`.
+  The count is what arrived, before this device signs.
 
-## 7. Verify
+Approve and enter your password. The device shows the signed PCZT as an animated QR code;
+`zd pczt from-qr` reads it with a camera. Recording the screen and decoding its frames
+works as well.
+
+## 6. Combine and broadcast
+
+The device leaves the redeem script and derivations out of what it returns, so combine its
+PCZT with your own rather than using it on its own:
 
 ```bash
-zd pczt inspect
+zd pczt combine --input signed-A.pczt --input signed-device.pczt --output combined.pczt
+zd pczt --wallet-dir zip48-wallet inspect combined.pczt
+zd pczt --wallet-dir zip48-wallet send-without-storing combined.pczt
 ```
 
-The input should carry exactly **one** partial signature — the device holds one key of
-the wallet and contributes only its share. Collect the remaining signatures from the
-other participants, then combine and broadcast:
-
-```bash
-zd pczt combine
-zd pczt send
-```
+`inspect` should report **2** signatures on the input. `send-without-storing` is the send
+for a PCZT from `create-manual`, whose coins the devtool wallet does not track.
 
 ## Managing wallets
 
-**Receive → ⋯ → MultiSig Wallet** lists what the device holds. A wallet’s details show
-its policy and first receive address, **Verify** pages through its external addresses to
-compare more than the first against the coordinator, and **Delete** removes it after
-asking for your password.
+**Receive → ⋯ → MultiSig Wallet** lists what the device holds. A wallet’s details show its
+policy and first receive address, **Verify** pages through its external addresses to
+compare more than the first against the coordinator, and **Delete** removes it after asking
+for your password.
 
 Which wallet is “current” only decides what a scanned PCZT is tried against *first* — the
 device tries them all, so a spend from any imported wallet signs without selecting it
 beforehand.
 
 A passphrase changes the seed, so wallets imported with one in effect are kept apart from
-those imported without: each session sees and signs for only its own.
+those imported without: each session sees and signs for only its own. Wallets are also
+listed only for the network they were imported on.
 
 ## What is deliberately not here yet
 
-- Importing from a microSD card. Files for the simulated card go in
-  `ui_simulator/assets/sd/` when that lands.
+- Importing from a microSD card.
 - Renaming a wallet: an imported wallet is named after its policy, e.g. `2-of-2`.
 - Shielded multi-sig. ZIP 48 is transparent-only, and there is no threshold signing for
   Orchard in the pinned crates, so a combined transparent-and-shielded multi-sig account

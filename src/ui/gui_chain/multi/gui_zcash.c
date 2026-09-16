@@ -87,41 +87,41 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (height <= 0) {
         height = ZCASH_OVERVIEW_DEFAULT_HEIGHT;
     }
+    // The rows go straight into the scrolling parent, as `GuiBtcTxOverview` does. A
+    // container of its own would scroll independently, so a transaction with more rows
+    // than fit would scroll them inside a box that the parent then scrolls again, past
+    // everything below them.
     lv_obj_set_size(parent, 408, height);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* container = GuiCreateContainerWithParent(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
-
     lv_obj_t* last_view = NULL;
 
     if (data->bonsai_network != NULL) {
-        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+        last_view = CreateTransactionItemView(parent, _("Network"), data->bonsai_network, last_view);
     }
     if (data->bonsai_keys != NULL) {
-        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        CreateTransactionItemView(parent, _("Bonsai keys"), data->bonsai_keys, last_view);
         return;
     }
 
     if (data->has_sapling) {
-        last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
+        last_view = CreateTransactionItemView(parent, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
 
-    last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
-    last_view = CreateTransactionItemView(container, _("Fee"), data->fee_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 
     if (data->transparent != NULL) {
-        last_view = GuiZcashOverviewTransparent(container, last_view, data->transparent);
+        last_view = GuiZcashOverviewTransparent(parent, last_view, data->transparent);
     }
 
     if (data->orchard != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->orchard, _("Orchard"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->orchard, _("Orchard"));
     }
 
     if (data->ironwood != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->ironwood, _("Ironwood"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->ironwood, _("Ironwood"));
     }
 }
 

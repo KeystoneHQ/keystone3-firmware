@@ -179,7 +179,7 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
         // The count is before this device signs, so it is what the PCZT arrived with.
         char status[BUFFER_SIZE_64] = {0};
         snprintf_s(status, sizeof(status), "%s  %u/%u", walletItem->name, present, required);
-        last_view = CreateTransactionItemView(container, _("multi_signature_title"), status,
+        last_view = CreateTransactionItemView(parent, _("multi_signature_title"), status,
                                               last_view);
     }
 #endif

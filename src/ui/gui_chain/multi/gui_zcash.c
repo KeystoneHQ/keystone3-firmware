@@ -10,6 +10,10 @@
 
 #define MAX_MEMO_LENGTH 1024
 #define ZCASH_OVERVIEW_DEFAULT_HEIGHT 480
+/// How tall a list container may grow before the rest of the list continues in another
+/// one. Half of `LV_COORD_MAX`, so that even an unusually tall row cannot carry the
+/// container past the point where a coordinate stops meaning a position.
+#define REVIEW_CHUNK_MAX_HEIGHT 4000
 
 static bool g_isMulti = false;
 static URParseResult *g_urResult = NULL;
@@ -336,6 +340,25 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+
+        // A style coordinate carries two type bits, so anything above `LV_COORD_MAX`
+        // (8191 here) reads back as a percentage rather than a position: past roughly 80
+        // recipients the rows landed on top of earlier ones. Once a container has grown
+        // beyond the budget it is closed and the rest continue in a fresh one below, so
+        // that every offset within a container stays small. The page scrolls them as one
+        // list, and its scroll extent is computed in plain areas, which have no type bits.
+        if (height >= REVIEW_CHUNK_MAX_HEIGHT && i + 1 < to->size) {
+            // bottom padding
+            height += 16;
+            lv_obj_set_height(container, height);
+            lv_obj_update_layout(container);
+
+            lv_obj_t *nextContainer = CreateTransactionContentContainer(parent, 408, 0);
+            lv_obj_align_to(nextContainer, container, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
+            container = nextContainer;
+            // top padding of the container continuing the list
+            height = 16;
+        }
     }
 
     // bottom padding

@@ -10,13 +10,14 @@
 
 #define MAX_MEMO_LENGTH 1024
 #define ZCASH_OVERVIEW_DEFAULT_HEIGHT 480
-/// How tall a list container may grow before the rest of the list continues in another
-/// one. Half of `LV_COORD_MAX`, so that even an unusually tall row cannot carry the
-/// container past the point where a coordinate stops meaning a position.
-#define REVIEW_CHUNK_MAX_HEIGHT 4000
-/// How tall the review may grow in total. The containers are stacked in a page whose
-/// scroll extent is a plain 16-bit area, so this stops short of that.
-#define REVIEW_MAX_TOTAL_HEIGHT 30000
+/// How tall the review may grow.
+///
+/// Every position is stored as a style coordinate, whose top two bits say what kind of
+/// value it is, so anything past `LV_COORD_MAX` — 8191 with `LV_USE_LARGE_COORD` off —
+/// reads back as a percentage instead. That bounds the page itself, not just one
+/// container: splitting the list across several does not help, because each one's own
+/// position runs into the same ceiling. This stops just short of it.
+#define REVIEW_MAX_TOTAL_HEIGHT 7800
 
 static bool g_isMulti = false;
 static URParseResult *g_urResult = NULL;
@@ -382,24 +383,6 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
             break;
         }
 
-        // A style coordinate carries two type bits, so anything above `LV_COORD_MAX`
-        // (8191 here) reads back as a percentage rather than a position: past roughly 80
-        // recipients the rows landed on top of earlier ones. Once a container has grown
-        // beyond the budget it is closed and the rest continue in a fresh one below, so
-        // that every offset within a container stays small. The page scrolls them as one
-        // list, and its scroll extent is computed in plain areas, which have no type bits.
-        if (height >= REVIEW_CHUNK_MAX_HEIGHT && i + 1 < to->size) {
-            // bottom padding
-            height += 16;
-            lv_obj_set_height(container, height);
-            lv_obj_update_layout(container);
-
-            lv_obj_t *nextContainer = CreateTransactionContentContainer(parent, 408, 0);
-            lv_obj_align_to(nextContainer, container, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
-            container = nextContainer;
-            // top padding of the container continuing the list
-            height = 16;
-        }
     }
 
     // bottom padding

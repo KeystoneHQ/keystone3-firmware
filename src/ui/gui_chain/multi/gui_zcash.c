@@ -89,6 +89,7 @@ static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_vi
 static lv_obj_t* GuiZcashOverviewShielded(lv_obj_t *parent, lv_obj_t *last_view, DisplayOrchard *pool, const char *labelText);
 static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from, lv_obj_t *last_view);
 static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_obj_t *last_view);
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height);
 
 void GuiZcashOverview(lv_obj_t *parent, void *totalData)
 {
@@ -143,6 +144,44 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (data->ironwood != NULL) {
         last_view = GuiZcashOverviewShielded(parent, last_view, data->ironwood, _("Ironwood"));
     }
+
+    if (g_reviewOverflowed) {
+        GuiZcashOverviewTooLong(parent, data, height);
+    }
+}
+
+/// Replaces a review that ran out of page with a page that says so.
+///
+/// Reached only when the outputs do not fit, which the layout above discovers as it
+/// goes. Showing the ones that did fit would be worse than useless: the transaction
+/// cannot be signed here, and a list cut off at an arbitrary point invites the reader to
+/// believe they have seen it.
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
+{
+    uint32_t outputs = 0;
+    if (data->transparent != NULL) {
+        outputs += data->transparent->to->size;
+    }
+    if (data->orchard != NULL) {
+        outputs += data->orchard->to->size;
+    }
+    if (data->ironwood != NULL) {
+        outputs += data->ironwood->to->size;
+    }
+
+    lv_obj_clean(parent);
+    lv_obj_set_size(parent, 408, height);
+
+    char notice[BUFFER_SIZE_256] = {0};
+    snprintf_s(notice, sizeof(notice),
+               "This transaction pays %lu recipients, more than this device can show. It "
+               "cannot be signed here. Ask the wallet for fewer recipients per transaction.",
+               (unsigned long)outputs);
+
+    lv_obj_t *last_view = CreateTransactionItemView(parent, _("Warning"), notice, NULL);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value,
+                                          last_view);
+    CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 }
 
 static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_view, DisplayTransparent *transparent)
@@ -370,15 +409,9 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
             lv_obj_del(innerContainer);
             g_reviewHeight -= innerHeight;
             height -= innerHeight;
-
-            char notice[BUFFER_SIZE_64] = {0};
-            snprintf_s(notice, sizeof(notice), "%u more not shown", (uint32_t)(to->size - i));
-            lv_obj_t *noticeLabel = GuiCreateIllustrateLabel(container, notice);
-            lv_obj_set_style_text_color(noticeLabel, ORANGE_COLOR, LV_PART_MAIN);
-            lv_obj_align(noticeLabel, LV_ALIGN_TOP_LEFT, 24, height);
-            lv_obj_update_layout(noticeLabel);
-            height += lv_obj_get_height(noticeLabel);
-
+            // What is shown gets thrown away by the caller, which rebuilds the page as a
+            // refusal: a list broken off three quarters of the way down says nothing
+            // useful about a transaction that cannot be signed here anyway.
             g_reviewOverflowed = true;
             break;
         }

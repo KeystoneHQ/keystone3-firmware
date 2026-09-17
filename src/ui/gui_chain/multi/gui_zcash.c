@@ -14,6 +14,9 @@
 /// one. Half of `LV_COORD_MAX`, so that even an unusually tall row cannot carry the
 /// container past the point where a coordinate stops meaning a position.
 #define REVIEW_CHUNK_MAX_HEIGHT 4000
+/// How tall the review may grow in total. The containers are stacked in a page whose
+/// scroll extent is a plain 16-bit area, so this stops short of that.
+#define REVIEW_MAX_TOTAL_HEIGHT 30000
 
 static bool g_isMulti = false;
 static URParseResult *g_urResult = NULL;
@@ -21,6 +24,11 @@ static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static DisplayPczt *g_zcashData;
 static ZcashCheckedPczt *g_checkedPczt = NULL;
+/// How much of the review has been laid out, and whether any of it had to be left off.
+/// Both belong to the page built by `GuiZcashOverviewWithDataAndHeight`, which resets
+/// them before it starts.
+static uint32_t g_reviewHeight = 0;
+static bool g_reviewOverflowed = false;
 
 static void FreeCheckedPczt(void)
 {
@@ -86,11 +94,18 @@ void GuiZcashOverview(lv_obj_t *parent, void *totalData)
     GuiZcashOverviewWithDataAndHeight(parent, g_zcashData, ZCASH_OVERVIEW_DEFAULT_HEIGHT);
 }
 
+bool GuiZcashReviewOverflowed(void)
+{
+    return g_reviewOverflowed;
+}
+
 void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
 {
     if (height <= 0) {
         height = ZCASH_OVERVIEW_DEFAULT_HEIGHT;
     }
+    g_reviewHeight = 0;
+    g_reviewOverflowed = false;
     // The rows go straight into the scrolling parent, as `GuiBtcTxOverview` does. A
     // container of its own would scroll independently, so a transaction with more rows
     // than fit would scroll them inside a box that the parent then scrolls again, past
@@ -241,6 +256,9 @@ static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        // Counts towards the page as much as a recipient does, so the ceiling the
+        // recipient list watches accounts for the inputs above it.
+        g_reviewHeight += innerHeight;
     }
 
     // bottom padding
@@ -340,6 +358,29 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        g_reviewHeight += innerHeight;
+
+        // Chunking keeps each container within `LV_COORD_MAX`, but the page scrolling
+        // them is bounded too, by what a plain 16-bit area can express. A row past that
+        // could not be placed, so it is dropped rather than drawn somewhere wrong, and
+        // the count of what is missing goes on screen. `GuiZcashReviewOverflowed` then
+        // keeps the device from signing what it has not shown.
+        if (g_reviewHeight > REVIEW_MAX_TOTAL_HEIGHT) {
+            lv_obj_del(innerContainer);
+            g_reviewHeight -= innerHeight;
+            height -= innerHeight;
+
+            char notice[BUFFER_SIZE_64] = {0};
+            snprintf_s(notice, sizeof(notice), "%u more not shown", (uint32_t)(to->size - i));
+            lv_obj_t *noticeLabel = GuiCreateIllustrateLabel(container, notice);
+            lv_obj_set_style_text_color(noticeLabel, ORANGE_COLOR, LV_PART_MAIN);
+            lv_obj_align(noticeLabel, LV_ALIGN_TOP_LEFT, 24, height);
+            lv_obj_update_layout(noticeLabel);
+            height += lv_obj_get_height(noticeLabel);
+
+            g_reviewOverflowed = true;
+            break;
+        }
 
         // A style coordinate carries two type bits, so anything above `LV_COORD_MAX`
         // (8191 here) reads back as a percentage rather than a position: past roughly 80

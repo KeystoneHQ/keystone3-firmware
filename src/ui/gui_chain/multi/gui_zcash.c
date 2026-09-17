@@ -253,9 +253,10 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     lv_obj_t* label, *container;
     uint16_t height = 0;
 
+    // No scrolling of its own, as the `From` list above it has none: the height below is
+    // set to exactly the recipients it holds, so the only thing an inner scroll can do is
+    // move the list within the page that is already scrolling it.
     container = CreateTransactionContentContainer(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align_to(container, last_view, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 24);
 
     // top padding

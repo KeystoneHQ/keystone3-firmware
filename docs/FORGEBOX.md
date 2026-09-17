@@ -30,6 +30,40 @@ repaired. Build with `-o forgebox,verified-hardware` to lift it.
 The split exists so that reading the code cannot leave you thinking we decided a
 ForgeBox does without a security feature. We decided no such thing.
 
+## Building one
+
+```bash
+python3 build.py -t cypherpunk -o forgebox
+```
+
+`-t` picks the variant, as it does for any build here — `btc_only`, `cypherpunk`
+or `general`. What comes out that a ForgeBox can take is `build/mh1903_full.bin`,
+the padded image: `forgebox-cli` signs that, and the signed package is what the
+device accepts. A `keystone3.bin` beside it, if your checkout produces one, is
+the Keystone update format and is no use here.
+
+Add `verified-hardware` to lift the hold, and `probe` for a build that reports
+what the hardware is and stops:
+
+```bash
+python3 build.py -t cypherpunk -o forgebox,verified-hardware
+python3 build.py -t cypherpunk -o forgebox,probe
+```
+
+`tools/check_image` runs over the result either way; see [what is checked
+mechanically](#what-is-checked-mechanically) for what it refuses.
+
+## Signing and flashing
+
+Sign `mh1903_full.bin` with `forgebox-cli`, using the key you registered with the
+device, and copy the signed package to an SD card.
+
+Loading it from recovery — hold the power button for 12 seconds — is the route
+known to work here, and it is the fallback whatever else you try. Whether the
+device installs from the card by itself is [not
+established](#whether-the-in-firmware-update-channel-works); the first flash of a
+session is worth doing from recovery for that reason.
+
 ## Held pending verification
 
 ### The tamper self-destruct

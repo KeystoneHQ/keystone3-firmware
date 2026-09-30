@@ -1241,6 +1241,94 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_p2sh_output_is_not_change_without_a_p2sh_input_of_ours() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // A P2SH input of ours pins the wallet: its script hash is fixed by the UTXO, so
+        // only the real wallet reproduces it. With no such input, the wallet is the sole
+        // evidence that the output is ours — so a wallet the user did not verify against
+        // the coordinator could present a payment to somebody else as our change, which
+        // is exactly what hiding it from the user achieves.
+        let sample = support::p2sh_change_sample_without_our_input();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().iter().all(|input| !input.get_is_mine()),
+            "the input pays a wallet we are not party to"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            0,
+            "with no input of ours, both outputs are shown as payments"
+        );
+    }
+
+    #[test]
+    fn test_parse_orchard_spend_does_not_make_a_p2sh_output_change() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // The reachable shape. The shielded spend is what makes the transaction
+        // signable, so the check accepts it with no transparent input at all — and then
+        // nothing on chain constrains which wallet the P2SH output is judged against.
+        let sample = support::orchard_spend_with_p2sh_output_sample();
+        let wallet = support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a signable Orchard spend is accepted with no transparent input");
+
+        let pczt = crate::pczt::parse_pczt(&checked).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().is_empty(),
+            "the spend is shielded, so there is no transparent input to pin the wallet"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            0,
+            "an output the wallet derives is still a payment without an input of ours"
+        );
+    }
+
+    #[test]
     fn test_parse_uses_a_co_signer_derivation_for_ownership() {
         use crate::pczt::multi_sig_test_support as support;
         use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;

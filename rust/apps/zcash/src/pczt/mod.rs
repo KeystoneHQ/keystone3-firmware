@@ -1653,6 +1653,148 @@ pub(crate) mod multi_sig_test_support {
         P2shTransparentSample { bytes, ..sample }
     }
 
+    /// An Orchard spend paying a P2SH output of our own multi-sig wallet, with no
+    /// transparent input at all.
+    ///
+    /// The shape that reaches the review screen with nothing pinning the wallet:
+    /// `check_pczt_cypherpunk` accepts it because the shielded spend is signable, while
+    /// `has_my_transparent_input` stays false. The P2SH output carries its own ZIP 48
+    /// derivation and redeem script, exactly as a coordinator marking change does.
+    pub(crate) fn orchard_spend_with_p2sh_output_sample() -> P2shTransparentSample {
+        use incrementalmerkletree::Retention;
+        use shardtree::{store::memory::MemoryShardStore, ShardTree};
+        use zcash_note_encryption::try_note_decryption;
+        use zcash_vendor::{
+            orchard, zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::memo::Memo,
+        };
+
+        let params = MainNetwork;
+        let wallet = sample_wallet_for(&params);
+        let ufvk_text = derive_ufvk(&params, &OUR_SEED, "m/32'/133'/0'").unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&params, &ufvk_text).unwrap();
+        let orchard_fvk = ufvk.orchard().unwrap().clone();
+        let orchard_ivk = orchard_fvk.to_ivk(orchard::keys::Scope::External);
+        let recipient = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
+
+        // The note to spend, minted into a spends-disabled bundle and decrypted back out
+        // — the only way to get a note this seed owns without a chain behind us.
+        let value = orchard::value::NoteValue::from_raw(1_010_000);
+        let note = {
+            let mut minter = orchard::builder::Builder::new(
+                orchard::builder::BundleType::Coinbase,
+                orchard::bundle::BundleVersion::orchard_v2(),
+                orchard::bundle::Flags::SPENDS_DISABLED,
+                orchard::Anchor::empty_tree(),
+            )
+            .expect("spends-disabled flags are valid for a coinbase bundle");
+            minter
+                .add_output(None, recipient, value, Memo::Empty.encode().into_bytes())
+                .unwrap();
+            let (bundle, meta) = minter.build::<i64>(&mut OsRng).unwrap().unwrap();
+            let action = bundle
+                .actions()
+                .get(meta.output_action_index(0).unwrap())
+                .unwrap();
+            let domain = orchard::note_encryption::OrchardDomain::for_action(action);
+            let (note, _, _) =
+                try_note_decryption(&domain, &orchard_ivk.prepare(), action).unwrap();
+            note
+        };
+
+        let (anchor, merkle_path) = {
+            let cmx: orchard::note::ExtractedNoteCommitment = note.commitment().into();
+            let leaf = orchard::tree::MerkleHashOrchard::from_cmx(&cmx);
+            let mut tree = ShardTree::<_, 32, 16>::new(
+                MemoryShardStore::<orchard::tree::MerkleHashOrchard, u32>::empty(),
+                100,
+            );
+            tree.append(leaf, Retention::Marked).unwrap();
+            tree.checkpoint(9_999_999).unwrap();
+            let path = tree.witness_at_checkpoint_depth(0.into(), 0).unwrap().unwrap();
+            let anchor = path.root(leaf);
+            (anchor.into(), path.into())
+        };
+
+        // The output pays our own wallet's internal address 0 — what a coordinator marks
+        // as change, and what the device must not accept as change on this evidence.
+        let (change_address, change_redeem_script) =
+            derive_address(&wallet, Scope::Internal, 0).unwrap();
+
+        let mut builder = Builder::new(
+            &params,
+            params.activation_height(NetworkUpgrade::Nu5).unwrap(),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: Some(anchor),
+                ironwood_anchor: None,
+                orchard_pool_bundle_type: orchard::builder::BundleType::DEFAULT,
+            },
+        );
+        builder
+            .add_orchard_spend::<zip317::FeeRule>(orchard_fvk.clone(), note, merkle_path)
+            .unwrap();
+        builder
+            // 1_010_000 in, less the ZIP 317 fee the builder computes for one Orchard
+            // spend and one transparent output. No change output, so the spend has to
+            // balance exactly.
+            .add_transparent_output(&change_address, Zatoshis::const_from_u64(995_000))
+            .unwrap();
+
+        let PcztResult {
+            pczt_parts,
+            orchard_meta,
+            ..
+        } = builder
+            .build_for_pczt(OsRng, &zip317::FeeRule::standard())
+            .unwrap();
+        let spend_action_index = orchard_meta.spend_action_index(0).unwrap();
+
+        let seed_fingerprint = calculate_seed_fingerprint(&OUR_SEED).unwrap();
+        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let change_pubkey = participant_pubkey(&params, &OUR_SEED, Scope::Internal, 0);
+        let spend_derivation = orchard::pczt::Zip32Derivation::parse(
+            seed_fingerprint,
+            alloc::vec![
+                zip32::ChildIndex::hardened(32).index(),
+                zip32::ChildIndex::hardened(133).index(),
+                zip32::ChildIndex::hardened(0).index(),
+            ],
+        )
+        .unwrap();
+        let change_derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
+            seed_fingerprint,
+            zip_48_path_for(&params, Scope::Internal, 0),
+        )
+        .unwrap();
+
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .update_orchard_with(|mut bundle| {
+                bundle.update_action_with(spend_action_index, |mut action| {
+                    action.set_spend_zip32_derivation(spend_derivation);
+                    Ok(())
+                })
+            })
+            .unwrap()
+            .update_transparent_with(|mut bundle| {
+                bundle.update_output_with(0, |mut output| {
+                    output.set_user_address(change_address_text.clone());
+                    output.set_bip32_derivation(change_pubkey, change_derivation);
+                    output.set_redeem_script(change_redeem_script.clone())?;
+                    Ok(())
+                })
+            })
+            .unwrap()
+            .finish();
+
+        P2shTransparentSample {
+            bytes: pczt.serialize().unwrap(),
+            seed: OUR_SEED.to_vec(),
+            seed_fingerprint,
+            ufvk_text,
+            descriptor: wallet.descriptor(&params),
+        }
+    }
+
     /// The ZIP 48 derivation path of any participant key for one address on a network.
     /// Every participant of a standard wallet shares it; only the seed differs.
     fn zip_48_path_for<P: Parameters>(params: &P, scope: Scope, index: u32) -> Vec<u32> {
@@ -1859,6 +2001,111 @@ pub(crate) mod multi_sig_test_support {
                         Ok(())
                     })?;
                 }
+                Ok(())
+            })
+            .unwrap()
+            .finish();
+
+        P2shTransparentSample {
+            bytes: pczt.serialize().unwrap(),
+            seed: OUR_SEED.to_vec(),
+            seed_fingerprint,
+            ufvk_text: derive_ufvk(
+                &params,
+                &OUR_SEED,
+                &alloc::format!("m/32'/{}'/0'", params.coin_type()),
+            )
+            .unwrap(),
+            descriptor: wallet.descriptor(&params),
+        }
+    }
+
+    /// A spend whose transparent input belongs to a *different* wallet and carries no
+    /// derivation at all, paying an output back to our own wallet’s internal address 0
+    /// and marking it as change the way a coordinator does.
+    ///
+    /// Nothing on chain pins the wallet here. When an input of ours is present, its
+    /// script hash is fixed by the UTXO, so a descriptor that reproduces it is the real
+    /// wallet and a forged one cannot be. With no such input the only evidence that the
+    /// P2SH output is ours is the wallet itself — which is why a wallet the user did not
+    /// verify, or one supplied with the request, can be made to claim an arbitrary output
+    /// as our change.
+    pub(crate) fn p2sh_change_sample_without_our_input() -> P2shTransparentSample {
+        let params = MainNetwork;
+        let target_height = params.activation_height(NetworkUpgrade::Nu5).unwrap();
+        let wallet = sample_wallet_for(&params);
+
+        // The coin being spent pays a wallet we are not party to.
+        let (foreign_address, foreign_redeem_script) =
+            derive_address(&wallet_with_other_cosigner(), Scope::External, 0)
+                .expect("address 0 derives");
+        let coin = transparent::TxOut::new(
+            Zatoshis::const_from_u64(1_000_000),
+            foreign_address.script().into(),
+        );
+
+        let recipient_account =
+            AccountPrivKey::from_seed(&params, &[8u8; 32], zip32::AccountId::ZERO).unwrap();
+        let (recipient, _) = recipient_account
+            .to_account_pubkey()
+            .derive_external_ivk()
+            .unwrap()
+            .default_address();
+
+        let (change_address, change_redeem_script) =
+            derive_address(&wallet, Scope::Internal, 0).unwrap();
+
+        let mut builder = Builder::new(
+            &params,
+            target_height,
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_pool_bundle_type: orchard::builder::BundleType::DEFAULT,
+            },
+        );
+        builder
+            .add_transparent_p2sh_input(
+                foreign_redeem_script.weaken(),
+                transparent::OutPoint::new([1u8; 32], 1),
+                coin,
+            )
+            .expect("P2SH input is spendable by this redeem script");
+        builder
+            .add_transparent_output(&recipient, Zatoshis::const_from_u64(500_000))
+            .unwrap();
+        builder
+            .add_transparent_output(&change_address, Zatoshis::const_from_u64(490_000))
+            .unwrap();
+
+        let PcztResult { pczt_parts, .. } = builder
+            .build_for_pczt(OsRng, &zip317::FeeRule::standard())
+            .unwrap();
+
+        let seed_fingerprint = calculate_seed_fingerprint(&OUR_SEED).unwrap();
+        let recipient_address = recipient.to_zcash_address(params.network_type()).encode();
+        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let change_pubkey = participant_pubkey(&params, &OUR_SEED, Scope::Internal, 0);
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .update_transparent_with(|mut bundle| {
+                // The input is left without a derivation or a redeem script, so the
+                // device can only conclude that it is somebody else's.
+                bundle.update_output_with(0, |mut output| {
+                    output.set_user_address(recipient_address.clone());
+                    Ok(())
+                })?;
+                let change_derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
+                    seed_fingerprint,
+                    zip_48_path_for(&params, Scope::Internal, 0),
+                )
+                .unwrap();
+                bundle.update_output_with(1, |mut output| {
+                    output.set_user_address(change_address_text.clone());
+                    output.set_bip32_derivation(change_pubkey, change_derivation);
+                    output.set_redeem_script(change_redeem_script.clone())?;
+                    Ok(())
+                })?;
                 Ok(())
             })
             .unwrap()

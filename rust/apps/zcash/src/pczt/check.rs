@@ -1042,6 +1042,44 @@ mod tests {
         );
     }
 
+    /// The probe behind the “scan its descriptor?” offer. A PCZT holding P2SH evidence
+    /// means a refusal is “we do not hold that wallet”; without it, the same refusal
+    /// means the transaction is somebody else’s and no descriptor would help.
+    ///
+    /// The one shape left unfixtured is a P2SH input with a ZIP 48 derivation but no
+    /// redeem script: the check fails that with `InvalidPczt` rather than
+    /// `PcztNoMyInputs`, so it never reaches the probe, and no sample builder omits a
+    /// redeem script — `add_transparent_p2sh_input` always records one.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn wants_multi_sig_wallet_sees_p2sh_evidence() {
+        use crate::pczt::multi_sig_test_support as support;
+
+        assert!(
+            crate::multi_sig::wants_multi_sig_wallet(&support::p2sh_transparent_sample().bytes)
+                .unwrap(),
+            "a P2SH input with its redeem script and a ZIP 48 derivation is the case the \
+             offer exists for"
+        );
+
+        // The input is P2SH but carries no derivation at all, so nothing names a ZIP 48
+        // address and a descriptor could not be checked against it.
+        assert!(
+            !crate::multi_sig::wants_multi_sig_wallet(
+                &support::p2sh_change_sample_without_our_input().bytes
+            )
+            .unwrap()
+        );
+
+        // Shielded-only: no transparent input to carry the evidence.
+        assert!(
+            !crate::multi_sig::wants_multi_sig_wallet(
+                &crate::pczt::test_support::sample_migration_pczt().bytes
+            )
+            .unwrap()
+        );
+    }
+
     /// What the review screen reports: how far through a 2-of-2 round the PCZT is.
     #[cfg(feature = "cypherpunk")]
     #[test]

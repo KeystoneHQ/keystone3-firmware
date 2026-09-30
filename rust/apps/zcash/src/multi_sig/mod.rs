@@ -178,6 +178,56 @@ impl MultiSigWallet {
     }
 }
 
+/// Whether this PCZT looks like a spend from a ZIP 48 multi-sig wallet.
+///
+/// True when some transparent input is P2SH, supplies its redeem script, and carries a
+/// derivation naming a ZIP 48 address — the evidence a wallet would be checked against.
+/// Its presence is what separates “we do not hold that wallet” from “this transaction is
+/// not ours”, which are otherwise the same refusal: with no wallet to compare against,
+/// `p2sh_is_ours` answers `Ok(false)` for both and the spend dies as `PcztNoMyInputs`
+/// either way.
+///
+/// Deliberately proves nothing about ownership. It takes no seed, derives no key and
+/// consults no wallet, so a coordinator can make it answer true for a wallet we are not
+/// part of. It decides only whether asking the user for a descriptor could help; the
+/// import that follows is what establishes that the wallet is ours.
+pub fn wants_multi_sig_wallet(pczt_bytes: &[u8]) -> Result<bool, ZcashError> {
+    use zcash_vendor::{
+        pczt::{roles::verifier::Verifier, Pczt},
+        transparent::address::TransparentAddress,
+    };
+
+    let pczt = Pczt::parse(pczt_bytes).map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
+    let mut wants = false;
+    Verifier::new(pczt)?
+        .with_transparent(
+            |bundle| -> Result<(), zcash_vendor::pczt::roles::verifier::TransparentError<ZcashError>> {
+                for input in bundle.inputs() {
+                    let script = input.script_pubkey().clone();
+                    if !matches!(
+                        TransparentAddress::from_script_from_chain(&script),
+                        Some(TransparentAddress::ScriptHash(_))
+                    ) {
+                        continue;
+                    }
+                    if input.redeem_script().is_none() {
+                        continue;
+                    }
+                    if input.bip32_derivation().values().any(|derivation| {
+                        crate::pczt::check::zip_48_scope_and_index(derivation.derivation_path())
+                            .is_some()
+                    }) {
+                        wants = true;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
+
+    Ok(wants)
+}
+
 /// How many signatures a PCZT’s transparent inputs already carry, against how many the
 /// wallet needs.
 ///

@@ -14,7 +14,7 @@ use cty::c_char;
 use zcash_vendor::{zcash_protocol::consensus::Network, zip32::Scope};
 
 use super::structs::{NetworkType, ZcashCheckedPczt};
-use ur_registry::{bytes::Bytes, traits::RegistryItem};
+use ur_registry::{bytes::Bytes, traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
 
 use crate::common::{
     errors::RustCError,
@@ -172,6 +172,20 @@ pub unsafe extern "C" fn import_zcash_multi_sig_wallet_by_ur(
         Ok(inner) => Box::into_raw(Box::new(ZcashMultiSigWallet { inner })),
         Err(_) => core::ptr::null_mut(),
     }
+}
+
+/// Whether a scanned PCZT looks like a spend from a ZIP 48 multi-sig wallet.
+///
+/// What the refusal screen needs in order to tell “you have not imported that wallet”
+/// from “this transaction is not yours”. The two arrive as the same error, because with
+/// no wallet to compare a redeem script against, the check cannot distinguish them.
+///
+/// False on a PCZT that does not parse: a malformed file is not something a descriptor
+/// would fix, and the screen it is refused on says so already.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_pczt_wants_multi_sig_wallet(tx: PtrUR) -> bool {
+    let pczt = extract_ptr_with_type!(tx, ZcashPczt);
+    app_zcash::multi_sig::wants_multi_sig_wallet(&pczt.get_data()).unwrap_or(false)
 }
 
 /// Whether a scanned or read file is a Zcash multi-sig wallet descriptor for this network.

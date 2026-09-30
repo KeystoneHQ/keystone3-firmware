@@ -30,6 +30,11 @@ static const char g_zcashMultiSigInfoVersion[] = "1.0.0";
 
 static ZcashMultiSigWalletItem_t g_wallets[MAX_ZCASH_MULTI_SIG_WALLET_NUMBER];
 static int g_walletCount = 0;
+/// A wallet held for this session only, sitting one past the stored ones. Kept beside
+/// the array rather than in it so that everything walking `g_walletCount` — the flash
+/// serialization, the room check, the duplicate check — stays blind to it.
+static ZcashMultiSigWalletItem_t g_sessionWallet;
+static bool g_hasSessionWallet = false;
 /// Which wallet the Zcash screens are acting on, or -1 for none.
 static int g_currentWallet = -1;
 /// The parsed form of `g_currentWallet`, built lazily and dropped whenever the selection
@@ -64,6 +69,16 @@ static char *DupString(const char *value)
     memcpy(copy, value, len);
     copy[len] = '\0';
     return copy;
+}
+
+static void DropSessionWallet(void)
+{
+    if (!g_hasSessionWallet) {
+        return;
+    }
+    FreeItem(&g_sessionWallet);
+    g_hasSessionWallet = false;
+    DropCurrentHandle();
 }
 
 /// Serializes the wallet list and persists it, secure-element hash first.
@@ -252,6 +267,11 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *
         FreeItem(&g_wallets[g_walletCount]);
         return NULL;
     }
+    // The stored wallet takes the index the session one had, so a selection pointing at
+    // it keeps pointing at the same wallet; `DropSessionWallet` drops the stale handle.
+    if (g_hasSessionWallet && strcmp(g_sessionWallet.descriptor, descriptor) == 0) {
+        DropSessionWallet();
+    }
     if (g_currentWallet < 0) {
         ZcashMultiSigWalletSetCurrent(0);
     }
@@ -260,6 +280,13 @@ ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *
 
 bool ZcashMultiSigWalletDelete(const char *descriptor)
 {
+    if (g_hasSessionWallet && strcmp(g_sessionWallet.descriptor, descriptor) == 0) {
+        DropSessionWallet();
+        if (g_currentWallet >= ZcashMultiSigWalletCount()) {
+            g_currentWallet = g_walletCount > 0 ? 0 : -1;
+        }
+        return true;
+    }
     for (int i = 0; i < g_walletCount; i++) {
         if (strcmp(g_wallets[i].descriptor, descriptor) != 0) {
             continue;
@@ -271,8 +298,8 @@ bool ZcashMultiSigWalletDelete(const char *descriptor)
         }
         g_walletCount--;
         DropCurrentHandle();
-        if (g_currentWallet >= g_walletCount) {
-            g_currentWallet = g_walletCount > 0 ? 0 : -1;
+        if (g_currentWallet >= ZcashMultiSigWalletCount()) {
+            g_currentWallet = ZcashMultiSigWalletCount() > 0 ? 0 : -1;
         }
         // A shorter list cannot outgrow the region, so this only fails if the secure
         // element does. The wallet is gone from this session either way; false says it
@@ -284,15 +311,67 @@ bool ZcashMultiSigWalletDelete(const char *descriptor)
 
 int ZcashMultiSigWalletCount(void)
 {
+    return g_walletCount + (g_hasSessionWallet ? 1 : 0);
+}
+
+int ZcashMultiSigWalletStoredCount(void)
+{
     return g_walletCount;
 }
 
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByIndex(int index)
 {
-    if (index < 0 || index >= g_walletCount) {
+    if (index < 0) {
+        return NULL;
+    }
+    if (index == g_walletCount && g_hasSessionWallet) {
+        return &g_sessionWallet;
+    }
+    if (index >= g_walletCount) {
         return NULL;
     }
     return &g_wallets[index];
+}
+
+bool ZcashMultiSigWalletIsForSession(const ZcashMultiSigWalletItem_t *item)
+{
+    return g_hasSessionWallet && item == &g_sessionWallet;
+}
+
+ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAddForSession(const char *name,
+        const char *descriptor, NetworkType network, int32_t *error)
+{
+    int32_t ignored = SUCCESS_CODE;
+    if (error == NULL) {
+        error = &ignored;
+    }
+    *error = SUCCESS_CODE;
+
+    if (name == NULL || descriptor == NULL
+            || !is_zcash_multi_sig_wallet_descriptor((PtrString)descriptor, network)) {
+        *error = ERR_MULTISIG_WALLET_CONFIG_INVALID;
+        return NULL;
+    }
+    // Storing it already covers this session, so offering to hold a second copy beside
+    // the stored one would list the same wallet twice.
+    if (ZcashMultiSigWalletByDescriptor(descriptor) != NULL) {
+        *error = ERR_MULTISIG_WALLET_EXIST;
+        return NULL;
+    }
+
+    DropSessionWallet();
+    g_sessionWallet.order = g_walletCount;
+    g_sessionWallet.name = DupString(name);
+    g_sessionWallet.descriptor = DupString(descriptor);
+    g_sessionWallet.network = network;
+    g_sessionWallet.passphrase = PassphraseExist(GetCurrentAccountIndex());
+    g_hasSessionWallet = true;
+
+    // Nothing is written, so unlike `ZcashMultiSigWalletAdd` there is no failure to undo.
+    if (g_currentWallet < 0) {
+        ZcashMultiSigWalletSetCurrent(g_walletCount);
+    }
+    return &g_sessionWallet;
 }
 
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletUsableByIndex(int index)
@@ -337,7 +416,7 @@ void ZcashMultiSigWalletSetCurrent(int index)
         return;
     }
     DropCurrentHandle();
-    g_currentWallet = (index >= 0 && index < g_walletCount) ? index : -1;
+    g_currentWallet = (index >= 0 && index < ZcashMultiSigWalletCount()) ? index : -1;
 }
 
 ZcashMultiSigWallet *ZcashMultiSigWalletCurrentHandle(void)
@@ -357,6 +436,7 @@ ZcashMultiSigWallet *ZcashMultiSigWalletCurrentHandle(void)
 
 void ZcashMultiSigWalletFree(void)
 {
+    DropSessionWallet();
     DropCurrentHandle();
     for (int i = 0; i < g_walletCount; i++) {
         FreeItem(&g_wallets[i]);

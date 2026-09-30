@@ -46,18 +46,44 @@ int32_t ZcashMultiSigWalletLoad(uint8_t accountIndex);
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAdd(const char *name, const char *descriptor,
         NetworkType network, int32_t *error);
 
+/// Holds a wallet for this session alone, writing nothing to flash.
+///
+/// ZIP 48 makes the ability to sign a function of the seed, so a wallet need not be
+/// stored before it can be signed for — only before its addresses can be shown to
+/// someone about to deposit. This is the signing half on its own: the wallet lists and
+/// signs like any other until the next unlock, when it is gone.
+///
+/// Returns NULL on the same terms as `ZcashMultiSigWalletAdd`, save that it cannot run
+/// out of room; there is one such slot, and a second call replaces it. Stored wallets are
+/// unaffected, and `ZcashMultiSigWalletAdd` on the same descriptor promotes it.
+ZcashMultiSigWalletItem_t *ZcashMultiSigWalletAddForSession(const char *name,
+        const char *descriptor, NetworkType network, int32_t *error);
+
+/// Whether `item` is the session-only wallet rather than one read from flash. What the
+/// manage screen needs to mark it and offer to save it.
+bool ZcashMultiSigWalletIsForSession(const ZcashMultiSigWalletItem_t *item);
+
 /// Removes a wallet by descriptor and persists the list. False when no wallet matched,
-/// or when the removal could not be persisted and so will not survive a reboot.
+/// or when the removal could not be persisted and so will not survive a reboot. The
+/// session wallet is simply dropped, which cannot fail.
 bool ZcashMultiSigWalletDelete(const char *descriptor);
 
-/// Every wallet stored for this account, whichever session imported it. This is what the
-/// flash region has to hold, so it is what the import limit counts.
+/// Every wallet this account has, stored or held for the session, whichever session
+/// imported it. The import limit counts only the stored ones, since they are what the
+/// flash region has to hold.
 int ZcashMultiSigWalletCount(void);
+
+/// Only the wallets written to flash. What the import limit counts, since they are what
+/// the region has to hold.
+int ZcashMultiSigWalletStoredCount(void);
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByIndex(int index);
 /// As `ZcashMultiSigWalletByIndex`, but NULL for a wallet belonging to the other side of
 /// the passphrase. Callers that walk the list for something the user acts on — showing
 /// it, or checking a PCZT against it — want this one.
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletUsableByIndex(int index);
+/// The stored wallet with this descriptor, for the duplicate check and for deletion.
+/// Deliberately blind to the session wallet, so holding one neither blocks storing the
+/// same descriptor nor makes it look stored.
 ZcashMultiSigWalletItem_t *ZcashMultiSigWalletByDescriptor(const char *descriptor);
 
 /// The wallet currently selected on the Zcash home screen, or NULL if none is.
@@ -71,7 +97,9 @@ int ZcashMultiSigWalletCurrentIndex(void);
 /// NULL when no wallet is selected. Owned by the manager; do not free.
 ZcashMultiSigWallet *ZcashMultiSigWalletCurrentHandle(void);
 
-/// Releases every wallet and its parsed handle. Call on lock or account switch.
+/// Releases every wallet, the session wallet included, and the parsed handle. Called
+/// when an account is deleted and at the top of `ZcashMultiSigWalletLoad`, which is what
+/// drops a session wallet at the next unlock.
 void ZcashMultiSigWalletFree(void);
 
 #endif /* ZCASH_MULTI_SIG_WALLET_MANAGER_H */

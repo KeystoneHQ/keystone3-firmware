@@ -65,9 +65,37 @@ static void SetCurrentHandler(lv_event_t *e)
     GotoTile(ZCASH_MANAGE_TILE_LIST);
 }
 
+static void SaveHandler(lv_event_t *e)
+{
+    ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(g_detailIndex);
+    if (item == NULL) {
+        GotoTile(ZCASH_MANAGE_TILE_LIST);
+        return;
+    }
+    // Storing needs no seed — the own-key check ran at import — so unlike deleting this
+    // asks for no password. `ZcashMultiSigWalletAdd` takes the index the session wallet
+    // had, so the detail tile stays on the same wallet.
+    int32_t error = ERR_MULTISIG_WALLET_CONFIG_INVALID;
+    bool stored = ZcashMultiSigWalletAdd(item->name, item->descriptor, item->network,
+                                         &error) != NULL;
+    GotoTile(ZCASH_MANAGE_TILE_LIST);
+    if (!stored) {
+        g_noticeWindow = GuiCreateErrorCodeWindow(error, &g_noticeWindow, NULL);
+    }
+}
+
 static void DeleteConfirmHandler(lv_event_t *e)
 {
     GUI_DEL_OBJ(g_noticeWindow);
+    ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(g_detailIndex);
+    // Nothing was written, so there is nothing for a password to authorise and no flash
+    // write that could fail.
+    if (item != NULL && ZcashMultiSigWalletIsForSession(item)) {
+        ZcashMultiSigWalletDelete(item->descriptor);
+        g_detailIndex = -1;
+        GotoTile(ZCASH_MANAGE_TILE_LIST);
+        return;
+    }
     g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
     SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
     static uint16_t sig = SIG_MULTISIG_WALLET_IMPORT_VERIFY_PASSWORD;
@@ -77,8 +105,9 @@ static void DeleteConfirmHandler(lv_event_t *e)
 static void DeleteHandler(lv_event_t *e)
 {
     ZcashMultiSigWalletItem_t *item = ZcashMultiSigWalletByIndex(g_detailIndex);
+    bool session = item != NULL && ZcashMultiSigWalletIsForSession(item);
     char title[BUFFER_SIZE_64] = {0};
-    snprintf_s(title, sizeof(title), "%s %s?", _("Delete"),
+    snprintf_s(title, sizeof(title), "%s %s?", session ? _("Discard") : _("Delete"),
                item != NULL ? item->name : "");
     g_noticeWindow = GuiCreateGeneralHintBox(&imgWarn, title,
                      _("manage_multi_wallet_delete_desc"), NULL,
@@ -237,11 +266,19 @@ static void BuildList(void)
         lv_obj_t *name = GuiCreateIllustrateLabel(btn, item->name);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, 24, 0);
 
+        // A session wallet is gone at the next unlock, which the user has to be able to
+        // see from the list rather than discover when a spend stops checking.
+        bool session = ZcashMultiSigWalletIsForSession(item);
         // The selected wallet is the one a scanned PCZT is tried against first, so it is
-        // worth showing even though checking no longer depends on getting it right.
+        // worth showing even though checking no longer depends on getting it right. The
+        // two tags stack when a wallet is both.
         if (i == current) {
             lv_obj_t *tag = GuiCreateNoticeLabel(btn, _("manage_multi_wallet_set_default"));
-            lv_obj_align(tag, LV_ALIGN_RIGHT_MID, -24, 0);
+            lv_obj_align(tag, LV_ALIGN_RIGHT_MID, -24, session ? -14 : 0);
+        }
+        if (session) {
+            lv_obj_t *tag = GuiCreateNoticeLabel(btn, _("Not Saved"));
+            lv_obj_align(tag, LV_ALIGN_RIGHT_MID, -24, i == current ? 14 : 0);
         }
     }
 }
@@ -279,19 +316,36 @@ static void BuildDetail(void)
         free_zcash_multi_sig_wallet(wallet);
     }
 
+    // A session wallet needs a fourth button, and four at the stored wallet's spacing
+    // run past the tile — so its rows are tightened rather than the stored layout being
+    // churned to match.
+    bool session = ZcashMultiSigWalletIsForSession(item);
+    lv_coord_t y = session ? 270 : 288;
+    const lv_coord_t step = session ? 68 : 82;
+
     lv_obj_t *verifyBtn = GuiCreateTextBtn(g_detailTile, _("Verify"));
     lv_obj_set_size(verifyBtn, 408, 66);
-    lv_obj_align(verifyBtn, LV_ALIGN_TOP_MID, 0, 288);
+    lv_obj_align(verifyBtn, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_add_event_cb(verifyBtn, VerifyAddressesHandler, LV_EVENT_CLICKED, NULL);
+    y += step;
+
+    if (session) {
+        lv_obj_t *saveBtn = GuiCreateTextBtn(g_detailTile, _("Save"));
+        lv_obj_set_size(saveBtn, 408, 66);
+        lv_obj_align(saveBtn, LV_ALIGN_TOP_MID, 0, y);
+        lv_obj_add_event_cb(saveBtn, SaveHandler, LV_EVENT_CLICKED, NULL);
+        y += step;
+    }
 
     lv_obj_t *setBtn = GuiCreateTextBtn(g_detailTile, _("manage_multi_wallet_set_default"));
     lv_obj_set_size(setBtn, 408, 66);
-    lv_obj_align(setBtn, LV_ALIGN_TOP_MID, 0, 370);
+    lv_obj_align(setBtn, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_add_event_cb(setBtn, SetCurrentHandler, LV_EVENT_CLICKED, NULL);
+    y += step;
 
-    lv_obj_t *delBtn = GuiCreateTextBtn(g_detailTile, _("Delete"));
+    lv_obj_t *delBtn = GuiCreateTextBtn(g_detailTile, session ? _("Discard") : _("Delete"));
     lv_obj_set_size(delBtn, 408, 66);
-    lv_obj_align(delBtn, LV_ALIGN_TOP_MID, 0, 452);
+    lv_obj_align(delBtn, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_set_style_bg_color(delBtn, DEEP_ORANGE_COLOR, LV_PART_MAIN);
     lv_obj_add_event_cb(delBtn, DeleteHandler, LV_EVENT_CLICKED, NULL);
 }

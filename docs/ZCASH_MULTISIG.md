@@ -76,8 +76,13 @@ and every participant’s key, derivation and network.
 
 Encode the descriptor text as a `ur:bytes` QR code (a CBOR byte string under the `bytes` UR
 type) and scan it. The device shows the wallet’s policy and its **first receive address**,
-asks for your password — it needs the seed to tell whether the wallet is one of yours — and
-stores it.
+then asks for your password — it needs the seed to tell whether the wallet is one of yours.
+
+**Confirm** stores the wallet; **Use Once** keeps it only until the device is next locked,
+taking none of the five stored slots. Both ask for the password, so either way a wallet
+this seed holds no key for is refused here. Use Once is for a signer who will never receive
+into the wallet — deriving a deposit address to compare against the coordinator is the one
+thing a wallet has to be stored for.
 
 That address must match the coordinator’s:
 
@@ -121,7 +126,10 @@ Scan the PCZT. The review screen should show:
 - the input marked as **yours**;
 - outputs as payments, including one paying back to the wallet — it is marked as **change**
   only when it carries its own ZIP 48 derivation and redeem script, which `create-manual`
-  does not add;
+  does not add, *and* the spend takes a P2SH input from the wallet. The input’s script hash
+  is fixed on chain, so it is the one thing here a coordinator does not choose; without it
+  the wallet is the only evidence the output is ours, and a policy pairing our key with
+  somebody else’s would have their output shown as our change;
 - the wallet’s name and how many signatures the PCZT already carries, e.g. `2-of-2  1/2`.
   The count is what arrived, before this device signs.
 
@@ -149,6 +157,11 @@ for a PCZT from `create-manual`, whose coins the devtool wallet does not track.
 policy and first receive address, **Verify** pages through its external addresses to
 compare more than the first against the coordinator, and **Delete** removes it after asking
 for your password.
+
+A wallet taken with **Use Once** is listed as **Not Saved**. Its details offer **Save**,
+which stores it and needs no password, and **Discard** in place of Delete — nothing was
+written, so there is nothing for a password to authorise. It is gone at the next unlock
+either way.
 
 Which wallet is “current” only decides what a scanned PCZT is tried against *first* — the
 device tries them all, so a spend from any imported wallet signs without selecting it

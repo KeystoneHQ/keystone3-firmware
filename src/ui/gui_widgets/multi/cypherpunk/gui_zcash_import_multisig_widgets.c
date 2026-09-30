@@ -33,8 +33,15 @@ static lv_obj_t *g_noticeWindow = NULL;
 /// the canonical form.
 static ZcashMultiSigWallet *g_wallet = NULL;
 
+/// Whether the wallet the user is confirming is to be written to flash, or held for
+/// this session alone. Set by whichever button was pressed, and read once the password
+/// has been entered — both routes need the seed, so both go through the keyboard.
+static bool g_storeWallet = true;
+
 static void GuiContent(lv_obj_t *parent);
 static void GuiConfirmHandler(lv_event_t *e);
+static void GuiUseOnceHandler(lv_event_t *e);
+static void AskForPassword(void);
 static void CloseWarningAndCurrentPageHandler(lv_event_t *e);
 
 /// A descriptor carries no name, so give the wallet one from its policy. The user can
@@ -73,16 +80,6 @@ void GuiZcashImportMultisigWidgetsInit(void)
         g_noticeWindow = GuiCreateConfirmHintBox(&imgFailed,
                                                  _("scan_qr_code_error_invalid_qrcode"),
                                                  _("scan_qr_code_error_invalid_qrcode_desc"),
-                                                 NULL, _("OK"), WHITE_COLOR_OPA20);
-        lv_obj_add_event_cb(GuiGetHintBoxRightBtn(g_noticeWindow),
-                            CloseWarningAndCurrentPageHandler, LV_EVENT_CLICKED, NULL);
-        return;
-    }
-
-    if (ZcashMultiSigWalletCount() >= MAX_ZCASH_MULTI_SIG_WALLET_NUMBER) {
-        g_noticeWindow = GuiCreateConfirmHintBox(&imgFailed,
-                                                 _("manage_multi_wallet_add_limit_title"),
-                                                 _("manage_multi_wallet_add_limit_desc"),
                                                  NULL, _("OK"), WHITE_COLOR_OPA20);
         lv_obj_add_event_cb(GuiGetHintBoxRightBtn(g_noticeWindow),
                             CloseWarningAndCurrentPageHandler, LV_EVENT_CLICKED, NULL);
@@ -152,10 +149,19 @@ static void GuiContent(lv_obj_t *parent)
         free_simple_response_c_char(address);
     }
 
+    // Saving is the primary action, so it keeps the bottom position the single button
+    // had. Using the wallet once sits above it: a signer who will not receive into this
+    // wallet has no reason to spend a slot on it.
     lv_obj_t *btn = GuiCreateTextBtn(parent, _("Confirm"));
     lv_obj_add_event_cb(btn, GuiConfirmHandler, LV_EVENT_CLICKED, NULL);
     lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -24);
     lv_obj_set_size(btn, 408, 66);
+
+    lv_obj_t *useOnce = GuiCreateTextBtn(parent, _("Use Once"));
+    lv_obj_set_style_bg_color(useOnce, WHITE_COLOR_OPA20, LV_PART_MAIN);
+    lv_obj_add_event_cb(useOnce, GuiUseOnceHandler, LV_EVENT_CLICKED, NULL);
+    lv_obj_align(useOnce, LV_ALIGN_BOTTOM_MID, 0, -102);
+    lv_obj_set_size(useOnce, 408, 66);
 }
 
 static void CloseWarningAndCurrentPageHandler(lv_event_t *e)
@@ -164,7 +170,9 @@ static void CloseWarningAndCurrentPageHandler(lv_event_t *e)
     GuiCloseCurrentWorkingView();
 }
 
-static void GuiConfirmHandler(lv_event_t *e)
+/// The seed is needed to tell whether we hold one of the wallet's keys, so neither route
+/// gets as far as accepting the wallet without the password.
+static void AskForPassword(void)
 {
     SimpleResponse_c_char *descriptor = WalletDescriptor();
     bool exists = descriptor != NULL && descriptor->error_code == 0 &&
@@ -177,12 +185,22 @@ static void GuiConfirmHandler(lv_event_t *e)
                          (ErrorWindowCallback)GuiCloseCurrentWorkingView);
         return;
     }
-    // The seed is needed to tell whether we hold one of the wallet's keys, so this asks
-    // for the password before storing anything.
     g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
     SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
     static uint16_t sig = SIG_MULTISIG_WALLET_IMPORT_VERIFY_PASSWORD;
     SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+}
+
+static void GuiConfirmHandler(lv_event_t *e)
+{
+    g_storeWallet = true;
+    AskForPassword();
+}
+
+static void GuiUseOnceHandler(lv_event_t *e)
+{
+    g_storeWallet = false;
+    AskForPassword();
 }
 
 void GuiZcashImportMultisigVerifyPasswordSuccess(void)
@@ -208,13 +226,22 @@ void GuiZcashImportMultisigVerifyPasswordSuccess(void)
     DefaultWalletName(name, sizeof(name));
     SimpleResponse_c_char *descriptor = WalletDescriptor();
     int32_t addError = ERR_MULTISIG_WALLET_CONFIG_INVALID;
-    bool stored = descriptor != NULL && descriptor->error_code == 0 &&
-                  ZcashMultiSigWalletAdd(name, descriptor->data, GetZcashNetworkType(),
-                                         &addError) != NULL;
+    bool accepted = descriptor != NULL && descriptor->error_code == 0;
+    if (accepted) {
+        // The wallet count bounds the flash region, so it bounds storing and not
+        // holding: a wallet the device is only signing for costs no slot, and `Add`
+        // reports `ERR_MULTISIG_WALLET_NO_ROOM` here when the list is full.
+        accepted = (g_storeWallet
+                    ? ZcashMultiSigWalletAdd(name, descriptor->data, GetZcashNetworkType(),
+                                             &addError)
+                    : ZcashMultiSigWalletAddForSession(name, descriptor->data,
+                            GetZcashNetworkType(), &addError))
+                   != NULL;
+    }
     if (descriptor != NULL) {
         free_simple_response_c_char(descriptor);
     }
-    if (!stored) {
+    if (!accepted) {
         GuiDeleteKeyboardWidget(g_keyboardWidget);
         g_noticeWindow = GuiCreateErrorCodeWindow(addError, &g_noticeWindow,
                          (ErrorWindowCallback)GuiCloseCurrentWorkingView);

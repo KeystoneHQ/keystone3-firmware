@@ -122,8 +122,12 @@ Scan the PCZT. The review screen should show:
 - outputs as payments, including one paying back to the wallet — it is marked as **change**
   only when it carries its own ZIP 48 derivation and redeem script, which `create-manual`
   does not add;
-- the wallet’s name and how many signatures the PCZT already carries, e.g. `2-of-2  1/2`.
-  The count is what arrived, before this device signs.
+- the wallet’s policy, how many signatures the PCZT already carries, and the wallet’s
+  first receive address — e.g. `2-of-2  1/2` above `t2QnWScQ…`. The count is what
+  arrived, before this device signs. The address is there to be compared against the one
+  the group published: it is the only thing on the screen that says *which* wallet is
+  being spent from without taking the transaction’s word for it. A wallet whose name
+  differs from its policy shows the name too.
 
 Approve and enter your password. The device shows the signed PCZT as an animated QR code;
 `zd pczt from-qr` reads it with a camera. Recording the screen and decoding its frames

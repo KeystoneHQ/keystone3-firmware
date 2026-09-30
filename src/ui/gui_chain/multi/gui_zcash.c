@@ -178,12 +178,47 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     uint32_t present = 0;
     uint32_t required = 0;
     ZcashMultiSigWalletItem_t *walletItem = ZcashMultiSigWalletCurrent();
-    if (walletItem != NULL &&
-            zcash_multi_sig_signature_status(g_checkedPczt, ZcashMultiSigWalletCurrentHandle(),
+    ZcashMultiSigWallet *walletHandle = ZcashMultiSigWalletCurrentHandle();
+    if (walletHandle != NULL &&
+            zcash_multi_sig_signature_status(g_checkedPczt, walletHandle,
                                              &present, &required)) {
+        uint8_t threshold = 0;
+        uint8_t total = 0;
+        char status[BUFFER_SIZE_256] = {0};
+        char policy[BUFFER_SIZE_32] = {0};
+        if (zcash_multi_sig_wallet_policy(walletHandle, &threshold, &total)) {
+            snprintf_s(policy, sizeof(policy), "%u-of-%u", threshold, total);
+        }
+
+        // The wallet's first receive address, for the user to compare against the one the
+        // group published. It is the only thing here that identifies *which* multi-sig
+        // wallet is being spent from independently of what the transaction claims, which
+        // is what makes it worth the line it costs.
+        SimpleResponse_c_char *address =
+            zcash_multi_sig_wallet_address(walletHandle, false, 0, GetZcashNetworkType());
+        const char *addressText =
+            (address != NULL && address->error_code == 0) ? address->data : "";
+
+        // The name earns a line only when it says something the policy does not: an
+        // imported wallet is named after its policy until renaming exists, so showing
+        // both would read `2-of-3  2-of-3  1/2`. A stateless spend has no stored wallet
+        // and so no name at all.
+        const char *name =
+            (walletItem != NULL && strcmp(walletItem->name, policy) != 0) ? walletItem->name : "";
+
+        // Composed in one call: `snprintf_s` is `snprintf`, which returns the length it
+        // would have written, so accumulating that into an offset can walk past the end
+        // of the buffer.
         // The count is before this device signs, so it is what the PCZT arrived with.
-        char status[BUFFER_SIZE_64] = {0};
-        snprintf_s(status, sizeof(status), "%s  %u/%u", walletItem->name, present, required);
+        snprintf_s(status, sizeof(status), "%s%s%s  %lu/%lu%s%s",
+                   name, name[0] != '\0' ? "  " : "", policy,
+                   (unsigned long)present, (unsigned long)required,
+                   addressText[0] != '\0' ? "\n" : "", addressText);
+
+        if (address != NULL) {
+            free_simple_response_c_char(address);
+        }
+
         last_view = CreateTransactionItemView(parent, _("multi_signature_title"), status,
                                               last_view);
     }

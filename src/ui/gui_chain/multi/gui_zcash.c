@@ -80,6 +80,11 @@ void GuiZcashSetNetwork(NetworkType network)
 
 void GuiSetZcashUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi)
 {
+    // Nothing else frees a transaction that was scanned but never reviewed:
+    // `FreeZcashMemory` runs only when the transaction-detail view is torn down, which a
+    // refused scan never opened. `GuiSetZcashBatchUrData` clears first for the same reason.
+    CHECK_FREE_UR_RESULT(g_urResult, false);
+    CHECK_FREE_UR_RESULT(g_urMultiResult, true);
     g_urResult = urResult;
     g_urMultiResult = urMultiResult;
     g_isMulti = multi;

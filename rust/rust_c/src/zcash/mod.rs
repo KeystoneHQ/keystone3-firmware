@@ -835,6 +835,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
     passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
     max_fragment_length: usize,
     over_usb: bool,
 ) -> *mut UREncodeResult {
@@ -877,6 +878,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                         seed,
                         &seed_fingerprint,
                         account_index,
+                        multi_sig::borrow_wallet(multi_sig),
                     )
                 };
                 match signed {
@@ -911,6 +913,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
     passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
 ) -> *mut UREncodeResult {
     sign_zcash_tx_cypherpunk_dynamic(
         checked_pczt,
@@ -921,6 +924,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
         passphrase_wallet,
         seed,
         seed_len,
+        multi_sig,
         FRAGMENT_MAX_LENGTH_DEFAULT,
         false,
     )
@@ -937,6 +941,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
     passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
+    multi_sig: Ptr<multi_sig::ZcashMultiSigWallet>,
 ) -> *mut UREncodeResult {
     sign_zcash_tx_cypherpunk_dynamic(
         checked_pczt,
@@ -947,6 +952,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
         passphrase_wallet,
         seed,
         seed_len,
+        multi_sig,
         FRAGMENT_UNLIMITED_LENGTH,
         true,
     )

@@ -592,7 +592,9 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
     do {
         ZcashCypherpunkSignFunc selectedSignFunc = unlimited ? unlimitedSignFunc : signFunc;
         if (disabled) {
-            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed, GetIsTempAccount(), seed, 0);
+            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed,
+                                            GetIsTempAccount(), seed, 0,
+                                            ZcashMultiSigWalletCurrentHandle());
             CHECK_CHAIN_BREAK(encodeResult);
             break;
         }
@@ -607,7 +609,9 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
         }
 
         int len = GetMnemonicType() == MNEMONIC_TYPE_BIP39 ? sizeof(seed) : GetCurrentAccountEntropyLen();
-        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, GetIsTempAccount(), seed, len);
+        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed,
+                                        GetIsTempAccount(), seed, len,
+                                        ZcashMultiSigWalletCurrentHandle());
         CHECK_CHAIN_BREAK(encodeResult);
     } while (0);
 

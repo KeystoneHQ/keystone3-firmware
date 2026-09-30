@@ -17,6 +17,8 @@ NetworkType GetZcashNetworkType(void);
 void GuiZcashSetNetwork(NetworkType network);
 #endif
 #ifdef CYPHERPUNK_VERSION
+/// The signing entry points take the multi-sig wallet because signing re-runs the
+/// transparent checks rather than trusting that `check` ran them on these bytes.
 typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,
     PtrBytes seedFingerprint,
     uint32_t accountIndex,
@@ -24,7 +26,8 @@ typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,
     bool shortSeed,
     bool passphraseWallet,
     PtrBytes seed,
-    uint32_t seedLen);
+    uint32_t seedLen,
+    ZcashMultiSigWallet *multiSig);
 UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
     bool unlimited,
     ZcashCypherpunkSignFunc signFunc,

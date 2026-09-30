@@ -1019,6 +1019,44 @@ mod tests {
         }
     }
 
+    /// Signing re-derives rather than trusting the bytes it was handed.
+    ///
+    /// Nothing in the types ties a "checked PCZT" to the check that produced it, so the
+    /// same bytes are offered to `sign` against a wallet that does not derive the input's
+    /// script. Before the transparent checks moved into `sign`, this produced a signature:
+    /// `p2sh_key_path_from_any_derivation` only asks whether our key appears in the script
+    /// the request supplied, which it does.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn signing_refuses_a_checked_pczt_for_another_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let (sample, wallet) = p2sh_sample_and_wallet();
+        let checked = crate::check_pczt_cypherpunk(
+            &MainNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("checks against the wallet it was built for");
+
+        let elsewhere = crate::pczt::multi_sig_test_support::wallet_with_other_cosigner();
+        let result = crate::sign_checked_pczt(
+            &MainNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+            Some(&elsewhere),
+        );
+        match result {
+            Err(ZcashError::PcztNotMyMultiSigWallet(field)) if field == "input" => {}
+            other => panic!("expected PcztNotMyMultiSigWallet(\"input\"), got {other:?}"),
+        }
+    }
+
     /// The whole flow a reviewer needs to see work: check the PCZT against the imported
     /// wallet, then sign it, and confirm a signature landed on the P2SH input.
     #[cfg(feature = "cypherpunk")]
@@ -1045,6 +1083,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            Some(&wallet),
         )
         .expect("and then sign");
 
@@ -1149,6 +1188,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            Some(&wallet),
         )
         .expect("and then sign");
 
@@ -1235,6 +1275,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            Some(&wallet),
         )
         .expect("and then sign");
 

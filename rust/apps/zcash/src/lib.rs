@@ -1353,6 +1353,7 @@ pub fn sign_checked_pczt<P: consensus::Parameters>(
     seed: &[u8],
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<Vec<u8>> {
     sign_checked_pczt_with_policy(
         params,
@@ -1360,6 +1361,7 @@ pub fn sign_checked_pczt<P: consensus::Parameters>(
         seed,
         seed_fingerprint,
         account_index,
+        multi_sig,
         ShieldedActionPolicy::Single,
         &SpendAuthCache::new(),
     )
@@ -1412,6 +1414,9 @@ pub fn sign_checked_batch_pczt_with_cache<P: consensus::Parameters>(
         seed,
         seed_fingerprint,
         account_index,
+        // A batch PCZT may not carry transparent inputs at all, so there is no P2SH
+        // script for a wallet to be checked against.
+        None,
         ShieldedActionPolicy::Batch,
         ask_cache,
     )
@@ -1452,15 +1457,44 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
     seed: &[u8],
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
     policy: ShieldedActionPolicy,
     ask_cache: &SpendAuthCache,
 ) -> Result<Vec<u8>> {
     let (pczt, encoding) = pczt::parse_pczt_with_encoding(checked_pczt)?;
     let account_index = zip32::AccountId::try_from(account_index)
         .map_err(|_e| ZcashError::InvalidDataError("invalid account index".to_string()))?;
+
+    // Re-run the transparent checks here rather than trusting that `check` ran them on
+    // these bytes. Nothing in the types ties a "checked PCZT" to the check that produced
+    // it — on the device the two are joined only by a file-static pointer — and signing a
+    // P2SH input otherwise rests on `p2sh_key_path_from_any_derivation` alone, which
+    // establishes that our key is in the script the request supplied but not that the
+    // script belongs to a wallet the user approved.
+    //
+    // The transparent account pubkey is derived from the seed here; `check` takes it from
+    // the UFVK, and both name `m/44'/<coin>'/<account>'`.
+    let xpub = zcash_vendor::zcash_keys::keys::transparent::AccountPrivKey::from_seed(params, seed, account_index)
+        .map_err(|e| ZcashError::SigningError(alloc::format!("derive transparent key: {e:?}")))?
+        .to_account_pubkey();
+    let has_my_transparent_input = pczt::check::check_pczt_transparent(
+        params,
+        seed_fingerprint,
+        account_index,
+        &xpub,
+        multi_sig,
+        &pczt,
+        false,
+    )?;
+
     let (signable_actions, pczt) =
         signable_shielded_actions(params, pczt, seed_fingerprint, account_index, policy)?;
     if policy == ShieldedActionPolicy::Batch && signable_actions.is_empty() {
+        return Err(ZcashError::PcztNoMyInputs);
+    }
+    // The same acceptance rule `check_pczt_cypherpunk_with_policy` applies, so a PCZT
+    // that would not have been accepted cannot be signed by reaching this directly.
+    if signable_actions.is_empty() && !has_my_transparent_input {
         return Err(ZcashError::PcztNoMyInputs);
     }
     sign_pczt_with_required_actions(
@@ -1680,6 +1714,7 @@ mod tests {
                 &sample.seed,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .map(|_| ()),
             sign_checked_batch_pczt(
@@ -2175,6 +2210,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert_eq!(&signed[..8], b"PCZT\x01\0\0\0");
@@ -2697,6 +2733,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
 
@@ -2732,6 +2769,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
 
@@ -2814,6 +2852,7 @@ mod tests {
                 &sample.seed,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .expect("an NU8 payment should sign");
             let signed = Pczt::parse(&signed).unwrap();
@@ -2866,6 +2905,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            None,
         );
         assert!(matches!(sign_result, Err(ZcashError::PcztNoMyInputs)));
     }
@@ -2902,6 +2942,7 @@ mod tests {
             &foreign_seed,
             &foreign_fingerprint,
             0,
+            None,
         );
         assert!(matches!(result, Err(ZcashError::PcztNoMyInputs)));
     }
@@ -3924,6 +3965,7 @@ mod tests {
             &sample.seed,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("resolved normalized PCZT must sign");
         assert!(Pczt::parse(&signed)

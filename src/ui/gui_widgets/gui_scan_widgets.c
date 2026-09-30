@@ -65,6 +65,17 @@ static ViewType g_qrcodeViewType;
 static uint8_t g_chainType = CHAIN_BUTT;
 static ViewType g_viewTypeFilter[2] = {0xFF, 0xFF};
 
+#ifdef CYPHERPUNK_VERSION
+/// The next scan is the descriptor for a PCZT this view is still holding, and the check
+/// resumes once it has been imported.
+static bool g_zcashDescriptorPending = false;
+/// Whether the descriptor offer has already been made for the PCZT in hand. Without it a
+/// canceled import returns here, the check fails again, and the device asks forever.
+static bool g_zcashDescriptorOffered = false;
+
+static void ZcashScanDescriptorHandler(lv_event_t *e);
+static bool ZcashOfferDescriptorScan(int32_t errorCode);
+#endif
 
 void GuiScanInit(void *param, uint16_t len)
 {
@@ -105,6 +116,16 @@ void GuiScanDeInit()
 void GuiScanRefresh()
 {
     SetPageLockScreen(false);
+#ifdef CYPHERPUNK_VERSION
+    // Reached by popping the descriptor import, not by arriving at the scanner. The PCZT
+    // is still held in `gui_zcash.c`, so re-run the check against it rather than asking
+    // the user to scan a transaction they have already scanned.
+    if (g_zcashDescriptorPending) {
+        g_zcashDescriptorPending = false;
+        GuiModelCheckTransaction(g_qrcodeViewType);
+        return;
+    }
+#endif
     GuiScanStart();
 }
 
@@ -137,6 +158,22 @@ void GuiScanResult(bool result, void *param)
                 g_scanErrorHintBox = GuiCreateErrorCodeWindow(ERR_MULTISIG_WALLET_CONFIG_INVALID, &g_scanErrorHintBox, GuiScanResumeAfterError);
                 return;
             }
+        }
+#endif
+#ifdef CYPHERPUNK_VERSION
+        // While a PCZT waits for its descriptor, nothing else is any use here, and a
+        // second transaction would displace the one being signed. `g_viewTypeFilter` is
+        // set from `GuiScanInit`'s parameter, which this view is past, so the constraint
+        // has to be applied directly.
+        if (g_zcashDescriptorPending && g_qrcodeViewType != ZcashMultisigWalletImport) {
+            g_scanErrorHintBox = GuiCreateErrorCodeWindow(ERR_MULTISIG_WALLET_CONFIG_INVALID,
+                                 &g_scanErrorHintBox, GuiScanResumeAfterError);
+            return;
+        }
+        // A newly scanned transaction has not been offered a descriptor, whatever was
+        // offered for the last one.
+        if (g_qrcodeViewType == ZcashTx) {
+            g_zcashDescriptorOffered = false;
         }
 #endif
         g_chainType = ViewTypeToChainTypeSwitch(g_qrcodeViewType);
@@ -172,7 +209,12 @@ void GuiScanResult(bool result, void *param)
 
 #ifdef CYPHERPUNK_VERSION
             if (g_qrcodeViewType == ZcashMultisigWalletImport) {
-                GuiCloseCurrentWorkingView();
+                // With a PCZT waiting, the scan view has to stay on the stack: the
+                // import's own exits all pop back to whoever opened it, and this view's
+                // refresh is what resumes the check.
+                if (!g_zcashDescriptorPending) {
+                    GuiCloseCurrentWorkingView();
+                }
                 GuiFrameOpenView(&g_zcashImportMultisigView);
                 return;
             }
@@ -252,9 +294,58 @@ void GuiArTransactionReady(const char *address)
 }
 #endif
 
+#ifdef CYPHERPUNK_VERSION
+static void ZcashScanDescriptorHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_scanErrorHintBox);
+    g_zcashDescriptorPending = true;
+    GuiScanStart();
+}
+
+/// Offers to scan the wallet's descriptor, returning whether the offer was made.
+///
+/// `ZcashPcztNotMyMultiSigWallet` is raised only after the redeem script and derivation
+/// have been checked against a stored wallet, so it always means "not one of these".
+/// `MasterFingerprintMismatch` is the same refusal a transaction for another seed gets,
+/// because with no wallet stored the check has nothing to compare a script against — so
+/// that one needs the PCZT to show it carries P2SH evidence before the offer can help.
+static bool ZcashOfferDescriptorScan(int32_t errorCode)
+{
+    if (g_zcashDescriptorOffered || g_qrcodeViewType != ZcashTx) {
+        return false;
+    }
+    if (errorCode != ZcashPcztNotMyMultiSigWallet
+            && !(errorCode == MasterFingerprintMismatch
+                 && GuiZcashPcztWantsMultiSigWallet())) {
+        return false;
+    }
+
+    g_zcashDescriptorOffered = true;
+    g_scanErrorHintBox = GuiCreateGeneralHintBox(&imgWarn, _("Wallet Not Imported"),
+                         _("This transaction spends from a multi-sig wallet this device "
+                           "has not imported. Scan the wallet's descriptor to review and "
+                           "sign it."),
+                         NULL, _("Cancel"), WHITE_COLOR_OPA20,
+                         _("Scan Descriptor"), ORANGE_COLOR);
+    lv_obj_add_event_cb(GuiGetHintBoxLeftBtn(g_scanErrorHintBox), CloseHintBoxHandler,
+                        LV_EVENT_CLICKED, &g_scanErrorHintBox);
+    lv_obj_add_event_cb(GuiGetHintBoxRightBtn(g_scanErrorHintBox),
+                        ZcashScanDescriptorHandler, LV_EVENT_CLICKED, NULL);
+    return true;
+}
+#endif
+
 //Here return the error code and error message so that we can distinguish the error type later.
 void GuiTransactionCheckFailed(PtrT_TransactionCheckResult result)
 {
+#ifdef CYPHERPUNK_VERSION
+    // Before the refusal: a PCZT whose wallet is merely missing is something the user can
+    // act on, and saying so beats a message they can only dismiss.
+    if (ZcashOfferDescriptorScan(result->error_code)) {
+        GuiModelTransactionCheckResultClear();
+        return;
+    }
+#endif
     switch (result->error_code) {
     case BitcoinNoMyInputs:
     case BitcoinWalletTypeError:

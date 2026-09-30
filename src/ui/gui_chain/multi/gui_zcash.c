@@ -90,6 +90,17 @@ void GuiSetZcashUrData(URParseResult *urResult, URParseMultiResult *urMultiResul
     g_isMulti = multi;
 }
 
+#ifdef CYPHERPUNK_VERSION
+bool GuiZcashPcztWantsMultiSigWallet(void)
+{
+    if (g_isMulti ? g_urMultiResult == NULL : g_urResult == NULL) {
+        return false;
+    }
+    void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
+    return zcash_pczt_wants_multi_sig_wallet(data);
+}
+#endif
+
 void *GuiGetZcashGUIData(void)
 {
     CHECK_FREE_PARSE_RESULT(g_parseResult);

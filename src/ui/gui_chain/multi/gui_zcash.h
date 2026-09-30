@@ -15,6 +15,12 @@ NetworkType GetZcashNetworkType(void);
 #ifdef CYPHERPUNK_VERSION
 /// Selects the Zcash network and drops the state that was bound to the old one.
 void GuiZcashSetNetwork(NetworkType network);
+/// Whether the scanned PCZT looks like a spend from a ZIP 48 multi-sig wallet.
+///
+/// What the refusal screen needs in order to offer a descriptor scan only when one could
+/// help: a PCZT holding no key of ours and a transaction belonging to another seed
+/// entirely are refused with the same error.
+bool GuiZcashPcztWantsMultiSigWallet(void);
 #endif
 #ifdef CYPHERPUNK_VERSION
 typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,

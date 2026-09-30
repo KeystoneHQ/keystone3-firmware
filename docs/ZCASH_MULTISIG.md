@@ -79,6 +79,12 @@ type) and scan it. The device shows the wallet’s policy and its **first receiv
 asks for your password — it needs the seed to tell whether the wallet is one of yours — and
 stores it.
 
+If you scan a spend before importing its wallet, the device does not simply refuse it: it
+offers to scan the wallet’s descriptor, brings up this same screen, and then carries on with
+the transaction you already scanned — so an animated multi-frame PCZT need not be scanned
+twice. Only a descriptor is accepted while a transaction is waiting, and the offer is made
+once per transaction.
+
 That address must match the coordinator’s:
 
 ```bash

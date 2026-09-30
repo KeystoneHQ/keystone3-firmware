@@ -231,6 +231,7 @@ fn check_transparent<P: consensus::Parameters>(
 ) -> Result<bool, ZcashError> {
     let mut has_my_input = false;
     bundle.inputs().iter().try_for_each(|input| {
+        check_transparent_sighash_type(input)?;
         let _has = check_transparent_input(
             params,
             seed_fingerprint,
@@ -259,6 +260,27 @@ fn check_transparent<P: consensus::Parameters>(
         return Err(ZcashError::PcztNoMyInputs);
     }
     Ok(has_my_input)
+}
+
+/// Refuses a transparent input that is not signed with `SIGHASH_ALL`.
+///
+/// `pczt_ext::transparent_sig_digest` asserts this — "this should have been checked
+/// earlier" — and nothing checked it earlier, so a PCZT naming any other sighash type
+/// reached that assert and panicked. A PCZT is untrusted input and its sighash type
+/// survives `Pczt::parse`, so the panic was reachable from a scanned QR code even though
+/// no builder in these crates emits one: `InputUpdater` has no setter for the field.
+///
+/// Only `SIGHASH_ALL` is signed because it is the only type the digest implementation
+/// covers; the others change which parts of the transaction the signature commits to, and
+/// a signature over less than the whole transaction is not one this device should make.
+fn check_transparent_sighash_type(input: &transparent::pczt::Input<Zatoshis>) -> Result<(), ZcashError> {
+    let sighash_type = input.sighash_type().encode();
+    if sighash_type != zcash_vendor::pczt_ext::SIGHASH_ALL {
+        return Err(ZcashError::InvalidPczt(format!(
+            "transparent input sighash type {sighash_type:#04x} is not SIGHASH_ALL"
+        )));
+    }
+    Ok(())
 }
 
 fn check_transparent_input<P: consensus::Parameters>(
@@ -1040,6 +1062,60 @@ mod tests {
             signature_count, 1,
             "our participant key should have signed the P2SH input"
         );
+    }
+
+
+    /// A transparent input built by hand, so its sighash type can be anything a
+    /// coordinator might put in a PCZT. `InputUpdater` exposes no setter for the field,
+    /// so this is the only way to reach the case.
+    #[cfg(feature = "cypherpunk")]
+    fn input_with_sighash_type(sighash_type: u8) -> transparent::pczt::Input<Zatoshis> {
+        use alloc::collections::BTreeMap;
+
+        // OP_HASH160 <20-byte push> OP_EQUAL
+        let mut script_pubkey = alloc::vec![0xa9, 0x14];
+        script_pubkey.extend_from_slice(&[0x11; 20]);
+        script_pubkey.push(0x87);
+
+        transparent::pczt::Input::parse(
+            [1u8; 32],
+            0,
+            None,
+            None,
+            None,
+            None,
+            100_000,
+            script_pubkey,
+            None,
+            BTreeMap::new(),
+            sighash_type,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .expect("a well-formed P2SH input")
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn a_transparent_input_must_be_sighash_all() {
+        use zcash_vendor::pczt_ext::{SIGHASH_ALL, SIGHASH_NONE, SIGHASH_SINGLE};
+
+        check_transparent_sighash_type(&input_with_sighash_type(SIGHASH_ALL))
+            .expect("SIGHASH_ALL is the one type the digest implementation covers");
+
+        // Each of these previously reached `transparent_sig_digest`'s assert and panicked.
+        for rejected in [SIGHASH_NONE, SIGHASH_SINGLE, SIGHASH_ALL | 0x80] {
+            assert_invalid_pczt(
+                check_transparent_sighash_type(&input_with_sighash_type(rejected)),
+                &alloc::format!(
+                    "transparent input sighash type {rejected:#04x} is not SIGHASH_ALL"
+                ),
+            );
+        }
     }
 
     /// What the review screen reports: how far through a 2-of-2 round the PCZT is.

@@ -451,13 +451,24 @@ fn parse_transparent<P: consensus::Parameters>(
     transparent: &transparent::pczt::Bundle,
 ) -> Result<Option<ParsedTransparent>, ZcashError> {
     let mut parsed_transparent = ParsedTransparent::new(vec![], vec![]);
+    // Whether any P2SH input is one the wallet can spend. Collected from the inputs
+    // before the outputs are parsed, because it is what licenses calling one change.
+    let mut has_my_p2sh_input = false;
     transparent.inputs().iter().try_for_each(|input| {
-        let parsed_from = parse_transparent_input(params, seed_fingerprint, multi_sig, input)?;
+        let (parsed_from, is_my_p2sh_input) =
+            parse_transparent_input(params, seed_fingerprint, multi_sig, input)?;
+        has_my_p2sh_input |= is_my_p2sh_input;
         parsed_transparent.add_from(parsed_from);
         Ok::<_, ZcashError>(())
     })?;
     transparent.outputs().iter().try_for_each(|output| {
-        let parsed_to = parse_transparent_output(params, seed_fingerprint, multi_sig, output)?;
+        let parsed_to = parse_transparent_output(
+            params,
+            seed_fingerprint,
+            multi_sig,
+            has_my_p2sh_input,
+            output,
+        )?;
         parsed_transparent.add_to(parsed_to);
         Ok::<_, ZcashError>(())
     })?;
@@ -468,12 +479,18 @@ fn parse_transparent<P: consensus::Parameters>(
     }
 }
 
+/// Parses one transparent input, and says whether it is a P2SH input the wallet can
+/// spend.
+///
+/// That second verdict is separate from `ParsedFrom::is_mine`, which a P2PKH input of
+/// ours also sets: only a P2SH input pins the multi-sig wallet, so only it can license
+/// treating an output as change.
 fn parse_transparent_input<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
     input: &transparent::pczt::Input,
-) -> Result<ParsedFrom, ZcashError> {
+) -> Result<(ParsedFrom, bool), ZcashError> {
     let script = input.script_pubkey().clone();
     match TransparentAddress::from_script_from_chain(&script) {
         Some(TransparentAddress::PublicKeyHash(hash)) => {
@@ -495,11 +512,9 @@ fn parse_transparent_input<P: consensus::Parameters>(
                 },
                 None => false,
             };
-            Ok(ParsedFrom::new(
-                Some(ta),
-                zec_value,
-                input.value().into_u64(),
-                is_mine,
+            Ok((
+                ParsedFrom::new(Some(ta), zec_value, input.value().into_u64(), is_mine),
+                false,
             ))
         }
         Some(TransparentAddress::ScriptHash(hash)) => {
@@ -513,10 +528,13 @@ fn parse_transparent_input<P: consensus::Parameters>(
                 &hash,
             )
             .unwrap_or(false);
-            Ok(ParsedFrom::new(
-                Some(ta),
-                format_zec_value(input.value().into_u64() as f64),
-                input.value().into_u64(),
+            Ok((
+                ParsedFrom::new(
+                    Some(ta),
+                    format_zec_value(input.value().into_u64() as f64),
+                    input.value().into_u64(),
+                    is_mine,
+                ),
                 is_mine,
             ))
         }
@@ -530,6 +548,7 @@ fn parse_transparent_output<P: consensus::Parameters>(
     _params: &P,
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
+    has_my_p2sh_input: bool,
     output: &transparent::pczt::Output,
 ) -> Result<ParsedTo, ZcashError> {
     let script = output.script_pubkey().clone();
@@ -576,13 +595,22 @@ fn parse_transparent_output<P: consensus::Parameters>(
             // Change only when the wallet would have produced this exact script — the
             // same rule the check enforces, so the review screen cannot call something
             // change that the check treated as a payment.
-            let is_change = crate::pczt::check::p2sh_output_is_ours(
-                seed_fingerprint,
-                multi_sig,
-                output,
-                &hash,
-            )
-            .unwrap_or(false);
+            //
+            // And only when a P2SH input of ours is present. The input's script hash is
+            // fixed by the UTXO, so it is the one thing here the coordinator does not
+            // choose: with an input to reproduce, only the real wallet matches, while
+            // without one the wallet is the sole evidence and a policy holding our key
+            // beside somebody else's would mark their output as our change. Showing it
+            // as a payment is the safe direction — a payment from the shielded pool to
+            // this wallet's transparent address is one.
+            let is_change = has_my_p2sh_input
+                && crate::pczt::check::p2sh_output_is_ours(
+                    seed_fingerprint,
+                    multi_sig,
+                    output,
+                    &hash,
+                )
+                .unwrap_or(false);
             Ok(ParsedTo::new(
                 address,
                 zec_value,
@@ -1207,7 +1235,8 @@ mod tests {
         // A matching seed fingerprint is not enough on its own: with no imported wallet
         // there is nothing to prove the script is ours, so it is shown as a payment.
         let parsed =
-            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, &output).unwrap();
+            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, false, &output)
+                .unwrap();
 
         assert!(!parsed.get_is_change());
     }
@@ -1394,7 +1423,9 @@ mod tests {
         let seed_fingerprint = [0x22; 32];
         let output = p2pkh_output_to_external_recipient(100_000);
 
-        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, &output).unwrap();
+        let parsed =
+            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, false, &output)
+                .unwrap();
 
         assert!(parsed.get_address().starts_with("t1"));
         assert_eq!(parsed.get_value(), "0.001 ZEC");

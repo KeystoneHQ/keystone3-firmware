@@ -276,6 +276,11 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     pczt: &Pczt,
 ) -> Result<ParsedPczt, ZcashError> {
     super::validate_supported_pczt(pczt)?;
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so the review screen reads ownership from that rather than from a stored wallet
+    // the PCZT never named.
+    let embedded = crate::multi_sig::zip48_fields::embedded_wallet(params, pczt)?;
+    let multi_sig = embedded.as_ref().or(multi_sig);
     let keys = WalletKeys::derive(ufvk)?;
     let mut parsed_orchard = None;
     let mut parsed_ironwood = None;
@@ -335,6 +340,11 @@ pub(crate) fn parse_pczt_cypherpunk_with_checked_shielded<P: consensus::Paramete
     parsed_ironwood: Option<ParsedOrchard>,
 ) -> Result<ParsedPczt, ZcashError> {
     super::validate_supported_pczt(pczt)?;
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so the review screen reads ownership from that rather than from a stored wallet
+    // the PCZT never named.
+    let embedded = crate::multi_sig::zip48_fields::embedded_wallet(params, pczt)?;
+    let multi_sig = embedded.as_ref().or(multi_sig);
     let mut parsed_transparent = None;
 
     // Parse the remaining transparent rows.

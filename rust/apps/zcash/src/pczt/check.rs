@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::{format, string::ToString};
 
 use crate::errors::ZcashError;
-use crate::multi_sig::MultiSigWallet;
+use crate::multi_sig::{zip48_fields, MultiSigWallet};
 use zcash_vendor::zcash_script::script::Evaluable;
 
 #[cfg(feature = "cypherpunk")]
@@ -198,6 +198,11 @@ pub fn check_pczt_transparent<P: consensus::Parameters>(
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
     super::validate_supported_pczt(pczt)?;
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so it is preferred over whatever wallet the user happens to have selected. An
+    // unusable descriptor is refused rather than fallen back from.
+    let embedded = zip48_fields::embedded_wallet(params, pczt)?;
+    let multi_sig = embedded.as_ref().or(multi_sig);
     let mut has_my_input = false;
     Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
@@ -349,6 +354,27 @@ pub(crate) fn p2sh_input_is_ours(
     input: &transparent::pczt::Input<Zatoshis>,
     script_hash: &[u8; 20],
 ) -> Result<bool, ZcashError> {
+    // A PCZT carrying its own `zip48:path` says where to look without needing a BIP 32
+    // derivation, which a stateless spend need not contain at all: a coordinator knowing
+    // the wallet only from its key information vector has no seed fingerprint of ours to
+    // attach. What the script is checked against is unchanged.
+    if let Some(wallet) = multi_sig {
+        if let Some(path) = input.proprietary().get(zip48_fields::PROPRIETARY_PATH) {
+            let path = zip48_fields::Zip48Path::from_bytes(path)?;
+            return p2sh_matches_wallet_at(
+                wallet,
+                path.scope(),
+                path.index(),
+                input.redeem_script().as_ref().map(|s| s.to_bytes()),
+                // Nothing can be signed without it, so an input lacking one is malformed
+                // rather than somebody else's.
+                RedeemScript::Required,
+                script_hash,
+                "input",
+            );
+        }
+    }
+
     p2sh_is_ours(
         seed_fingerprint,
         multi_sig,
@@ -368,6 +394,31 @@ pub(crate) fn p2sh_output_is_ours(
     output: &transparent::pczt::Output<Zatoshis>,
     script_hash: &[u8; 20],
 ) -> Result<bool, ZcashError> {
+    // An output is change only on the internal branch. One carrying a `/0` path pays the
+    // account's own receive address, which is a payment: the funds leave this spend's
+    // change and have to be rediscovered by syncing, so calling it change would
+    // understate what the transaction sends.
+    if let Some(wallet) = multi_sig {
+        if let Some(path) = output.proprietary().get(zip48_fields::PROPRIETARY_PATH) {
+            let path = zip48_fields::Zip48Path::from_bytes(path)?;
+            if path.scope() != zip32::Scope::Internal {
+                return Ok(false);
+            }
+            return p2sh_matches_wallet_at(
+                wallet,
+                path.scope(),
+                path.index(),
+                output.redeem_script().as_ref().map(|s| s.to_bytes()),
+                // An output is never satisfied by this transaction, so a coordinator has
+                // no reason to carry its redeem script and most do not. The script hash
+                // the wallet derives is what proves the funds come back to it.
+                RedeemScript::Optional,
+                script_hash,
+                "output",
+            );
+        }
+    }
+
     p2sh_is_ours(
         seed_fingerprint,
         multi_sig,
@@ -423,20 +474,56 @@ fn p2sh_is_ours(
         },
     };
 
-    // The PCZT must supply the redeem script; without it nothing proves this pays the
-    // wallet, and treating it as ours anyway would let a coordinator claim any P2SH
-    // script as ours.
-    let redeem_script = redeem_script.ok_or_else(|| {
-        ZcashError::InvalidPczt(format!(
-            "transparent P2SH {field_label} has no redeem script"
-        ))
-    })?;
+    p2sh_matches_wallet_at(
+        wallet,
+        scope,
+        index,
+        redeem_script,
+        RedeemScript::Required,
+        script_hash,
+        field_label,
+    )
+}
 
-    if script_hash[..] != Ripemd160::digest(Sha256::digest(&redeem_script))[..] {
-        return Err(ZcashError::InvalidPczt(format!(
-            "transparent P2SH {field_label} redeem script does not match its script hash"
-        )));
-    }
+/// Whether the PCZT has to supply the redeem script of a P2SH field for that field to be
+/// recognized as the wallet's.
+enum RedeemScript {
+    /// Its absence is malformed, because the field cannot be used without it.
+    Required,
+    /// The field may omit it, and one that is present must still match.
+    Optional,
+}
+
+/// Whether a P2SH script is the one `wallet` derives at `(scope, index)`.
+///
+/// Split out of [`p2sh_is_ours`] so that a PCZT carrying its own `zip48:path` can give
+/// the position directly. The checks are the same either way; only where the position
+/// comes from differs.
+fn p2sh_matches_wallet_at(
+    wallet: &MultiSigWallet,
+    scope: zip32::Scope,
+    index: u32,
+    redeem_script: Option<alloc::vec::Vec<u8>>,
+    requirement: RedeemScript,
+    script_hash: &[u8; 20],
+    field_label: &str,
+) -> Result<bool, ZcashError> {
+    let redeem_script = match (redeem_script, requirement) {
+        (Some(redeem_script), _) => {
+            if script_hash[..] != Ripemd160::digest(Sha256::digest(&redeem_script))[..] {
+                return Err(ZcashError::InvalidPczt(format!(
+                    "transparent P2SH {field_label} redeem script does not match its script hash"
+                )));
+            }
+            Some(redeem_script)
+        }
+        (None, RedeemScript::Required) => {
+            return Err(ZcashError::InvalidPczt(format!(
+                "transparent P2SH {field_label} has no redeem script"
+            )))
+        }
+        (None, RedeemScript::Optional) => None,
+    };
 
     let (expected_address, expected_redeem_script) =
         crate::multi_sig::address::derive_address(wallet, scope, index)?;
@@ -448,7 +535,13 @@ fn p2sh_is_ours(
             ))
         }
     };
-    if &expected_hash != script_hash || expected_redeem_script.to_bytes() != redeem_script {
+    // The script hash is what the chain pays, so comparing it against the one the wallet
+    // derives is the whole of the proof. A redeem script, where there is one, has already
+    // been checked to hash to that same value, so this only catches the case of two
+    // scripts sharing a hash.
+    if &expected_hash != script_hash
+        || redeem_script.is_some_and(|script| expected_redeem_script.to_bytes() != script)
+    {
         return Err(ZcashError::PcztNotMyMultiSigWallet(field_label.to_string()));
     }
 

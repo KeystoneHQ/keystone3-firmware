@@ -1438,6 +1438,8 @@ pub fn sign_checked_batch_pczt_with_cached_signability<P: consensus::Parameters>
     let (selected_account, required_actions) = checked_signability.signing_context(checked_pczt)?;
     let (pczt, encoding) = pczt::parse_pczt_with_encoding(checked_pczt)?;
     reject_unsupported_batch_pczt(&pczt)?;
+    // No embedded wallet: `reject_unsupported_batch_pczt` refuses a batch PCZT with any
+    // transparent input, so there is no P2SH spend here for one to apply to.
     sign_pczt_with_required_actions(
         params,
         pczt,
@@ -1446,6 +1448,7 @@ pub fn sign_checked_batch_pczt_with_cached_signability<P: consensus::Parameters>
         selected_account,
         required_actions,
         ask_cache,
+        None,
     )
 }
 
@@ -1477,6 +1480,9 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
     let xpub = zcash_vendor::zcash_keys::keys::transparent::AccountPrivKey::from_seed(params, seed, account_index)
         .map_err(|e| ZcashError::SigningError(alloc::format!("derive transparent key: {e:?}")))?
         .to_account_pubkey();
+    // Read here as well as inside the check, so the signer is given a policy this
+    // function established on these bytes.
+    let embedded = multi_sig::zip48_fields::embedded_wallet(params, &pczt)?;
     let has_my_transparent_input = pczt::check::check_pczt_transparent(
         params,
         seed_fingerprint,
@@ -1505,6 +1511,7 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
         account_index,
         &signable_actions,
         ask_cache,
+        embedded.as_ref(),
     )
 }
 
@@ -1517,6 +1524,7 @@ fn sign_pczt_with_required_actions<P: consensus::Parameters>(
     selected_account: zip32::AccountId,
     required_actions: &[SignableShieldedAction],
     ask_cache: &SpendAuthCache,
+    embedded_wallet: Option<&multi_sig::MultiSigWallet>,
 ) -> Result<Vec<u8>> {
     let signed = pczt::sign::sign_and_redact_pczt_with_cache(
         params,
@@ -1524,6 +1532,7 @@ fn sign_pczt_with_required_actions<P: consensus::Parameters>(
         seed,
         Some(selected_account),
         ask_cache,
+        embedded_wallet,
     )?;
     let signed = if required_actions.is_empty() {
         signed

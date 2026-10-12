@@ -237,6 +237,11 @@ struct SeedSigner<'a> {
     /// Number of authorizations produced, so `sign_pczt` can distinguish "nothing of
     /// ours to sign" (`PcztNoMyInputs`) from a successful signing.
     signed: Cell<usize>,
+    /// The multi-sig wallet the PCZT carried its own descriptor for, if it carried one.
+    ///
+    /// A stateless spend need contain no `bip32_derivation` at all, so the key comes from
+    /// this wallet and the input's own `zip48:path` instead of from a derivation entry.
+    embedded_wallet: Option<&'a crate::multi_sig::MultiSigWallet>,
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -248,9 +253,11 @@ impl<'a> SeedSigner<'a> {
         selected_account: Option<zcash_vendor::zip32::AccountId>,
         pool: ShieldedPool,
         ask_cache: &'a SpendAuthCache,
+        embedded_wallet: Option<&'a crate::multi_sig::MultiSigWallet>,
     ) -> Self {
         Self {
             seed,
+            embedded_wallet,
             seed_fingerprint,
             coin_type,
             selected_account,
@@ -298,6 +305,54 @@ impl<'a> SeedSigner<'a> {
 }
 
 #[cfg(feature = "cypherpunk")]
+impl SeedSigner<'_> {
+    /// The key that signs `input`, when the PCZT brought the wallet it spends under.
+    ///
+    /// `Ok(None)` when the PCZT carried no wallet, when this input carries no
+    /// `zip48:path`, or when the seed derives none of the wallet's participant keys –
+    /// the last of which is a spend for a wallet this device is not part of, rather than
+    /// a malformed one.
+    fn embedded_wallet_signing_key(
+        &self,
+        input: &transparent::pczt::Input<Zatoshis>,
+    ) -> crate::Result<Option<zcash_vendor::secp256k1::SecretKey>> {
+        let Some(wallet) = self.embedded_wallet else {
+            return Ok(None);
+        };
+        let Some(path) = input
+            .proprietary()
+            .get(crate::multi_sig::zip48_fields::PROPRIETARY_PATH)
+        else {
+            return Ok(None);
+        };
+        let path = crate::multi_sig::zip48_fields::Zip48Path::from_bytes(path)?;
+        let index =
+            zcash_vendor::zcash_keys::keys::transparent::NonHardenedChildIndex::from_index(path.index())
+                .ok_or_else(|| {
+            ZcashError::SigningError(format!("address index {} is hardened", path.index()))
+        })?;
+
+        Ok(wallet
+            .fvk()
+            .derive_matching_account_priv_key(self.seed)
+            .map_err(|e| ZcashError::SigningError(format!("{e:?}")))?
+            .map(|account| account.derive_signing_key(path.scope(), index))
+            .map(|sk| {
+                // `derive_signing_key` hands back a `bitcoin` key; the PCZT signs with the
+                // `secp256k1` of `zcash_transparent`. The intermediate bytes are zeroized.
+                let mut bytes = sk.secret_bytes();
+                let converted =
+                    zcash_vendor::secp256k1::SecretKey::from_secret_bytes(bytes);
+                zeroize::Zeroize::zeroize(&mut bytes);
+                converted.map_err(|e| {
+                    ZcashError::SigningError(format!("invalid signing key: {e:?}"))
+                })
+            })
+            .transpose()?)
+    }
+}
+
+#[cfg(feature = "cypherpunk")]
 impl PcztSigner for SeedSigner<'_> {
     type Error = ZcashError;
 
@@ -310,6 +365,19 @@ impl PcztSigner for SeedSigner<'_> {
     where
         F: FnOnce(SignableInput<Zatoshis>) -> [u8; 32],
     {
+        // A PCZT that brought its own wallet says where our key is without needing a
+        // derivation: the checks have already matched this input's redeem script against
+        // that wallet at this path. `None` means the seed derives no participant key, so
+        // `signed` stays at zero and the spend is refused as `PcztNoMyInputs` rather than
+        // signed on somebody else's behalf.
+        if let Some(sk) = self.embedded_wallet_signing_key(input)? {
+            input
+                .sign(index, hash, &sk)
+                .map_err(|e| ZcashError::SigningError(format!("failed to sign input: {e:?}")))?;
+            self.signed.set(self.signed.get() + 1);
+            return Ok(());
+        }
+
         if let Some(path) = transparent_key_path_for_input(self.seed, input)? {
             let sk = transparent_signing_key(self.seed, &path)?;
             input
@@ -422,7 +490,7 @@ pub fn sign_and_redact_pczt<P: consensus::Parameters>(
     pczt: Pczt,
     seed: &[u8],
 ) -> crate::Result<Pczt> {
-    sign_and_redact_pczt_with_cache(params, pczt, seed, None, &SpendAuthCache::new())
+    sign_and_redact_pczt_with_cache(params, pczt, seed, None, &SpendAuthCache::new(), None)
 }
 
 /// [`sign_and_redact_pczt`] with a caller-provided [`SpendAuthCache`]. When
@@ -438,6 +506,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache<P: consensus::Parameters>(
     seed: &[u8],
     selected_account: Option<zcash_vendor::zip32::AccountId>,
     ask_cache: &SpendAuthCache,
+    embedded_wallet: Option<&crate::multi_sig::MultiSigWallet>,
 ) -> crate::Result<Pczt> {
     super::validate_supported_pczt(&pczt)?;
 
@@ -455,6 +524,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache<P: consensus::Parameters>(
         selected_account,
         ShieldedPool::Orchard,
         ask_cache,
+        embedded_wallet,
     );
 
     // Propagate signer errors directly so strict path validation remains
@@ -470,6 +540,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache<P: consensus::Parameters>(
         selected_account,
         ShieldedPool::Ironwood,
         ask_cache,
+        embedded_wallet,
     );
     let signer = if process_ironwood {
         pczt_ext::sign_ironwood(signer, &ironwood_signer)?
@@ -736,6 +807,7 @@ mod tests {
                 None,
                 pool,
                 &cache,
+                None,
             );
             let bytes = signer
                 .with_spend_authorizing_key(account(i), |ask| Ok(ask_scalar_bytes(ask)))
@@ -759,6 +831,7 @@ mod tests {
                 &sample.seed,
                 None,
                 &cache,
+                None,
             )
             .expect("shared-cache PCZT should sign");
         }
@@ -783,6 +856,7 @@ mod tests {
             &sample.seed,
             Some(account_one),
             &SpendAuthCache::new(),
+            None,
         )
         .expect("account-1 spend should sign when account 1 is selected");
         let action = signed
@@ -807,6 +881,7 @@ mod tests {
             &sample.seed,
             Some(zip32::AccountId::ZERO),
             &SpendAuthCache::new(),
+            None,
         );
 
         assert!(matches!(result, Err(ZcashError::PcztNoMyInputs)));
@@ -821,6 +896,7 @@ mod tests {
             &sample.seed,
             Some(zip32::AccountId::try_from(1).unwrap()),
             &SpendAuthCache::new(),
+            None,
         );
 
         assert!(matches!(result, Err(ZcashError::PcztNoMyInputs)));

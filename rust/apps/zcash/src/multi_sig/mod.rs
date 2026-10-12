@@ -9,6 +9,7 @@
 
 pub mod address;
 pub mod wallet;
+pub mod zip48_fields;
 
 use alloc::{
     format,

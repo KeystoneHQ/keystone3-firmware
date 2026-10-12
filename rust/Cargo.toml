@@ -29,6 +29,7 @@ members = [
 
     # other
     "keystore",
+    "stateless_reply",
     "sim_qr_reader",
     "tools",
     "zcash_vendor",

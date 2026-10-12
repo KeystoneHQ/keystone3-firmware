@@ -11,6 +11,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SIM="${SIM:?set SIM to a cypherpunk simulator binary}"
+# Checking the reply is not optional: without it a run establishes only that the
+# device answered, which a device signing with the wrong key also does.
+VERIFY="${VERIFY:?set VERIFY to a stateless_reply binary; \`cargo build --release -p stateless_reply\` builds one}"
 OUT="${OUT:-$PWD/stateless-signing-run}"
 PIN="${PIN:-111111}"
 
@@ -146,6 +149,12 @@ done | tr 'A-Z' 'a-z' | grep '^ur:zcash-pczt/' | sort -u > "$OUT/signed-fragment
 parts=$(wc -l < "$OUT/signed-fragments.txt")
 [ "$parts" -ge 5 ] || fail "decoded only $parts fragments from the device's reply"
 
+# The seed `plant_account.py` planted, which is the device's half of the wallet and
+# so the key its signature has to be under.
+SEED=$(sed -n 's/^seed //p' "$OUT/planted.txt")
+"$VERIFY" "$HERE/spend-fragments.txt" "$OUT/signed-fragments.txt" "$SEED" \
+  || fail "the device's reply did not check out"
+
 # The device's own error forms, rather than anything containing "error": SDL warns
 # about an unset XDG_RUNTIME_DIR on a bare X server, which says nothing about the
 # transaction.
@@ -157,6 +166,3 @@ fi
 echo "PASS: reviewed and signed a stateless spend with nothing imported"
 echo "  $parts fragments of the device's reply in $OUT/signed-fragments.txt"
 echo "  screenshots in $OUT"
-echo
-echo "The signature itself is checked in zcash-devtool-private, by"
-echo "\`the_simulator_signed_with_its_own_key\`; refresh its fixture from the file above."

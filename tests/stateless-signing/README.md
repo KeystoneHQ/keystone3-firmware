@@ -4,9 +4,12 @@
 
 ```bash
 SIM=$(nix build --no-link --print-out-paths .#cypherpunk-keystone-simulator)/bin/cypherpunk-keystone-simulator
+VERIFY=$(nix build --no-link --print-out-paths .#stateless-reply)/bin/stateless_reply
 nix shell nixpkgs#xvfb-run nixpkgs#xdotool nixpkgs#imagemagick nixpkgs#zbar nixpkgs#python3 -c \
   xvfb-run -s "-screen 0 600x900x24" bash tests/stateless-signing/run.sh
 ```
+
+`nix flake check` runs the same thing, and builds both of those itself.
 
 It needs no display: the simulator's QR source is selected at run time by `KEYSTONE_SIMULATOR_QR_FILE`, so the fragments come from a file rather than from a camera or the host's screen.
 
@@ -14,9 +17,9 @@ It needs no display: the simulator's QR source is selected at run time by `KEYST
 
 That the device reaches its review screen for a wallet it has never been told about, and signs for it. The PCZT names the policy; the device rebuilds every script from the descriptor and finds its own key among the participants.
 
-The assertions are on what the device logged and on what came back off its screen -- that it read every fragment, reached the review screen, signed without error, and returned a `ur:zcash-pczt` reply. The screenshots it leaves behind are for a person to look at, not asserted against; `03-review.png` is the one worth opening, since the policy and address on it are the whole point.
+The assertions are on what the device logged, on what came back off its screen, and on what that reply contains. The screenshots it leaves behind are for a person to look at, not asserted against; `03-review.png` is the one worth opening, since the policy and address on it are the whole point.
 
-**The signature itself is checked elsewhere.** `run.sh` proves the device performs the flow; it does not prove the reply is correct. That belongs to the side that can check it against the key, and lives in `zcash-devtool-private` as `the_simulator_signed_with_its_own_key`, which combines the reply with the spend the device was shown and establishes that it carries exactly one signature, under the key this device's seed derives at the input's path. Neither half means much alone.
+Reading the log only establishes that the device answered, which a device signing with the wrong key also does. So the reply is decoded and checked, by `rust/stateless_reply` -- combined with the spend the device was shown, as a coordinator would, then established to be under the same descriptor, to carry exactly one signature, and for that signature to be under the key this device's seed derives at the input's path. `run.sh` refuses to run without it, for the same reason.
 
 ## The fixtures
 
@@ -30,7 +33,7 @@ That generator builds a 2-of-3 account whose **first participant is the seed `pl
 
 `plant_account.py` writes an account straight into the simulator's mock secure element. The simulator keeps what the secure element would hold as plain JSON and hands the seed back without re-deriving it from a mnemonic, which is what lets the device's half of the wallet be a seed we choose. It is also what gets past the setup flow -- the device goes to its PIN screen as soon as a secret file with a `password` exists.
 
-After a run, `signed-fragments.txt` in the output directory is the device's reply; that is what refreshes the devtool test's fixture.
+After a run, `signed-fragments.txt` in the output directory is the device's reply. `zcash-devtool`'s own `the_simulator_signed_with_its_own_key` keeps a recorded copy of one, which is worth refreshing when the device side changes -- it checks the same thing from the coordinator's side, with the coordinator's crates.
 
 ## If it breaks
 

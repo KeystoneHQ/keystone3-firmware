@@ -177,8 +177,17 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     // no way to tell a first signature from a last one.
     uint32_t present = 0;
     uint32_t required = 0;
-    ZcashMultiSigWalletItem_t *walletItem = ZcashMultiSigWalletCurrent();
-    ZcashMultiSigWallet *walletHandle = ZcashMultiSigWalletCurrentHandle();
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so it is preferred over whatever wallet the user happens to have selected – and
+    // for such a spend the device may hold no wallet at all. It is the same opaque type
+    // either way, so everything below is unchanged.
+    ZcashMultiSigWallet *embedded = zcash_pczt_embedded_multi_sig_wallet(g_checkedPczt);
+    // Nothing was imported for a user to have named, so a spend whose policy came from the
+    // PCZT shows no name; the receive address below is what identifies the wallet.
+    ZcashMultiSigWalletItem_t *walletItem =
+        (embedded != NULL) ? NULL : ZcashMultiSigWalletCurrent();
+    ZcashMultiSigWallet *walletHandle =
+        (embedded != NULL) ? embedded : ZcashMultiSigWalletCurrentHandle();
     if (walletHandle != NULL &&
             zcash_multi_sig_signature_status(g_checkedPczt, walletHandle,
                                              &present, &required)) {
@@ -221,6 +230,10 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
         last_view = CreateTransactionItemView(parent, _("multi_signature_title"), status,
                                               last_view);
+    }
+
+    if (embedded != NULL) {
+        free_zcash_multi_sig_wallet(embedded);
     }
 #endif
 

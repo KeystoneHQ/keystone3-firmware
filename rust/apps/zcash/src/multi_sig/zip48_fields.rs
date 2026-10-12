@@ -23,9 +23,13 @@
 //! from `Cargo.lock` inside a sandbox with neither credentials nor `ssh`, so a git
 //! dependency on a private repository cannot be fetched there at all.
 //!
-//! So this is a deliberate copy, kept small and pinned to the other side by a shared test
-//! vector that `zcash-devtool` generates and the tests below read. When `pczt::zip48` is
-//! published, this should be deleted in favor of it.
+//! So this is a deliberate copy, kept small and tied to the other side by a shared test
+//! vector that `zcash-devtool` generates and the tests below read. That tie holds in one
+//! direction only: a change here fails those tests at once, while a change to
+//! `pczt::zip48` goes unnoticed until the vector is regenerated, which is therefore part
+//! of changing it. `docs/ZCASH_MULTISIG.md` gives the command.
+//!
+//! When `pczt::zip48` is published, this should be deleted in favor of it.
 //!
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 //! [ZIP 244]: https://zips.z.cash/zip-0244

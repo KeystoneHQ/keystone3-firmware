@@ -147,6 +147,136 @@ zd pczt --wallet-dir zip48-wallet send-without-storing combined.pczt
 `inspect` should report **2** signatures on the input. `send-without-storing` is the send
 for a PCZT from `create-manual`, whose coins the devtool wallet does not track.
 
+## Signing without importing the wallet
+
+A PCZT can carry the wallet itself, in two proprietary fields: `zip48:descriptor`
+globally, and `zip48:path` on each transparent input and each change output. A device that
+holds only its seed can then check the spend, so there is nothing to import and nothing
+stored afterwards. The flow above still works unchanged; this is an alternative to step 3,
+not a replacement for it.
+
+Neither field is taken on trust. The device re-derives each script from the descriptor at
+the path the PCZT claims and compares it against what is being spent, so a path pointing
+somewhere else fails rather than relabelling the transaction. What makes that worth
+anything is the [ZIP 244] signature digest, which commits to every input’s scriptPubKey:
+the coins being spent pin the policy, and a descriptor that does not derive them cannot be
+the one the signature authorises.
+
+[ZIP 244]: https://zips.z.cash/zip-0244
+
+### Prerequisite: the crates
+
+This repository patches its `zcash` crates in `rust/Cargo.toml` to a revision of
+`zcash/librustzcash`, because the ZIP 48 support is upstream but unreleased. The fields
+themselves it still reads against a copy of the encoding in `multi_sig::zip48_fields`.
+
+The coordinator writes the fields: `attach-zip48` uses `pczt::zip48`, unreleased for the
+same reason, so `zcash-devtool` patches its own `zcash` crates to a revision carrying it.
+Both sides take that from the canonical repository over HTTPS, so building either one
+needs no access to a private fork.
+
+That the two encodings agree is checked rather than assumed, but the check is only as
+fresh as the vector, and the two directions are not symmetric. `attach-zip48` emits the
+PCZT that `multi_sig::zip48_fields`'s tests read, and those tests assert that the
+descriptor this repository parses out of it re-encodes to the byte-identical string
+`zcash-devtool` wrote. A change to *this* copy therefore fails here immediately. A change
+to `pczt::zip48` does not: the stale bytes keep passing until somebody refreshes them, so
+refreshing is a step in changing that module rather than a tidy-up afterwards.
+
+To refresh, from a `zcash-devtool` checkout on the branch carrying the fields:
+
+```bash
+cargo test commands::pczt::attach_zip48::tests::print_shared_vector -- --ignored --nocapture
+```
+
+It prints `BARE` and `ATTACHED`; those go over `BARE_PCZT` and `STATELESS_PCZT`. The whole
+chain for an encoding change is the librustzcash commit, then `zcash-devtool`'s pinned
+`rev`, then the regenerated vector, then these constants – in that order, with nothing
+automated to catch a step left out.
+
+### What changes
+
+Build the wallet as in step 2: the key information vector is what names the participants,
+and `attach-zip48` reads the same `zip48-wallet/kiv.txt` the descriptor was built from.
+
+Then **skip step 3 entirely** – no descriptor is scanned and nothing is imported. Build
+the spend as in step 4, inserting one command between `update-with-derivation` and `sign`:
+
+```bash
+zd pczt --wallet-dir zip48-wallet attach-zip48 \
+  --key-info zip48-wallet/kiv.txt --required 2 \
+  derived.pczt --output stateless.pczt
+zd pczt --wallet-dir zip48-wallet sign --identity zip48-wallet/key.txt \
+  stateless.pczt --output signed-A.pczt
+```
+
+Attaching before signing keeps the question of whether it disturbs a signature from
+arising. It should not – proprietary fields are PCZT metadata and no part of the
+transaction, so the signature digest does not cover them – but that has not been checked,
+and nothing needs it to be.
+
+A PCZT names the scripts it spends and pays, not where in the account they came from, so
+the paths are recovered by deriving each address and comparing. `--gap-limit` bounds that
+search and defaults to 20 on each branch; raise it for an account that has run further
+ahead. An input matching nothing in range is refused rather than attached, and an output
+is given a path only when it matches on the internal branch – one paying the wallet’s own
+*receive* address is a payment, since the funds leave this spend’s change and have to be
+rediscovered by syncing.
+
+`update-with-derivation` is still wanted for *your* signature: `zd pczt sign` finds its key
+through the input’s BIP 32 derivation. It is the **device** that no longer needs one, which
+is the point – a coordinator knowing the wallet only from its key information vector has no
+seed fingerprint of the device’s to attach.
+
+Steps 5 and 6 are otherwise as written. The review screen shows the policy, the signature
+count and the wallet’s first receive address exactly as it does for an imported wallet. The
+one difference is the name: there is no stored wallet to take one from, so the address is
+the only thing identifying *which* wallet is being spent from, and it is what you compare
+against the one the group published.
+
+### What the device enforces
+
+On a PCZT carrying a descriptor, signing requires all of:
+
+1. every transparent input is P2SH, its redeem script hashes to its scriptPubKey, and that
+   redeem script is the one the descriptor derives at the input’s `zip48:path`;
+2. the descriptor holds a key this seed derives, and the signature is made with the child
+   key at that input’s path;
+3. an output is change only if it carries a `zip48:path` on the internal branch whose
+   derived address it pays – everything else is shown as a payment;
+4. every input signs with `SIGHASH_ALL`.
+
+The argument in the second paragraph needs the signature digest to be the [ZIP 244] one,
+which exists only from v5. That is structural rather than checked: the device computes
+that digest whatever version the PCZT claims, so a signature it makes over an older format
+is not one any node accepts – there is no weaker digest for it to be tricked into.
+
+These run inside `sign`, not only in `check`, because nothing in the types ties a checked
+PCZT to the check that produced it. Rule 2 is settled only at signing: `check` runs before
+the password is entered and is given a seed fingerprint rather than the seed, so a spend
+for a wallet this device is not part of reaches the review screen and is refused when
+signing. The address on that screen is what tells the two apart beforehand.
+
+### Notes
+
+- The fields are not small, and the descriptor grows with the number of participants:
+  each one contributes a `KEY_INFO` expression of roughly 160 bytes, an xpub and its key
+  origin. On a 2-of-3 they add **521 bytes to a 419-byte PCZT**, so expect a little over
+  half that for the 2-of-2 above. At the default 200-byte UR fragment this is the
+  difference between about three fragments and about five.
+- A PCZT without `zip48:descriptor` keeps the behavior of steps 3 to 6 exactly: the device
+  falls back to its imported wallets. A PCZT that carries a descriptor it does *not* match
+  is refused outright rather than falling back, because the fallback would check the same
+  inputs against a wallet the user chose instead of the one the coordinator named.
+
+> **The simulator half is not yet exercised.** A PCZT that `attach-zip48` produced does go
+> through the firmware's own check and signing code, in
+> `rust/apps/zcash/src/multi_sig/zip48_fields.rs` – those tests read a vector `zcash-devtool`
+> generates, so the two sides are pinned to one another and a drift in either fails a test.
+> What has not been run is the simulator itself: the review screen with no wallet imported,
+> and the scanner at this PCZT length. Expect those parts of this section to need
+> correcting.
+
 ## Managing wallets
 
 **Receive → ⋯ → MultiSig Wallet** lists what the device holds. A wallet’s details show its

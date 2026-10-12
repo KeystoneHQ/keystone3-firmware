@@ -150,6 +150,41 @@ pub unsafe extern "C" fn zcash_multi_sig_signature_status(
     }
 }
 
+/// The wallet a checked PCZT carries its own ZIP 48 descriptor for, if it carries one.
+///
+/// Null when the PCZT has no descriptor, which is the ordinary case and means the imported
+/// wallets apply as they always have. Also null when the descriptor is unusable; the check
+/// has already refused such a PCZT, so a screen reaching here has nothing to show.
+///
+/// The result is the same opaque wallet an import produces, so every other call here works
+/// on it unchanged, and it is freed with [`free_zcash_multi_sig_wallet`].
+///
+/// The network comes from the checked PCZT rather than from C, so the policy cannot be read
+/// against a different network than the check ran on.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_pczt_embedded_multi_sig_wallet(
+    checked_pczt: Ptr<ZcashCheckedPczt>,
+) -> *mut ZcashMultiSigWallet {
+    let Some(checked) = checked_pczt.as_ref() else {
+        return core::ptr::null_mut();
+    };
+    let Some(data) = checked.data.as_ref() else {
+        return core::ptr::null_mut();
+    };
+    let bytes = core::slice::from_raw_parts(data.data, data.size);
+    let Ok(pczt) = zcash_vendor::pczt::Pczt::parse(bytes) else {
+        return core::ptr::null_mut();
+    };
+
+    match app_zcash::multi_sig::zip48_fields::embedded_wallet(
+        &Network::from(checked.network),
+        &pczt,
+    ) {
+        Ok(Some(inner)) => Box::into_raw(Box::new(ZcashMultiSigWallet { inner })),
+        _ => core::ptr::null_mut(),
+    }
+}
+
 /// Reads a wallet from a scanned `ur:bytes` carrying the descriptor.
 ///
 /// The registry `Bytes` type is not exported to C, so the UR pointer comes back here

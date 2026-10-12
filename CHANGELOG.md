@@ -2,10 +2,14 @@
 
 **Cypherpunk:**
 
+### Notes
+The Zcash address the device shows for receiving has changed form. It is now the ZIP 316 Revision 2 shielded-only address, beginning `zu1` where it previously began `u1`, and it no longer carries a transparent receiver, so payments to it must be shielded. Wallets that do not understand the Revision 2 encoding will not accept this address.
+
 ### What's new
 
 1. Added support for Zcash transparent multi-sig wallets, following ZIP 48. Share this device's key with a coordinator — as a QR code for it to scan, or as text to copy — import wallets by scanning their BIP 389 descriptors, manage the ones you have imported, then review and sign P2SH spends from them. Reviewing a spend shows the wallet’s policy, how many signatures it already carries, and the wallet’s first receive address, so the wallet being spent from can be checked against the one the group published. An output paying a wallet is shown as change only when the spend also takes an input from it, so a wallet you have not checked against the coordinator cannot present somebody else’s output as your change.
 2. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, the choice survives a reboot, and multi-sig wallets are listed only for the network they were imported on.
+3. A Zcash multi-sig spend can be reviewed and signed without importing its wallet first, when the PCZT carries the wallet’s descriptor. Nothing is stored, and because there is no imported wallet to name, the receive address on the review screen is what tells you which wallet is being spent from. The descriptor is not taken on trust: the device rebuilds every script the spend asks it to sign and refuses the spend unless the descriptor accounts for all of them, so a PCZT naming the wrong wallet cannot stand in for the right one.
 
 ### Improvements
 

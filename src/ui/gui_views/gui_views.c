@@ -462,6 +462,16 @@ void *GuiCreateRustErrorWindow(int32_t errCode, const char* errMessage, lv_obj_t
         titleText = _("scan_qr_code_error_invalid_wallet_file");
         descText = _("scan_qr_code_error_invalid_wallet_file_desc");
         break;
+#ifdef CYPHERPUNK_VERSION
+    // The reason is the only thing that tells one malformed PCZT from another, and the
+    // person holding the device is the one who has to take it back to the coordinator.
+    // It is untranslated, as the Rust side has no access to the string table.
+    case ZcashInvalidPczt:
+        if (errMessage != NULL && errMessage[0] != '\0') {
+            descText = errMessage;
+        }
+        break;
+#endif
     }
 
     lv_obj_t *cont = GuiCreateConfirmHintBox(&imgFailed, titleText, descText, NULL, _("OK"), WHITE_COLOR_OPA20);

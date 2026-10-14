@@ -785,6 +785,22 @@ impl WalletKeys {
     }
 }
 
+/// A user address as an error message can carry it: whole when short, otherwise its two
+/// ends. The string comes from the PCZT, so its length is not ours to trust, and the
+/// message is read off a small screen.
+#[cfg(feature = "cypherpunk")]
+fn address_for_message(user_address: &str) -> String {
+    const HEAD: usize = 24;
+    const TAIL: usize = 8;
+    let length = user_address.chars().count();
+    if length <= HEAD + TAIL {
+        return user_address.to_string();
+    }
+    let head: String = user_address.chars().take(HEAD).collect();
+    let tail: String = user_address.chars().skip(length - TAIL).collect();
+    format!("{head}...{tail}")
+}
+
 #[cfg(feature = "cypherpunk")]
 pub(crate) fn validate_orchard_user_address<P: consensus::Parameters>(
     params: &P,
@@ -792,15 +808,26 @@ pub(crate) fn validate_orchard_user_address<P: consensus::Parameters>(
     address: &Address,
 ) -> Result<(), ZcashError> {
     let za = ZcashAddress::try_from_encoded(user_address)
-        .map_err(|e| ZcashError::InvalidPczt(format!("user address is invalid: {e:?}")))?;
+        .map_err(|e| {
+            ZcashError::InvalidPczt(format!(
+                "user address is invalid: {e:?} ({})",
+                address_for_message(user_address)
+            ))
+        })?;
     za.clone()
         .convert_if_network::<NetworkCheckedUnifiedAddress>(params.network_type())
-        .map_err(|e| ZcashError::InvalidPczt(format!("user address network mismatch: {e:?}")))?;
+        .map_err(|e| {
+            ZcashError::InvalidPczt(format!(
+                "user address network mismatch: {e:?} ({})",
+                address_for_message(user_address)
+            ))
+        })?;
     let receiver = Receiver::Orchard(address.to_raw_address_bytes());
     if !za.matches_receiver(&receiver) {
-        return Err(ZcashError::InvalidPczt(
-            "user address is not match with address in decoded note".to_string(),
-        ));
+        return Err(ZcashError::InvalidPczt(format!(
+            "user address is not match with address in decoded note ({})",
+            address_for_message(user_address)
+        )));
     }
     Ok(())
 }
@@ -1236,6 +1263,26 @@ mod tests {
             result,
             Err(ZcashError::InvalidPczt(msg)) if msg.contains("user address is invalid")
         ));
+    }
+
+    #[test]
+    fn test_validate_orchard_user_address_names_the_address() {
+        let sk = orchard::keys::SpendingKey::from_bytes([2; 32]).unwrap();
+        let fvk = orchard::keys::FullViewingKey::from(&sk);
+        let address = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let long = "zutest1e89rexmxweshqnewvhqfxq0tshsxn443gwzcfx0qsz33q4408mp5yvj02t7hf87r5xr";
+
+        for (user_address, shown) in [
+            ("not-a-zcash-address", "not-a-zcash-address"),
+            (long, "zutest1e89rexmxweshqnewv...hf87r5xr"),
+        ] {
+            let result = validate_orchard_user_address(&MAIN_NETWORK, user_address, &address);
+
+            assert!(matches!(
+                result,
+                Err(ZcashError::InvalidPczt(msg)) if msg.ends_with(&format!("({shown})"))
+            ));
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ The Zcash address the device shows for receiving has changed form. It is now the
 ### Improvements
 
 1. A Zcash transaction the device cannot sign is refused with the reason, where one naming an unsupported signature hash type previously aborted instead.
-2. A Zcash transaction the device rejects as malformed says what is wrong with it, where it previously showed only a generic error.
+2. A Zcash transaction the device rejects as malformed says what is wrong with it, naming the recipient address when that is at fault, where it previously showed only a generic error.
 
 
 ## 4.0.6 (2026-12-22)

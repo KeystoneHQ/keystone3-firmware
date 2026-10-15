@@ -1484,7 +1484,7 @@ mod tests {
     use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 
     use ::pczt::roles::creator::Creator;
-    use consensus::MainNetwork;
+    use consensus::{MainNetwork, MAIN_NETWORK};
     use keystore::algorithms::zcash::{calculate_seed_fingerprint, derive_ufvk};
     use serde::{Deserialize, Serialize};
     use zcash_vendor::zcash_protocol::constants;
@@ -2188,7 +2188,10 @@ mod tests {
             .into_iter()
             .map(|(path, _reason)| path)
             .collect();
-        paths.push(pczt::test_support::orchard_spend_path_for_account(1));
+        paths.push(pczt::test_support::orchard_spend_path(
+            MAIN_NETWORK.coin_type(),
+            1,
+        ));
 
         for path in paths {
             let pczt = pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
@@ -2610,6 +2613,40 @@ mod tests {
 
         let signed = sign_checked_pczt(
             &pczt::test_support::Nu6_3Network,
+            &normalized,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .unwrap();
+
+        let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
+        let signed_actions = parsed
+            .orchard()
+            .actions()
+            .iter()
+            .filter(|action| action.spend().spend_auth_sig().is_some())
+            .count();
+        assert_eq!(signed_actions, 2);
+    }
+
+    /// Signing derives under the coin type of the network it was checked against, so a
+    /// testnet spend at `m/32'/1'/…` is signed rather than refused as a mainnet path.
+    #[test]
+    fn test_sign_checked_pczt_signs_testnet_orchard_actions() {
+        let params = pczt::test_support::Nu6_3TestNetwork;
+        let sample = pczt::test_support::sample_testnet_orchard_change_pczt();
+        let normalized = check_pczt_cypherpunk(
+            &params,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .unwrap();
+
+        let signed = sign_checked_pczt(
+            &params,
             &normalized,
             &sample.seed,
             &sample.seed_fingerprint,

@@ -584,7 +584,7 @@ pub(crate) mod test_support {
         pczt::Pczt,
         zcash_keys::keys::{UnifiedAddressRequest, UnifiedFullViewingKey},
         zcash_protocol::{
-            consensus::{BranchId, MainNetwork, Parameters},
+            consensus::{BranchId, MainNetwork, NetworkConstants, Parameters, TestNetwork},
             memo::{Memo, MemoBytes},
             value::Zatoshis,
         },
@@ -614,6 +614,23 @@ pub(crate) mod test_support {
         }
     }
 
+    /// [`Nu6_3Network`] on testnet, whose coin type is 1 rather than 133.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Nu6_3TestNetwork;
+
+    impl Parameters for Nu6_3TestNetwork {
+        fn network_type(&self) -> NetworkType {
+            NetworkType::Test
+        }
+
+        fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
+            match nu {
+                NetworkUpgrade::Nu6_3 => Some(BlockHeight::from_u32(10)),
+                _ => TestNetwork.activation_height(nu),
+            }
+        }
+    }
+
     /// Paths a mainnet check must refuse, each with the reason it gives for refusing, so
     /// that the two are told apart rather than lumped under one message.
     pub(crate) fn unsupported_orchard_spend_paths() -> Vec<(Vec<u32>, &'static str)> {
@@ -638,12 +655,13 @@ pub(crate) mod test_support {
         ]
     }
 
-    pub(crate) fn orchard_spend_path_for_account(account_index: u32) -> Vec<u32> {
-        vec![
-            zip32::ChildIndex::hardened(32).index(),
-            zip32::ChildIndex::hardened(133).index(),
-            zip32::ChildIndex::hardened(account_index).index(),
-        ]
+    pub(crate) fn orchard_spend_path(coin_type: u32, account_index: u32) -> Vec<u32> {
+        keystore::algorithms::zcash::zip32_account_path(
+            coin_type,
+            zip32::AccountId::try_from(account_index).expect("a valid account index"),
+        )
+        .map(|index| index.index())
+        .to_vec()
     }
 
     pub(crate) fn ironwood_pczt_with_spend_derivation(
@@ -1028,7 +1046,13 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn sample_orchard_change_pczt() -> SamplePczt {
-        sample_orchard_change_pczt_for_account(0)
+        sample_orchard_change_pczt_for_account(MainNetwork, 0)
+    }
+
+    /// [`sample_orchard_change_pczt`] on testnet, so its paths and keys are under coin
+    /// type 1.
+    pub(crate) fn sample_testnet_orchard_change_pczt() -> SamplePczt {
+        sample_orchard_change_pczt_for_account(Nu6_3TestNetwork, 0)
     }
 
     /// Fixed v1 bytes that remain independent of changes to the current PCZT builders.
@@ -1148,13 +1172,17 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn sample_orchard_foreign_change_pczt() -> SamplePczt {
-        sample_orchard_change_pczt_for_account(1)
+        sample_orchard_change_pczt_for_account(MainNetwork, 1)
     }
 
-    fn sample_orchard_change_pczt_for_account(output_account: u32) -> SamplePczt {
-        let params = MainNetwork;
+    fn sample_orchard_change_pczt_for_account<P: Parameters>(
+        params: P,
+        output_account: u32,
+    ) -> SamplePczt {
+        let coin_type = params.coin_type();
         let seed = [7u8; 32];
-        let ufvk_text = derive_ufvk(&params, &seed, "m/32'/133'/0'").unwrap();
+        let ufvk_text =
+            derive_ufvk(&params, &seed, &alloc::format!("m/32'/{coin_type}'/0'")).unwrap();
         let ufvk = UnifiedFullViewingKey::decode(&params, &ufvk_text).unwrap();
         let orchard_fvk = ufvk.orchard().unwrap().clone();
         let orchard_ivk = orchard_fvk.to_ivk(orchard::keys::Scope::External);
@@ -1162,7 +1190,7 @@ pub(crate) mod test_support {
         let output_ufvk_text = derive_ufvk(
             &params,
             &seed,
-            &alloc::format!("m/32'/133'/{output_account}'"),
+            &alloc::format!("m/32'/{coin_type}'/{output_account}'"),
         )
         .unwrap();
         let output_ufvk = UnifiedFullViewingKey::decode(&params, &output_ufvk_text).unwrap();
@@ -1276,7 +1304,7 @@ pub(crate) mod test_support {
                 for (action_index, account) in signing_action_accounts {
                     let derivation = orchard::pczt::Zip32Derivation::parse(
                         seed_fingerprint,
-                        orchard_spend_path_for_account(account),
+                        orchard_spend_path(coin_type, account),
                     )
                     .unwrap();
                     bundle.update_action_with(action_index, |mut action| {

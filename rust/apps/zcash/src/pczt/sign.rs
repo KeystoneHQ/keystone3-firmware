@@ -592,6 +592,7 @@ mod tests {
 
     use zcash_vendor::{
         pasta_curves::{group::ff::Field, Fq},
+        zcash_protocol::consensus::{NetworkConstants, MAIN_NETWORK},
         zip32,
     };
 
@@ -958,7 +959,7 @@ mod tests {
         let pczt = crate::pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
             &sample.bytes,
             sample.seed_fingerprint,
-            crate::pczt::test_support::orchard_spend_path_for_account(1),
+            crate::pczt::test_support::orchard_spend_path(MAIN_NETWORK.coin_type(), 1),
         );
 
         let signed = sign_pczt(Pczt::parse(&pczt).unwrap(), &sample.seed)
@@ -980,7 +981,7 @@ mod tests {
         let pczt = crate::pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
             &sample.bytes,
             sample.seed_fingerprint,
-            crate::pczt::test_support::orchard_spend_path_for_account(0),
+            crate::pczt::test_support::orchard_spend_path(MAIN_NETWORK.coin_type(), 0),
         );
         let pczt = Pczt::parse(&pczt).unwrap();
         let mut dummy_indices = Vec::new();

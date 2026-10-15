@@ -643,6 +643,7 @@ unsafe fn sign_zcash_batch_tx_cypherpunk_dynamic(
                             }
                         };
                         match app_zcash::sign_checked_batch_pczt_with_cached_signability(
+                            &Network::from(checked.network),
                             &payload,
                             checked_signability,
                             seed,
@@ -797,7 +798,7 @@ unsafe fn sign_zcash_tx_dynamic(
     let checked = extract_ptr_with_type!(checked_pczt, ZcashCheckedPczt);
     let mut seed = extract_array_mut!(seed, u8, seed_len as usize);
     let result = match checked.checked_bytes() {
-        Ok(bytes) => match app_zcash::sign_pczt(bytes, seed) {
+        Ok(bytes) => match app_zcash::sign_pczt(&Network::from(checked.network), bytes, seed) {
             Ok(pczt) => match ZcashPczt::new(pczt).try_into() {
                 Err(e) => UREncodeResult::from(e).c_ptr(),
                 Ok(v) => UREncodeResult::encode(

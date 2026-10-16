@@ -1,9 +1,9 @@
 // checking logic for PCZT
 
-#[cfg(feature = "cypherpunk")]
-use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::vec;
 use alloc::{format, string::ToString};
+#[cfg(feature = "cypherpunk")]
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 
 use crate::errors::ZcashError;
 use crate::multi_sig::MultiSigWallet;
@@ -20,8 +20,8 @@ use zcash_vendor::{
     ripemd::Ripemd160,
     sha2::{Digest, Sha256},
     transparent::{self, address::TransparentAddress},
-    zcash_keys::keys::transparent::AccountPubKey,
     zcash_address::{ToAddress, ZcashAddress},
+    zcash_keys::keys::transparent::AccountPubKey,
     zcash_protocol::consensus::{self},
     zip32,
 };
@@ -359,10 +359,7 @@ pub(crate) fn p2sh_output_is_ours(
 fn p2sh_is_ours(
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
-    bip32_derivation: &alloc::collections::BTreeMap<
-        [u8; 33],
-        transparent::pczt::Bip32Derivation,
-    >,
+    bip32_derivation: &alloc::collections::BTreeMap<[u8; 33], transparent::pczt::Bip32Derivation>,
     redeem_script: Option<alloc::vec::Vec<u8>>,
     script_hash: &[u8; 20],
     field_label: &str,
@@ -1030,7 +1027,8 @@ mod tests {
         // signature; the coordinator collects the rest.
         let signed = Pczt::parse(&signed).expect("signed PCZT parses");
         let mut signature_count = 0;
-        Verifier::new(signed).unwrap()
+        Verifier::new(signed)
+            .unwrap()
             .with_transparent(|bundle| {
                 signature_count = bundle.inputs()[0].partial_signatures().len();
                 Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
@@ -1064,20 +1062,16 @@ mod tests {
 
         // The input is P2SH but carries no derivation at all, so nothing names a ZIP 48
         // address and a descriptor could not be checked against it.
-        assert!(
-            !crate::multi_sig::wants_multi_sig_wallet(
-                &support::p2sh_change_sample_without_our_input().bytes
-            )
-            .unwrap()
-        );
+        assert!(!crate::multi_sig::wants_multi_sig_wallet(
+            &support::p2sh_change_sample_without_our_input().bytes
+        )
+        .unwrap());
 
         // Shielded-only: no transparent input to carry the evidence.
-        assert!(
-            !crate::multi_sig::wants_multi_sig_wallet(
-                &crate::pczt::test_support::sample_migration_pczt().bytes
-            )
-            .unwrap()
-        );
+        assert!(!crate::multi_sig::wants_multi_sig_wallet(
+            &crate::pczt::test_support::sample_migration_pczt().bytes
+        )
+        .unwrap());
     }
 
     /// What the review screen reports: how far through a 2-of-2 round the PCZT is.
@@ -1144,9 +1138,10 @@ mod tests {
 
         // Every participant of a standard ZIP 48 wallet derives the same path, so the
         // co-signer’s derivation names the address as well as ours would.
-        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample_with_co_signer_derivations(
-            MainNetwork,
-        );
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_change_sample_with_co_signer_derivations(
+                MainNetwork,
+            );
         let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
 
         match check_sample(&sample, Some(&wallet)) {
@@ -1160,7 +1155,8 @@ mod tests {
     fn check_rejects_a_co_signer_derivation_naming_another_address() {
         // The derivation claims external address 1, but the input pays address 0. That
         // is a coordinator mislabelling the input, not an input belonging to someone else.
-        let sample = crate::pczt::multi_sig_test_support::p2sh_sample_with_co_signer_derivation_for(1);
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_sample_with_co_signer_derivation_for(1);
         let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
 
         match check_sample(&sample, Some(&wallet)) {
@@ -1208,7 +1204,8 @@ mod tests {
         );
         let signed = Pczt::parse(&signed).expect("signed PCZT parses");
         let mut signers = alloc::vec::Vec::new();
-        Verifier::new(signed).unwrap()
+        Verifier::new(signed)
+            .unwrap()
             .with_transparent(|bundle| {
                 signers = bundle.inputs()[0]
                     .partial_signatures()

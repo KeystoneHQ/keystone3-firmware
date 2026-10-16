@@ -1,4 +1,3 @@
-use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::{
     format,
     string::{String, ToString},
@@ -6,6 +5,7 @@ use alloc::{
 };
 #[cfg(feature = "cypherpunk")]
 use zcash_note_encryption::{try_output_recovery_with_ovk, try_output_recovery_with_pkd_esk};
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 use zcash_vendor::{
     pczt::{self, roles::verifier::Verifier, Pczt},
     ripemd::{Digest, Ripemd160},
@@ -522,13 +522,9 @@ fn parse_transparent_input<P: consensus::Parameters>(
             let ta = ZcashAddress::from_transparent_p2sh(params.network_type(), hash).encode();
             // Ownership is decided by the same rule the check enforces, so the review
             // screen cannot disagree with what was validated.
-            let is_mine = crate::pczt::check::p2sh_input_is_ours(
-                seed_fingerprint,
-                multi_sig,
-                input,
-                &hash,
-            )
-            .unwrap_or(false);
+            let is_mine =
+                crate::pczt::check::p2sh_input_is_ours(seed_fingerprint, multi_sig, input, &hash)
+                    .unwrap_or(false);
             Ok((
                 ParsedFrom::new(
                     Some(ta),
@@ -1296,7 +1292,10 @@ mod tests {
 
         let transparent = parsed.get_transparent().unwrap();
         assert!(
-            transparent.get_from().iter().all(|input| !input.get_is_mine()),
+            transparent
+                .get_from()
+                .iter()
+                .all(|input| !input.get_is_mine()),
             "the input pays a wallet we are not party to"
         );
         assert_eq!(
@@ -1381,7 +1380,10 @@ mod tests {
 
         let transparent = parsed.get_transparent().unwrap();
         assert!(
-            transparent.get_from().iter().all(|input| input.get_is_mine()),
+            transparent
+                .get_from()
+                .iter()
+                .all(|input| input.get_is_mine()),
             "the input pays our wallet"
         );
         assert_eq!(

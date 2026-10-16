@@ -1524,8 +1524,8 @@ pub fn extract_compact_sigs_from_signed_pczt(
 #[cfg(feature = "cypherpunk")]
 #[cfg(test)]
 mod tests {
-    use zcash_vendor::zcash_protocol::consensus::NetworkType;
     use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+    use zcash_vendor::zcash_protocol::consensus::NetworkType;
 
     use ::pczt::roles::creator::Creator;
     use consensus::{MainNetwork, MAIN_NETWORK};
@@ -1708,7 +1708,8 @@ mod tests {
         assert_ne!(retained_rk, replaced_rk);
 
         let mut alphas = Vec::new();
-        Verifier::new(parsed).unwrap()
+        Verifier::new(parsed)
+            .unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1735,7 +1736,8 @@ mod tests {
             reparsed.orchard().actions()[0].spend().rk(),
             reparsed.orchard().actions()[1].spend().rk(),
         );
-        Verifier::new(reparsed).unwrap()
+        Verifier::new(reparsed)
+            .unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1808,8 +1810,14 @@ mod tests {
         let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
         let seed_fingerprint = calculate_seed_fingerprint(&seed).unwrap();
 
-        let result =
-            check_pczt_cypherpunk(&MainNetwork, &malformed_pczt, &ufvk, &seed_fingerprint, 0, None);
+        let result = check_pczt_cypherpunk(
+            &MainNetwork,
+            &malformed_pczt,
+            &ufvk,
+            &seed_fingerprint,
+            0,
+            None,
+        );
 
         assert_invalid_pczt_message(
             result,
@@ -2166,9 +2174,10 @@ mod tests {
         // builder's dummy spend keys. Canonical `librustzcash` refuses to construct a
         // signer for one of those, so clear them the way a coordinator's IO finalization
         // would before the device ever sees the bytes.
-        let normalized = pczt::test_support::clear_dummy_spend_keys(Pczt::parse(&normalized).unwrap())
-            .serialize()
-            .unwrap();
+        let normalized =
+            pczt::test_support::clear_dummy_spend_keys(Pczt::parse(&normalized).unwrap())
+                .serialize()
+                .unwrap();
         let signed = sign_checked_pczt(
             &MainNetwork,
             &normalized,
@@ -2517,7 +2526,8 @@ mod tests {
 
         let spending_key = SpendingKey::from_zip32_seed(&sample.seed, 133, account).unwrap();
         let ask = SpendAuthorizingKey::from(&spending_key);
-        let mut signer = Signer::new(original, NetworkType::Main).expect("sample PCZT should be signable");
+        let mut signer =
+            Signer::new(original, NetworkType::Main).expect("sample PCZT should be signable");
         let action_index = required_actions[0].index;
         let signing_result = match pool {
             SignableShieldedPool::Orchard => {
@@ -2823,7 +2833,8 @@ mod tests {
             );
             let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap(), NetworkType::Main)
                 .expect("an NU8 payment should have a sighash")
-                .shielded_sighash().unwrap();
+                .shielded_sighash()
+                .unwrap();
             let mut signatures = [0; 2];
             for (pool, actions) in [signed.orchard().actions(), signed.ironwood().actions()]
                 .into_iter()
@@ -2911,9 +2922,14 @@ mod tests {
         let sample = pczt::legacy_test_support::legacy_transparent_sample();
         for seed in [sample.seed, [8u8; 32].into()] {
             let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
-            let parsed =
-                parse_pczt_cypherpunk(&MainNetwork, &sample.bytes, &ufvk, &sample.seed_fingerprint, None)
-                    .unwrap();
+            let parsed = parse_pczt_cypherpunk(
+                &MainNetwork,
+                &sample.bytes,
+                &ufvk,
+                &sample.seed_fingerprint,
+                None,
+            )
+            .unwrap();
             let rows = parsed.get_transparent().unwrap();
             let output = &rows.get_to()[0];
             assert!(!output.get_is_mine());
@@ -2947,7 +2963,8 @@ mod tests {
             let mut path = pczt::legacy_test_support::legacy_transparent_path_for_account(0);
             path[4] = index;
             let origin = Bip32Derivation::parse(fingerprint, path).unwrap();
-            let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap()).unwrap()
+            let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap())
+                .unwrap()
                 .update_transparent_with(|mut bundle| {
                     bundle.update_output_with(0, |mut output| {
                         output.set_bip32_derivation(public_key, origin);
@@ -2971,7 +2988,8 @@ mod tests {
             }
             checked.unwrap();
             let parsed =
-                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, None, &tx).unwrap();
+                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, None, &tx)
+                    .unwrap();
             let output = &parsed.get_transparent().unwrap().get_to()[0];
             assert!(output.get_is_mine());
             assert!(!output.get_is_change());
@@ -3334,7 +3352,9 @@ mod tests {
         assert_eq!(inputs.len(), 3);
         assert!(inputs.iter().all(|input| input.get_amount() == 1_010_000));
         assert_eq!(outputs.len(), 3);
-        assert!(outputs.iter().all(|output| output.get_amount() == 1_006_000));
+        assert!(outputs
+            .iter()
+            .all(|output| output.get_amount() == 1_006_000));
     }
 
     #[test]
@@ -3807,7 +3827,8 @@ mod tests {
 
         let sample = pczt::test_support::sample_migration_pczt();
         let pczt = Pczt::parse(&sample.bytes).expect("sample PCZT should parse");
-        let redacted = Redactor::new(pczt).unwrap()
+        let redacted = Redactor::new(pczt)
+            .unwrap()
             .redact_orchard_with(|mut r| {
                 r.redact_actions(|mut ar| {
                     ar.clear_spend_fvk();
@@ -3867,7 +3888,8 @@ mod tests {
         // plaintext. `resolve_fields` in the check must undo all of it.
         let compact = {
             let parsed = Pczt::parse(&sample.bytes).unwrap();
-            let redacted = Redactor::new(parsed).unwrap()
+            let redacted = Redactor::new(parsed)
+                .unwrap()
                 .redact_orchard_with(|mut r| {
                     r.redact_actions(|mut ar| ar.clear_cv_net());
                     r.clear_anchor();

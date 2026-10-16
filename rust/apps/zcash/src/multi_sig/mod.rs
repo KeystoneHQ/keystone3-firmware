@@ -43,7 +43,9 @@ impl MultiSigFormat {
     pub fn from(format_str: &str) -> Result<Self, ZcashError> {
         match format_str {
             "P2SH" => Ok(MultiSigFormat::P2sh),
-            other => Err(ZcashError::MultiSigUnsupportedWalletFormat(other.to_string())),
+            other => Err(ZcashError::MultiSigUnsupportedWalletFormat(
+                other.to_string(),
+            )),
         }
     }
 
@@ -243,8 +245,7 @@ pub fn signature_status(
 ) -> Result<Option<(u32, u32)>, ZcashError> {
     use zcash_vendor::pczt::{roles::verifier::Verifier, Pczt};
 
-    let pczt = Pczt::parse(pczt_bytes)
-        .map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
+    let pczt = Pczt::parse(pczt_bytes).map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
     let mut fewest: Option<usize> = None;
     Verifier::new(pczt)?
         .with_transparent(

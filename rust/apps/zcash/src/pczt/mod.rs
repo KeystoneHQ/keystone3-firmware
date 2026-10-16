@@ -703,7 +703,8 @@ pub(crate) mod test_support {
         seed_fingerprint: [u8; 32],
         path: Vec<u32>,
     ) -> Vec<u8> {
-        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
+        Updater::new(Pczt::parse(bytes).unwrap())
+            .unwrap()
             .update_ironwood_with(|mut bundle| {
                 for action_index in 0..bundle.bundle().actions().len() {
                     let derivation =
@@ -727,7 +728,8 @@ pub(crate) mod test_support {
         seed_fingerprint: [u8; 32],
         path: Vec<u32>,
     ) -> Vec<u8> {
-        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
+        Updater::new(Pczt::parse(bytes).unwrap())
+            .unwrap()
             .update_ironwood_with(|mut bundle| {
                 let dummy_action_indices = bundle
                     .bundle()
@@ -861,7 +863,8 @@ pub(crate) mod test_support {
             ],
         )
         .unwrap();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_ironwood_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(derivation);
@@ -1063,7 +1066,8 @@ pub(crate) mod test_support {
             ],
         )
         .unwrap();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_orchard_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(derivation);
@@ -1073,7 +1077,8 @@ pub(crate) mod test_support {
             .unwrap()
             .finish();
         let pczt = if let Some(action_index) = displayable_zero_action {
-            Updater::new(pczt).unwrap()
+            Updater::new(pczt)
+                .unwrap()
                 .update_ironwood_with(|mut bundle| {
                     bundle.update_action_with(action_index, |mut action| {
                         action.set_output_user_address(output_user_address);
@@ -1330,7 +1335,8 @@ pub(crate) mod test_support {
             None,
         ))
         .unwrap();
-        let pczt = Updater::new(pczt).unwrap()
+        let pczt = Updater::new(pczt)
+            .unwrap()
             .update_orchard_with(|mut bundle| {
                 let signing_action_accounts = bundle
                     .bundle()
@@ -1448,7 +1454,8 @@ pub(crate) mod legacy_test_support {
         let derivation =
             zcash_vendor::transparent::pczt::Bip32Derivation::parse(seed_fingerprint, path)
                 .unwrap();
-        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
+        Updater::new(Pczt::parse(bytes).unwrap())
+            .unwrap()
             .update_transparent_with(|mut bundle| {
                 bundle.update_input_with(0, |mut input| {
                     input.set_bip32_derivation(input_pubkey, derivation);
@@ -1536,7 +1543,8 @@ pub(crate) mod legacy_test_support {
             .unwrap();
         let seed_fingerprint = calculate_seed_fingerprint(&seed).unwrap();
         let input_pubkey = input_pubkey.serialize();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_transparent_with(|mut bundle| {
                 let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
                     seed_fingerprint,
@@ -1561,7 +1569,9 @@ pub(crate) mod legacy_test_support {
             .to_string();
 
         LegacyTransparentSample {
-            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt)
+                .serialize()
+                .unwrap(),
             seed: seed.to_vec(),
             seed_fingerprint,
             #[cfg(feature = "multi_coins")]
@@ -1584,16 +1594,18 @@ pub(crate) mod multi_sig_test_support {
         vec::Vec,
     };
 
+    use crate::rng::DeviceRng;
     use ::pczt::roles::{creator::Creator, updater::Updater};
     use keystore::algorithms::zcash::{calculate_seed_fingerprint, derive_ufvk};
     use zcash_primitives::transaction::{
         builder::{BuildConfig, Builder, BundlePadding, PcztResult},
         fees::zip317,
     };
-    use crate::rng::DeviceRng;
     use zcash_vendor::{
         transparent::bundle as transparent,
-        zcash_keys::keys::transparent::{zip48, AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
+        zcash_keys::keys::transparent::{
+            zip48, AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex,
+        },
         zcash_protocol::{
             consensus::{MainNetwork, NetworkConstants, NetworkUpgrade, Parameters},
             value::Zatoshis,
@@ -1683,7 +1695,8 @@ pub(crate) mod multi_sig_test_support {
             super::legacy_test_support::legacy_transparent_path_for_account(0),
         )
         .unwrap();
-        let bytes = Updater::new(zcash_vendor::pczt::Pczt::parse(&sample.bytes).unwrap()).unwrap()
+        let bytes = Updater::new(zcash_vendor::pczt::Pczt::parse(&sample.bytes).unwrap())
+            .unwrap()
             .update_transparent_with(|mut bundle| {
                 bundle.update_output_with(1, |mut output| {
                     output.set_bip32_derivation(legacy_pubkey, derivation);
@@ -1818,7 +1831,8 @@ pub(crate) mod multi_sig_test_support {
         )
         .unwrap();
 
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_orchard_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(spend_derivation);
@@ -1838,7 +1852,9 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt)
+                .serialize()
+                .unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text,
@@ -2025,7 +2041,8 @@ pub(crate) mod multi_sig_test_support {
                 .to_zcash_address(params.network_type())
                 .encode();
         let change_pubkey = participant_pubkey(&params, &derivation_seed, Scope::Internal, 0);
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_transparent_with(|mut bundle| {
                 let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
                     derivation_fingerprint,
@@ -2062,7 +2079,9 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt)
+                .serialize()
+                .unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text: derive_ufvk(
@@ -2148,7 +2167,8 @@ pub(crate) mod multi_sig_test_support {
                 .to_zcash_address(params.network_type())
                 .encode();
         let change_pubkey = participant_pubkey(&params, &OUR_SEED, Scope::Internal, 0);
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .unwrap()
             .update_transparent_with(|mut bundle| {
                 // The input is left without a derivation or a redeem script, so the
                 // device can only conclude that it is somebody else's.
@@ -2173,7 +2193,9 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt)
+                .serialize()
+                .unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text: derive_ufvk(

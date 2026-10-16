@@ -10,9 +10,9 @@ use alloc::string::ToString;
 
 use zcash_vendor::{
     transparent::address::TransparentAddress,
-    zcash_keys::keys::transparent::NonHardenedChildIndex,
     zcash_address::ZcashAddress,
     zcash_keys::address::Receiver,
+    zcash_keys::keys::transparent::NonHardenedChildIndex,
     zcash_protocol::consensus::{self},
     zcash_script::script,
     zip32::Scope,

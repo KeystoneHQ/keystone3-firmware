@@ -180,11 +180,7 @@ mod tests {
                 .address(i.into(), UnifiedAddressRequest::AllAvailableKeys)
                 .unwrap();
             assert_eq!(
-                verify(
-                    &MainNetwork,
-                    &encoded(&key),
-                    &address.encode(&MainNetwork)
-                ),
+                verify(&MainNetwork, &encoded(&key), &address.encode(&MainNetwork)),
                 VerificationResult::Owned
             );
         }
@@ -196,11 +192,7 @@ mod tests {
         let index = DiversifierIndex::from([0xff; 11]);
         let address = key.address(index, UnifiedAddressRequest::ORCHARD).unwrap();
         assert_eq!(
-            verify(
-                &MainNetwork,
-                &encoded(&key),
-                &address.encode(&MainNetwork)
-            ),
+            verify(&MainNetwork, &encoded(&key), &address.encode(&MainNetwork)),
             VerificationResult::Owned
         );
     }

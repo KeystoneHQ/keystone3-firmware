@@ -1,9 +1,9 @@
-use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::{
     format,
     string::{String, ToString},
     vec::Vec,
 };
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 
 use bitcoin::secp256k1;
 use keystore::algorithms::{
@@ -267,11 +267,11 @@ impl<'a> SeedSigner<'a> {
         let osk =
             orchard::keys::SpendingKey::from_zip32_seed(self.seed, self.coin_type, account_index)
                 .map_err(|e| {
-                    ZcashError::SigningError(format!(
-                        "failed to derive {} spending key: {e:?}",
-                        self.pool
-                    ))
-                })?;
+                ZcashError::SigningError(format!(
+                    "failed to derive {} spending key: {e:?}",
+                    self.pool
+                ))
+            })?;
         Ok(orchard::keys::SpendAuthorizingKey::from(&osk))
     }
 
@@ -632,7 +632,10 @@ fn p2sh_key_path_from_any_derivation(
             .serialize();
         // A compressed key appears in a multisig script as a 33-byte push.
         let push = [&[0x21][..], &my_pubkey[..]].concat();
-        if redeem_script.windows(push.len()).any(|window| window == push) {
+        if redeem_script
+            .windows(push.len())
+            .any(|window| window == push)
+        {
             return Ok(Some(path));
         }
     }
@@ -657,8 +660,8 @@ use super::ShieldedPool;
 
 #[cfg(all(test, feature = "cypherpunk"))]
 mod tests {
-    use zcash_vendor::zcash_protocol::consensus::NetworkType;
     use super::*;
+    use zcash_vendor::zcash_protocol::consensus::NetworkType;
     // RoleSigner is the upstream reference signer; tests use its sighash as the
     // bit-exact oracle for the lean pczt_ext::shielded_sig_commitment.
     use zcash_vendor::pczt::roles::redactor::Redactor;
@@ -776,7 +779,8 @@ mod tests {
         let pczt = Pczt::parse(&sample.bytes).unwrap();
         let sighash = RoleSigner::new(pczt.clone(), NetworkType::Main)
             .expect("account-1 PCZT signer should initialize")
-            .shielded_sighash().unwrap();
+            .shielded_sighash()
+            .unwrap();
         let signed = sign_and_redact_pczt_with_cache(
             &MAIN_NETWORK,
             pczt,
@@ -895,7 +899,10 @@ mod tests {
     fn test_lean_sighash_control_orchard_only() {
         let sample = crate::pczt::test_support::sample_orchard_change_pczt();
         let pczt = Pczt::parse(&sample.bytes).unwrap();
-        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main).unwrap().shielded_sighash().unwrap();
+        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap();
         let lean: [u8; 32] = zcash_vendor::pczt_ext::shielded_sig_commitment(&pczt, 0, None)
             .as_bytes()
             .try_into()
@@ -910,7 +917,10 @@ mod tests {
     fn test_lean_sighash_migration_dualpool() {
         let sample = crate::pczt::test_support::sample_migration_pczt();
         let pczt = Pczt::parse(&sample.bytes).unwrap();
-        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main).unwrap().shielded_sighash().unwrap();
+        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap();
         let lean: [u8; 32] = zcash_vendor::pczt_ext::shielded_sig_commitment(&pczt, 0, None)
             .as_bytes()
             .try_into()
@@ -926,7 +936,10 @@ mod tests {
         // Exercises a populated Ironwood bundle with a real spend action.
         let sample = crate::pczt::test_support::sample_ironwood_pczt();
         let pczt = Pczt::parse(&sample.bytes).unwrap();
-        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main).unwrap().shielded_sighash().unwrap();
+        let oracle = RoleSigner::new(pczt.clone(), NetworkType::Main)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap();
         let lean: [u8; 32] = zcash_vendor::pczt_ext::shielded_sig_commitment(&pczt, 0, None)
             .as_bytes()
             .try_into()
@@ -974,13 +987,15 @@ mod tests {
 
         let base_sighash = RoleSigner::new(pczt.clone(), NetworkType::Main)
             .expect("Ironwood PCZT signer should initialize")
-            .shielded_sighash().unwrap();
+            .shielded_sighash()
+            .unwrap();
         // Mirror the wallet's batch redaction: clearing the anchor rebuilds the
         // anchor-elided request the wallet sends for batch PCZTs, with the
         // full-anchor PCZT as its own oracle. The v6 Ironwood sighash does not
         // commit the anchor, so the elided form must leave the shielded sighash
         // unchanged; a client-provided anchor may equally stay on the wire.
-        let cleared_anchor_pczt = Redactor::new(pczt.clone()).unwrap()
+        let cleared_anchor_pczt = Redactor::new(pczt.clone())
+            .unwrap()
             .redact_ironwood_with(|mut r| r.clear_anchor())
             .finish();
         assert_ne!(
@@ -991,7 +1006,8 @@ mod tests {
             base_sighash,
             RoleSigner::new(cleared_anchor_pczt, NetworkType::Main)
                 .expect("anchor-cleared Ironwood PCZT signer should initialize")
-                .shielded_sighash().unwrap(),
+                .shielded_sighash()
+                .unwrap(),
             "v6 Ironwood spend signatures must not commit to the anchor"
         );
 
@@ -1063,11 +1079,10 @@ mod tests {
         // coordinator does: that signs each one and drops the key, which both satisfies
         // canonical's refusal to hand a signer dummy secrets and leaves the signatures
         // that make this firmware skip those actions instead of trying to sign them.
-        let pczt = zcash_vendor::pczt::roles::io_finalizer::IoFinalizer::new(
-            Pczt::parse(&pczt).unwrap(),
-        )
-        .finalize_io(crate::rng::DeviceRng)
-        .expect("the sample finalizes");
+        let pczt =
+            zcash_vendor::pczt::roles::io_finalizer::IoFinalizer::new(Pczt::parse(&pczt).unwrap())
+                .finalize_io(crate::rng::DeviceRng)
+                .expect("the sample finalizes");
         let signed = sign_pczt(&MAIN_NETWORK, pczt, &sample.seed)
             .expect("dummy spend ZIP 32 metadata must not block signing real spends");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
@@ -1091,7 +1106,8 @@ mod tests {
         );
         let pczt = Pczt::parse(&pczt).unwrap();
         let mut dummy_indices = Vec::new();
-        let pczt = zcash_vendor::pczt::roles::verifier::Verifier::new(pczt).expect("PCZT validates")
+        let pczt = zcash_vendor::pczt::roles::verifier::Verifier::new(pczt)
+            .expect("PCZT validates")
             .with_ironwood::<(), _>(|bundle| {
                 dummy_indices.extend(bundle.actions().iter().enumerate().filter_map(
                     |(index, action)| {
@@ -1107,7 +1123,8 @@ mod tests {
         let pczt = zcash_vendor::pczt::roles::io_finalizer::IoFinalizer::new(pczt)
             .finalize_io(crate::rng::DeviceRng)
             .unwrap();
-        let pczt = zcash_vendor::pczt::roles::verifier::Verifier::new(pczt).expect("PCZT validates")
+        let pczt = zcash_vendor::pczt::roles::verifier::Verifier::new(pczt)
+            .expect("PCZT validates")
             .with_ironwood::<(), _>(|bundle| {
                 for index in &dummy_indices {
                     let spend = bundle.actions()[*index].spend();
@@ -1124,7 +1141,8 @@ mod tests {
         // Match Vizor's batch transport after IO finalization: the finalizer
         // consumed dummy_sk, then redaction removed the dummy signature and
         // alpha while retaining the output action's spend derivation.
-        let pczt = Redactor::new(pczt).unwrap()
+        let pczt = Redactor::new(pczt)
+            .unwrap()
             .redact_ironwood_with(|mut bundle| {
                 bundle.redact_actions(|mut action| {
                     action.clear_spend_fvk();
@@ -1197,7 +1215,8 @@ mod tests {
         let sample = signable_sample_pczt();
         let base = Pczt::parse(&sample.bytes).unwrap();
         let min_version = min_version.to_vec();
-        Updater::new(base).unwrap()
+        Updater::new(base)
+            .unwrap()
             .update_global_with(|mut g| {
                 g.set_proprietary("test:min_fw_version".to_string(), min_version);
             })

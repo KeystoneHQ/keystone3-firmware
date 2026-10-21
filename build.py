@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# !/usr/bin/python
+# !/usr/bin/python3
 
 import shutil
 import platform
@@ -65,7 +65,7 @@ def build_firmware(environment, options, bin_type):
     if make_result == 0 and "simulator" not in options:
         # A simulator build produces `build/simulator` rather than a firmware
         # image, so there is nothing to pad.
-        make_result = os.system('python padding_bin_file.py mh1903.bin')
+        make_result = os.system('python3 padding_bin_file.py mh1903.bin')
     return make_result
 
 

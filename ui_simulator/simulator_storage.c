@@ -130,9 +130,10 @@ int32_t StorageGetDataSize(uint32_t addr, uint8_t *buffer, uint32_t size)
     }
 
     ret = lv_fs_open(&fd, path, LV_FS_MODE_ALWAYS | LV_FS_MODE_RD);
+    // Report a missing storage directory as empty. `DeviceSettingsInit` then generates defaults.
     if (ret != LV_FS_RES_OK) {
-        printf("lv_fs_open failed %s ret = %d line = %d\n", path, ret, __LINE__);
-        return -1;
+        *(uint32_t *)buffer = 0;
+        return size;
     }
 
     ret = lv_fs_read(&fd, tmpBuff, JSON_MAX_LEN, &readBytes);
@@ -165,9 +166,10 @@ int32_t StorageGetData(uint32_t addr, uint8_t *buffer, uint32_t size)
     uint32_t offset = addr - entry->addr;
 
     ret = lv_fs_open(&fd, path, LV_FS_MODE_ALWAYS | LV_FS_MODE_RD);
+    // Report a missing storage directory as blank.
     if (ret != LV_FS_RES_OK) {
-        printf("lv_fs_open failed %s ret = %d line = %d\n", path, ret, __LINE__);
-        return -1;
+        memset(buffer, 0, size);
+        return size;
     }
 
     if (offset != 0) {

@@ -65,18 +65,26 @@ if(BUILD_PRODUCTION)
     list(APPEND CHECK_IMAGE_FLAGS --production)
 endif()
 
-# The address mh1903b.ld pins `.data_parser_section` to, which `.bss` must stay
-# below. Read out of the linker script rather than written here as well: a copy
-# would go stale the moment the map moved, and this is a ceiling nothing else
-# enforces — the link is happy to run `.bss` straight through it.
-file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/mh1903b.ld DATA_PARSER_LINE
-     REGEX "\\.data_parser_section[ \t]+0x[0-9A-Fa-f]+")
-string(REGEX MATCH "0x[0-9A-Fa-f]+" RAM_CEILING "${DATA_PARSER_LINE}")
-if(NOT RAM_CEILING)
+# The end of SRAM, which `.bss` must stay below. Read out of the linker script
+# rather than written here as well: a copy would go stale the moment the map
+# moved, and this is a ceiling nothing else enforces — the link is happy to run
+# `.bss` straight through it.
+#
+# Taken from the MEMORY block rather than from whatever section happens to sit
+# highest. Until v3.1.4 that was `.data_parser_section` at a fixed address; the
+# MPU sandbox replaced it, and nothing is pinned to the top of RAM now.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/mh1903b.ld SRAM_LINE
+     REGEX "SRAM[ \t]*\\([rwx]+\\)[ \t]*:[ \t]*ORIGIN[ \t]*=")
+string(REGEX MATCH "ORIGIN[ \t]*=[ \t]*(0x[0-9A-Fa-f]+)" _ "${SRAM_LINE}")
+set(SRAM_ORIGIN "${CMAKE_MATCH_1}")
+string(REGEX MATCH "LENGTH[ \t]*=[ \t]*([0-9]+)K" _ "${SRAM_LINE}")
+set(SRAM_LENGTH_K "${CMAKE_MATCH_1}")
+if(NOT SRAM_ORIGIN OR NOT SRAM_LENGTH_K)
     message(FATAL_ERROR
-            "no .data_parser_section address in mh1903b.ld; check_image cannot "
-            "bound .bss without it")
+            "no SRAM ORIGIN/LENGTH in mh1903b.ld; check_image cannot bound "
+            ".bss without them")
 endif()
+math(EXPR RAM_CEILING "${SRAM_ORIGIN} + ${SRAM_LENGTH_K} * 1024" OUTPUT_FORMAT HEXADECIMAL)
 message(STATUS "RAM ceiling for .bss: " ${RAM_CEILING})
 list(APPEND CHECK_IMAGE_FLAGS --max-ebss ${RAM_CEILING})
 

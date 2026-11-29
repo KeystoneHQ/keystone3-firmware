@@ -8,7 +8,8 @@ use crate::parser::detail::{
     ProgramDetailTokenInitializeMultisig, ProgramDetailTokenInitializeMultisig2,
     ProgramDetailTokenMintTo, ProgramDetailTokenMintToChecked, ProgramDetailTokenRevoke,
     ProgramDetailTokenSetAuthority, ProgramDetailTokenSyncNative, ProgramDetailTokenThawAccount,
-    ProgramDetailTokenTransfer, ProgramDetailTokenTransferChecked, SolanaDetail,
+    ProgramDetailTokenTransfer, ProgramDetailTokenTransferChecked,
+    ProgramDetailTokenWithdrawExcessLamports, SolanaDetail,
 };
 use crate::solana_lib::solana_program::program_option::COption;
 use crate::solana_lib::solana_program::pubkey::Pubkey;
@@ -49,6 +50,7 @@ pub fn resolve(instruction: TokenInstruction, accounts: Vec<String>) -> Result<S
         TokenInstruction::MintTo { amount } => mint_to(accounts, amount),
         TokenInstruction::Burn { amount } => burn(accounts, amount),
         TokenInstruction::CloseAccount => close_account(accounts),
+        TokenInstruction::WithdrawExcessLamports => withdraw_excess_lamports(accounts),
         TokenInstruction::FreezeAccount => freeze_account(accounts),
         TokenInstruction::ThawAccount => thaw_account(accounts),
         TokenInstruction::TransferChecked { decimals, amount } => {
@@ -561,6 +563,66 @@ fn close_account(accounts: Vec<String>) -> Result<SolanaDetail> {
                 owner,
                 signers: None,
             }),
+        })
+    }
+}
+
+fn withdraw_excess_lamports(accounts: Vec<String>) -> Result<SolanaDetail> {
+    let method_name = "WithdrawExcessLamports";
+    let source_account = accounts
+        .first()
+        .ok_or(SolanaError::AccountNotFound(format!(
+            "{method_name}.source_account"
+        )))?
+        .to_string();
+    let recipient = accounts
+        .get(1)
+        .ok_or(SolanaError::AccountNotFound(format!(
+            "{method_name}.recipient"
+        )))?
+        .to_string();
+    if is_multisig(&accounts, 3) {
+        let authority = accounts
+            .get(2)
+            .ok_or(SolanaError::AccountNotFound(format!(
+                "{method_name}.authority"
+            )))?
+            .to_string();
+        let signers = Some(accounts[3..].to_vec());
+        Ok(SolanaDetail {
+            common: CommonDetail {
+                method: method_name.to_string(),
+                program: PROGRAM_NAME.to_string(),
+            },
+            kind: ProgramDetail::TokenWithdrawExcessLamports(
+                ProgramDetailTokenWithdrawExcessLamports {
+                    source_account,
+                    recipient,
+                    authority,
+                    signers,
+                },
+            ),
+        })
+    } else {
+        let authority = accounts
+            .get(2)
+            .ok_or(SolanaError::AccountNotFound(
+                "WithdrawExcessLamports.authority".to_string(),
+            ))?
+            .to_string();
+        Ok(SolanaDetail {
+            common: CommonDetail {
+                method: method_name.to_string(),
+                program: PROGRAM_NAME.to_string(),
+            },
+            kind: ProgramDetail::TokenWithdrawExcessLamports(
+                ProgramDetailTokenWithdrawExcessLamports {
+                    source_account,
+                    recipient,
+                    authority,
+                    signers: None,
+                },
+            ),
         })
     }
 }

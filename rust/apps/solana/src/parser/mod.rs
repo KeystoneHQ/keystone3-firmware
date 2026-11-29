@@ -2761,4 +2761,65 @@ mod tests {
         let expected_detail = json!([{"program":"Stake","method":"Merge","destination_stake_account":"AJWneUm7QuQENJXkn7rDMp1Bvfab3R5vY7LcGuMmTtQv","source_stake_account":"BS1bVhRD2iJrGbiHV61J3SRg8TsGjR2a9TSBeoJBY6Ce","sysvar_clock":"SysvarC1ock11111111111111111111111111111111","sysvar_stake_history":"SysvarStakeHistory1111111111111111111111111","stake_authority_pubkey":"6RDS19fkTJ3BtTx78NswVm2VSPRmwM9tEa6kGuadAPKS"}]);
         assert_eq!(expected_detail, parsed_detail);
     }
+
+    #[test]
+    fn test_parse_transaction_13() {
+        // ComputeBudget + Unknown + Token.WithdrawExcessLamports + System.Transfer
+        // https://solscan.io/tx/3FYRujLD87PhT98yU7H7r4GYKhEutK33PswevktPYYKhsohVsSpgHj4n4iHehtiMoWrc8Vkh1t3Jd1SNYdotLBdF
+        let data = "020004070a23f29f7e5b5a1ee6f7942064b1a7a295638a68f85e2b26a91441d81ab94d8ed1bee447ed589f05c7f9fe07dbf5a2e1e033015a2d211841edbb3818d90008c97a61f0948b4212ea1506735a9241a6f69a3333ee63d71e7e4671bbc4a25d0e3700000000000000000000000000000000000000000000000000000000000000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a4000000004dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb806ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9db315852f72a3fe3298ee8a4c00fbb65ea2d3277402762977bf0b788ed89217805040005028c09000004000903261f0300000000000501021706000200f01d1f00000000000401a5000000000000000006030201010126030201000c020000000c54000000000000";
+        let transaction = Vec::from_hex(data).unwrap();
+        let parsed = ParsedSolanaTx::build(&transaction).unwrap();
+        crate::message_json::tests::assert_json_roundtrip(&transaction, &parsed.detail);
+        match parsed.overview {
+            SolanaOverview::Transfer(overview) => {
+                assert_eq!("0.000021516 SOL".to_string(), overview.value);
+                assert_eq!(
+                    "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe".to_string(),
+                    overview.from
+                );
+                assert_eq!(
+                    "gasRUwwGJ7cVCnL675tT51mHUVCQxbVdMX7PL326hPT".to_string(),
+                    overview.to
+                );
+                assert_eq!("SOL Transfer".to_string(), overview.main_action);
+            }
+            _ => println!("program overview parse error!"),
+        };
+        let parsed_detail: Value =
+            serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
+                .unwrap();
+        let expected_detail = json!([
+            {
+                "program": "ComputeBudget",
+                "method": "SetComputeUnitLimit",
+                "compute_unit_limit": "2444"
+            },
+            {
+                "program": "ComputeBudget",
+                "method": "SetComputeUnitPrice",
+                "compute_unit_price_micro_lamports": "204582"
+            },
+            {
+                "program": "Unknown",
+                "data": "8Btb41pTHGF4ZRp2Mya1z1BKP34512w",
+                "accounts": ["9EjMjosWXAmHRHUkofkWQT2wsoEeq8MANp89yN48XoGS"],
+                "program_account": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+            },
+            {
+                "program": "Token",
+                "method": "WithdrawExcessLamports",
+                "source_account": "9EjMjosWXAmHRHUkofkWQT2wsoEeq8MANp89yN48XoGS",
+                "recipient": "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe",
+                "authority": "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe"
+            },
+            {
+                "program": "System",
+                "method": "Transfer",
+                "value": "0.000021516 SOL",
+                "from": "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe",
+                "to": "gasRUwwGJ7cVCnL675tT51mHUVCQxbVdMX7PL326hPT"
+            }
+        ]);
+        assert_eq!(expected_detail, parsed_detail);
+    }
 }

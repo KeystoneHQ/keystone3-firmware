@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/pczt"]
 members = [
     # apps
     "apps/aptos",
@@ -123,3 +124,6 @@ getrandom = "0.2"
 minicbor = { version = "0.19", features = ["alloc"] }
 zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
+
+[patch.crates-io]
+pczt = { path = "vendor/pczt" }

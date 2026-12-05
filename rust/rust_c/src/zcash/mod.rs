@@ -1070,6 +1070,114 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn test_opaque_branch_ids_single_and_batch_ffi() {
+        // Fixed v1 transparent/Orchard fixture from app_zcash, using seed [7; 32].
+        let fixture = include_bytes!("fixtures/transparent-orchard-v1.pczt");
+        let mut fingerprint = calculate_seed_fingerprint(&[7; 32]).unwrap();
+        let ufvk = derive_ufvk(&MainNetwork, &[7; 32], "m/32'/133'/0'").unwrap();
+        let ufvk = cstr_core::CString::new(ufvk).unwrap();
+        let mut pczts = Vec::new();
+        for branch in [0xdead_beefu32, 0x1234_5678] {
+            assert!(zcash_vendor::zcash_protocol::consensus::BranchId::try_from(branch).is_err());
+            let ((version, group, _), rest) =
+                postcard::take_from_bytes::<(u32, u32, u32)>(&fixture[8..]).unwrap();
+            let mut bytes =
+                postcard::to_extend(&(version, group, branch), fixture[..8].to_vec()).unwrap();
+            bytes.extend_from_slice(rest);
+            let mut request = ZcashPczt::new(bytes);
+            let mut checked = core::ptr::null_mut();
+            unsafe {
+                let result = check_zcash_tx_cypherpunk(
+                    (&mut request as *mut ZcashPczt).cast(),
+                    ufvk.as_ptr() as PtrString,
+                    fingerprint.as_mut_ptr(),
+                    0,
+                    false,
+                    &mut checked,
+                );
+                assert!(!checked.is_null());
+                Box::from_raw(result).free();
+                let normalized = (*checked).checked_bytes().unwrap();
+                assert_eq!(
+                    *Pczt::parse(normalized)
+                        .unwrap()
+                        .global()
+                        .consensus_branch_id(),
+                    branch
+                );
+                // Batches exclude transparent inputs. Preserve the Orchard bundle
+                // while removing the complete transparent bundle from this fixture.
+                let v2 = zcash_vendor::pczt::v2::Pczt::try_from(Pczt::parse(normalized).unwrap())
+                    .unwrap()
+                    .serialize();
+                let ((global, _), rest) = postcard::take_from_bytes::<(
+                    zcash_vendor::pczt::common::Global,
+                    Option<zcash_vendor::pczt::transparent::Bundle>,
+                )>(&v2[8..])
+                .unwrap();
+                let mut batch_bytes = postcard::to_extend(
+                    &(
+                        global,
+                        Option::<zcash_vendor::pczt::transparent::Bundle>::None,
+                    ),
+                    v2[..8].to_vec(),
+                )
+                .unwrap();
+                batch_bytes.extend_from_slice(rest);
+                pczts.push(Pczt::parse(&batch_bytes).unwrap());
+                let display = parse_zcash_tx_cypherpunk(
+                    checked,
+                    ufvk.as_ptr() as PtrString,
+                    fingerprint.as_mut_ptr(),
+                );
+                Box::from_raw(display).free();
+                let mut seed = [7; 32];
+                let signed = sign_zcash_tx_cypherpunk(
+                    checked,
+                    fingerprint.as_mut_ptr(),
+                    0,
+                    false,
+                    seed.as_mut_ptr(),
+                    32,
+                );
+                assert!(!(*signed).data.is_null());
+                assert_eq!(seed, [0; 32]);
+                Box::from_raw(signed).free();
+                free_zcash_checked_pczt(checked);
+            }
+        }
+        let request = BatchSignRequest::new(pczts).serialize().unwrap();
+        let mut request = ZcashSignBatch::new(vec![0xaa], request);
+        let mut checked = core::ptr::null_mut();
+        unsafe {
+            let result = check_zcash_batch_tx_cypherpunk(
+                (&mut request as *mut ZcashSignBatch).cast(),
+                ufvk.as_ptr() as PtrString,
+                fingerprint.as_mut_ptr(),
+                0,
+                false,
+                &mut checked,
+            );
+            assert!(!checked.is_null());
+            Box::from_raw(result).free();
+            let mut seed = [7; 32];
+            let signed = sign_zcash_batch_tx_cypherpunk(
+                checked,
+                fingerprint.as_mut_ptr(),
+                0,
+                false,
+                seed.as_mut_ptr(),
+                32,
+            );
+            assert!(!(*signed).data.is_null());
+            assert_eq!(seed, [0; 32]);
+            Box::from_raw(signed).free();
+            free_zcash_checked_pczt(checked);
+        }
+    }
+
+    #[cfg(feature = "cypherpunk")]
     fn test_zcash_payloads(count: usize) -> Vec<Vec<u8>> {
         (0..count)
             .map(|index| format!("pczt-{index}").into_bytes())

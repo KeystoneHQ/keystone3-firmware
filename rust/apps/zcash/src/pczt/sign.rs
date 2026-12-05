@@ -408,6 +408,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
         calculate_seed_fingerprint(seed).map_err(|e| ZcashError::SigningError(e.to_string()))?;
 
     let process_ironwood = super::pczt_should_process_ironwood(&pczt);
+    let orchard_version = super::orchard_authorization_version(&pczt);
 
     // The orchard signer handles both the transparent inputs and the Orchard bundle
     // (the pool only changes error labels for shielded actions). Ironwood gets its own.
@@ -423,7 +424,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
     // `InvalidPczt`.
     let signer = low_level_signer::Signer::new(pczt);
     let signer = pczt_ext::sign_transparent(signer, &orchard_signer)?;
-    let signer = pczt_ext::sign_orchard(signer, &orchard_signer)?;
+    let signer = pczt_ext::sign_orchard(signer, orchard_version, &orchard_signer)?;
 
     let ironwood_signer = SeedSigner::new(
         seed,

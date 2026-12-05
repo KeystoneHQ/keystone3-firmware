@@ -52,6 +52,20 @@ pub(crate) fn parse_pczt_with_encoding(bytes: &[u8]) -> Result<(Pczt, PcztEncodi
 }
 
 pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
+    // Transparent-only callers enforce their format policy with their pool guard.
+    #[cfg(feature = "cypherpunk")]
+    if !matches!(
+        (
+            *pczt.global().tx_version(),
+            *pczt.global().version_group_id()
+        ),
+        (constants::V5_TX_VERSION, constants::V5_VERSION_GROUP_ID)
+            | (constants::V6_TX_VERSION, constants::V6_VERSION_GROUP_ID)
+    ) {
+        return Err(ZcashError::InvalidPczt(
+            "unsupported transaction format".to_string(),
+        ));
+    }
     validate_sapling_bundle_consistency(pczt)?;
     validate_empty_orchard_protocol_bundle_balances(pczt)?;
 
@@ -129,6 +143,27 @@ pub(crate) fn pczt_has_ironwood_actions(pczt: &Pczt) -> bool {
 pub(crate) fn pczt_is_v6(pczt: &Pczt) -> bool {
     *pczt.global().tx_version() == constants::V6_TX_VERSION
         && *pczt.global().version_group_id() == constants::V6_VERSION_GROUP_ID
+}
+
+/// Selects an Orchard parsing view for authorization, not a consensus revision.
+///
+/// V5 does not encode the circuit revision: its Orchard flags and V2 notes have
+/// the same wire representation before and after the cross-address restriction.
+/// The V2 parsing view retains the full set of reviewable v5 recipients without
+/// claiming which circuit will prove the transaction. V6 encodes the restricted
+/// Orchard semantics. Proof validity and network activation are not checked here.
+/// Callers must first validate the transaction format.
+#[cfg(feature = "cypherpunk")]
+pub(crate) fn orchard_authorization_version(
+    pczt: &Pczt,
+) -> zcash_vendor::orchard::bundle::BundleVersion {
+    use zcash_vendor::orchard::bundle::BundleVersion;
+
+    if pczt_is_v6(pczt) {
+        BundleVersion::orchard_v3()
+    } else {
+        BundleVersion::orchard_v2()
+    }
 }
 
 #[cfg(feature = "cypherpunk")]

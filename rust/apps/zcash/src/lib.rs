@@ -9,6 +9,9 @@ pub mod pczt;
 mod rng;
 pub mod version;
 
+#[cfg(all(test, feature = "cypherpunk"))]
+mod branch_id_tests;
+
 use errors::{Result, ZcashError};
 
 use alloc::{
@@ -885,7 +888,15 @@ mod legacy_tests {
             pczt::legacy_test_support::legacy_transparent_sample(),
             pczt::legacy_test_support::legacy_transparent_v6_sample(),
         ] {
-            for branch_id in [UNKNOWN_CONSENSUS_BRANCH_ID, u32::from(BranchId::Nu6)] {
+            for branch_id in [
+                UNKNOWN_CONSENSUS_BRANCH_ID,
+                0x1234_5678,
+                u32::from(BranchId::Sprout),
+                u32::from(BranchId::Nu6),
+            ] {
+                if matches!(branch_id, UNKNOWN_CONSENSUS_BRANCH_ID | 0x1234_5678) {
+                    assert!(BranchId::try_from(branch_id).is_err());
+                }
                 let bytes = pczt_with_global(&sample.bytes, |global| {
                     global.consensus_branch_id = branch_id;
                 });
@@ -1297,9 +1308,10 @@ fn signable_shielded_actions<P: consensus::Parameters>(
     }
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&pczt);
+    let orchard_version = pczt::orchard_authorization_version(&pczt);
     let mut actions = Vec::new();
     let verifier = Verifier::new(pczt)
-        .with_orchard::<ZcashError, _>(|bundle| {
+        .with_orchard_bundle_version::<ZcashError, _>(orchard_version, |bundle| {
             collect_signable_shielded_actions(
                 params,
                 bundle,
@@ -1342,8 +1354,9 @@ fn ensure_shielded_actions_are_signed(
     use zcash_vendor::pczt::roles::verifier::Verifier;
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&signed_pczt);
+    let orchard_version = pczt::orchard_authorization_version(&signed_pczt);
     let verifier = Verifier::new(signed_pczt)
-        .with_orchard::<ZcashError, _>(|bundle| {
+        .with_orchard_bundle_version::<ZcashError, _>(orchard_version, |bundle| {
             ensure_actions_are_signed(bundle, SignableShieldedPool::Orchard, signable_actions)
         })
         .map_err(map_shielded_verifier_error)?;

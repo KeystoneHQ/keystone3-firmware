@@ -54,7 +54,7 @@ pub fn check_pczt_orchard<P: consensus::Parameters>(
     let keys = WalletKeys::derive(ufvk)?;
     let should_process_ironwood = super::pczt_should_process_ironwood(pczt);
     let verifier = Verifier::new(pczt.clone())
-        .with_orchard(|bundle| {
+        .with_orchard_bundle_version(super::orchard_authorization_version(pczt), |bundle| {
             check_shielded_bundle(
                 params,
                 seed_fingerprint,
@@ -130,10 +130,11 @@ pub(crate) fn check_and_parse_pczt_shielded<P: consensus::Parameters>(
     let mut checked_actions = alloc::vec::Vec::new();
     let mut parsed_ironwood = None;
     let should_process_ironwood = super::pczt_should_process_ironwood(&pczt);
+    let orchard_version = super::orchard_authorization_version(&pczt);
 
     // Validate Orchard while collecting the rows shown during review.
     let verifier = Verifier::new(pczt)
-        .with_orchard(|bundle| {
+        .with_orchard_bundle_version(orchard_version, |bundle| {
             parsed_orchard = check_and_parse_shielded_bundle(
                 params,
                 seed_fingerprint,

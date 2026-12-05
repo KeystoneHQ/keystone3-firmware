@@ -279,7 +279,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     let mut parsed_transparent = None;
 
     let verifier = Verifier::new(pczt.clone())
-        .with_orchard(|bundle| {
+        .with_orchard_bundle_version(super::orchard_authorization_version(pczt), |bundle| {
             parsed_orchard = parse_orchard(
                 params,
                 seed_fingerprint,

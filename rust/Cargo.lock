@@ -533,6 +533,7 @@ dependencies = [
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rust_tools",
+ "sapling-crypto",
  "serde",
  "serde_with",
  "shardtree",

@@ -643,21 +643,28 @@ where
 }
 
 #[cfg(feature = "orchard")]
-pub fn sign_orchard<T>(llsigner: Signer, signer: &T) -> Result<Signer, T::Error>
+pub fn sign_orchard<T>(
+    llsigner: Signer,
+    bundle_version: orchard::bundle::BundleVersion,
+    signer: &T,
+) -> Result<Signer, T::Error>
 where
     T: PcztSigner,
     T::Error: From<pczt::roles::low_level_signer::OrchardParseError>,
     T::Error: From<orchard::pczt::ParseError>,
     T::Error: From<transparent::pczt::ParseError>,
 {
-    llsigner.sign_orchard_with::<T::Error, _>(|pczt, signable, tx_modifiable| {
-        let lock_time = determine_lock_time(pczt.global(), pczt.transparent().inputs())
-            .ok_or(transparent::pczt::ParseError::InvalidRequiredHeightLocktime)?;
-        let shielded_hash = shielded_sig_commitment(pczt, lock_time, None);
-        signable.actions_mut().iter_mut().try_for_each(|action| {
-            sign_orchard_action(signer, action, &shielded_hash, tx_modifiable)
-        })
-    })
+    llsigner.sign_orchard_with_bundle_version::<T::Error, _>(
+        bundle_version,
+        |pczt, signable, tx_modifiable| {
+            let lock_time = determine_lock_time(pczt.global(), pczt.transparent().inputs())
+                .ok_or(transparent::pczt::ParseError::InvalidRequiredHeightLocktime)?;
+            let shielded_hash = shielded_sig_commitment(pczt, lock_time, None);
+            signable.actions_mut().iter_mut().try_for_each(|action| {
+                sign_orchard_action(signer, action, &shielded_hash, tx_modifiable)
+            })
+        },
+    )
 }
 
 /// Shared per-action signing for the Orchard and Ironwood bundles. The sign/skip

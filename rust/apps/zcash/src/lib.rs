@@ -9,6 +9,9 @@ pub mod pczt;
 mod rng;
 pub mod version;
 
+#[cfg(all(test, feature = "cypherpunk"))]
+mod branch_id_tests;
+
 use errors::{Result, ZcashError};
 
 use alloc::{
@@ -738,8 +741,18 @@ mod legacy_tests {
     use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
     use super::*;
+    use bitcoin::secp256k1::{ecdsa::Signature, Message, PublicKey, Secp256k1};
     use serde::{Deserialize, Serialize};
-    use zcash_vendor::zcash_protocol::consensus::{BranchId, MainNetwork};
+    use zcash_vendor::{
+        pczt::{common::determine_lock_time, roles::verifier::Verifier},
+        pczt_ext,
+        zcash_protocol::{
+            consensus::{BranchId, MainNetwork},
+            constants,
+        },
+    };
+
+    const UNKNOWN_CONSENSUS_BRANCH_ID: u32 = 0xdead_beef;
 
     #[derive(Serialize, Deserialize)]
     struct PcztGlobalPrefix {
@@ -758,10 +771,10 @@ mod legacy_tests {
         proprietary: BTreeMap<String, Vec<u8>>,
     }
 
-    fn pczt_with_consensus_branch_id(bytes: &[u8], branch_id: BranchId) -> Vec<u8> {
+    fn pczt_with_global(bytes: &[u8], update: impl FnOnce(&mut GlobalMirror)) -> Vec<u8> {
         let (mut prefix, rest) =
             postcard::take_from_bytes::<PcztGlobalPrefix>(&bytes[8..]).unwrap();
-        prefix.global.consensus_branch_id = branch_id.into();
+        update(&mut prefix.global);
 
         let mut encoded = bytes[..8].to_vec();
         encoded = postcard::to_extend(&prefix, encoded).unwrap();
@@ -868,16 +881,99 @@ mod legacy_tests {
     }
 
     #[test]
-    fn legacy_rejects_v6_before_nu6_3() {
-        let sample = pczt::legacy_test_support::legacy_transparent_v6_sample();
-        let bytes = pczt_with_consensus_branch_id(&sample.bytes, BranchId::Nu6);
-        let pczt = Pczt::parse(&bytes).unwrap();
-        assert!(pczt::pczt_is_v6(&pczt));
+    fn legacy_accepts_unknown_consensus_branch_ids() {
+        assert!(BranchId::try_from(UNKNOWN_CONSENSUS_BRANCH_ID).is_err());
+        for sample in [
+            pczt::legacy_test_support::legacy_v1_transparent_sample(),
+            pczt::legacy_test_support::legacy_transparent_sample(),
+            pczt::legacy_test_support::legacy_transparent_v6_sample(),
+        ] {
+            for branch_id in [
+                UNKNOWN_CONSENSUS_BRANCH_ID,
+                0x1234_5678,
+                u32::from(BranchId::Sprout),
+                u32::from(BranchId::Nu6),
+            ] {
+                if matches!(branch_id, UNKNOWN_CONSENSUS_BRANCH_ID | 0x1234_5678) {
+                    assert!(BranchId::try_from(branch_id).is_err());
+                }
+                let bytes = pczt_with_global(&sample.bytes, |global| {
+                    global.consensus_branch_id = branch_id;
+                });
+                let normalized = check_pczt_multi_coins(
+                    &MainNetwork,
+                    &bytes,
+                    &sample.xpub,
+                    &sample.seed_fingerprint,
+                    0,
+                )
+                .expect("supported transparent format should check independently of branch ID");
+                assert_eq!(&normalized[..8], &bytes[..8]);
+                assert_eq!(
+                    *Pczt::parse(&normalized)
+                        .unwrap()
+                        .global()
+                        .consensus_branch_id(),
+                    branch_id,
+                );
+                parse_pczt_multi_coins(&MainNetwork, &normalized, &sample.seed_fingerprint).expect(
+                    "supported transparent format should display independently of branch ID",
+                );
 
+                let signed_bytes =
+                    sign_pczt(&normalized, &sample.seed).expect("checked PCZT should sign");
+                assert_eq!(&signed_bytes[..8], &bytes[..8]);
+                let signed = Pczt::parse(&signed_bytes).unwrap();
+                assert_eq!(*signed.global().consensus_branch_id(), branch_id);
+                let changed = Pczt::parse(&pczt_with_global(&signed_bytes, |global| {
+                    global.consensus_branch_id ^= 1;
+                }))
+                .unwrap();
+                let lock_time =
+                    determine_lock_time(signed.global(), signed.transparent().inputs()).unwrap();
+                Verifier::new(signed.clone())
+                    .with_transparent::<(), _>(|bundle| {
+                        let input = &bundle.inputs()[0];
+                        let signature = &input.partial_signatures()[&sample.input_pubkey];
+                        assert_eq!(signature.last(), Some(&pczt_ext::SIGHASH_ALL));
+                        let signature =
+                            Signature::from_der(&signature[..signature.len() - 1]).unwrap();
+                        let pubkey = PublicKey::from_slice(&sample.input_pubkey).unwrap();
+                        let sighash = |pczt: &Pczt| {
+                            input
+                                .with_signable_input(0, |signable| {
+                                    let hash = pczt_ext::shielded_sig_commitment(
+                                        pczt,
+                                        lock_time,
+                                        Some(signable),
+                                    );
+                                    Message::from_digest(
+                                        hash.as_bytes().try_into().expect("32-byte sighash"),
+                                    )
+                                })
+                                .unwrap()
+                        };
+                        let secp = Secp256k1::verification_only();
+                        secp.verify_ecdsa(&sighash(&signed), &signature, &pubkey)
+                            .expect("signature must authorize the supplied branch ID");
+                        assert!(secp
+                            .verify_ecdsa(&sighash(&changed), &signature, &pubkey)
+                            .is_err());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    fn assert_unsupported_transparent_pczt(
+        sample: &pczt::legacy_test_support::LegacyTransparentSample,
+        bytes: &[u8],
+    ) {
         assert_invalid_pczt_message(
             check_pczt_multi_coins(
                 &MainNetwork,
-                &bytes,
+                bytes,
                 &sample.xpub,
                 &sample.seed_fingerprint,
                 0,
@@ -885,15 +981,33 @@ mod legacy_tests {
             "PCZT is not supported by transparent-only checking",
         );
         assert_invalid_pczt_message(
-            parse_pczt_multi_coins(&MainNetwork, &bytes, &sample.seed_fingerprint),
+            parse_pczt_multi_coins(&MainNetwork, bytes, &sample.seed_fingerprint),
             "PCZT is not supported by transparent-only parsing",
         );
         assert_eq!(
-            sign_pczt(&bytes, &sample.seed),
+            sign_pczt(bytes, &sample.seed),
             Err(ZcashError::SigningError(
                 "PCZT is not supported by transparent-only signing".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn legacy_rejects_unsupported_transaction_formats_with_unknown_branch_id() {
+        let sample = pczt::legacy_test_support::legacy_transparent_sample();
+        for (tx_version, version_group_id) in [
+            (constants::V5_TX_VERSION, constants::V6_VERSION_GROUP_ID),
+            (constants::V6_TX_VERSION, constants::V5_VERSION_GROUP_ID),
+            (u32::MAX, constants::V5_VERSION_GROUP_ID),
+            (constants::V5_TX_VERSION, u32::MAX),
+        ] {
+            let bytes = pczt_with_global(&sample.bytes, |global| {
+                global.consensus_branch_id = UNKNOWN_CONSENSUS_BRANCH_ID;
+                global.tx_version = tx_version;
+                global.version_group_id = version_group_id;
+            });
+            assert_unsupported_transparent_pczt(&sample, &bytes);
+        }
     }
 }
 
@@ -1194,9 +1308,10 @@ fn signable_shielded_actions<P: consensus::Parameters>(
     }
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&pczt);
+    let orchard_version = pczt::orchard_authorization_version(&pczt);
     let mut actions = Vec::new();
     let verifier = Verifier::new(pczt)
-        .with_orchard::<ZcashError, _>(|bundle| {
+        .with_orchard_bundle_version::<ZcashError, _>(orchard_version, |bundle| {
             collect_signable_shielded_actions(
                 params,
                 bundle,
@@ -1239,8 +1354,9 @@ fn ensure_shielded_actions_are_signed(
     use zcash_vendor::pczt::roles::verifier::Verifier;
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&signed_pczt);
+    let orchard_version = pczt::orchard_authorization_version(&signed_pczt);
     let verifier = Verifier::new(signed_pczt)
-        .with_orchard::<ZcashError, _>(|bundle| {
+        .with_orchard_bundle_version::<ZcashError, _>(orchard_version, |bundle| {
             ensure_actions_are_signed(bundle, SignableShieldedPool::Orchard, signable_actions)
         })
         .map_err(map_shielded_verifier_error)?;

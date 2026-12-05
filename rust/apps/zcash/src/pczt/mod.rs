@@ -52,6 +52,20 @@ pub(crate) fn parse_pczt_with_encoding(bytes: &[u8]) -> Result<(Pczt, PcztEncodi
 }
 
 pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
+    // Transparent-only callers enforce their format policy with their pool guard.
+    #[cfg(feature = "cypherpunk")]
+    if !matches!(
+        (
+            *pczt.global().tx_version(),
+            *pczt.global().version_group_id()
+        ),
+        (constants::V5_TX_VERSION, constants::V5_VERSION_GROUP_ID)
+            | (constants::V6_TX_VERSION, constants::V6_VERSION_GROUP_ID)
+    ) {
+        return Err(ZcashError::InvalidPczt(
+            "unsupported transaction format".to_string(),
+        ));
+    }
     validate_sapling_bundle_consistency(pczt)?;
     validate_empty_orchard_protocol_bundle_balances(pczt)?;
 
@@ -129,6 +143,27 @@ pub(crate) fn pczt_has_ironwood_actions(pczt: &Pczt) -> bool {
 pub(crate) fn pczt_is_v6(pczt: &Pczt) -> bool {
     *pczt.global().tx_version() == constants::V6_TX_VERSION
         && *pczt.global().version_group_id() == constants::V6_VERSION_GROUP_ID
+}
+
+/// Selects an Orchard parsing view for authorization, not a consensus revision.
+///
+/// V5 does not encode the circuit revision: its Orchard flags and V2 notes have
+/// the same wire representation before and after the cross-address restriction.
+/// The V2 parsing view retains the full set of reviewable v5 recipients without
+/// claiming which circuit will prove the transaction. V6 encodes the restricted
+/// Orchard semantics. Proof validity and network activation are not checked here.
+/// Callers must first validate the transaction format.
+#[cfg(feature = "cypherpunk")]
+pub(crate) fn orchard_authorization_version(
+    pczt: &Pczt,
+) -> zcash_vendor::orchard::bundle::BundleVersion {
+    use zcash_vendor::orchard::bundle::BundleVersion;
+
+    if pczt_is_v6(pczt) {
+        BundleVersion::orchard_v3()
+    } else {
+        BundleVersion::orchard_v2()
+    }
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -271,26 +306,21 @@ pub(crate) fn matching_seed_supported_orchard_account_parts(
 
 /// Returns whether a PCZT carries anything the transparent-only path cannot
 /// handle: shielded content or an unknown transaction format. Transparent-only
-/// v6 is supported by the shared ZIP 244 sighash implementation.
-#[cfg(any(feature = "multi_coins", not(feature = "cypherpunk")))]
+/// v5 and v6 use the supplied branch ID in the ZIP 244 sighash without requiring
+/// that branch ID to be recognized.
+#[cfg(any(test, feature = "multi_coins", not(feature = "cypherpunk")))]
 pub(crate) fn pczt_is_unsupported_by_transparent_only(pczt: &zcash_vendor::pczt::Pczt) -> bool {
-    use zcash_vendor::zcash_protocol::{
-        consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    use zcash_vendor::zcash_protocol::constants::{
+        V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID,
     };
 
-    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
-        .ok()
-        .and_then(|branch_id| branch_id.orchard_protocol_revision());
-    let supported_transaction_format = match (
-        *pczt.global().tx_version(),
-        *pczt.global().version_group_id(),
-        orchard_revision,
-    ) {
-        (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
-        (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
-        _ => false,
-    };
+    let supported_transaction_format = matches!(
+        (
+            *pczt.global().tx_version(),
+            *pczt.global().version_group_id()
+        ),
+        (V5_TX_VERSION, V5_VERSION_GROUP_ID) | (V6_TX_VERSION, V6_VERSION_GROUP_ID)
+    );
 
     !supported_transaction_format
         || !pczt.sapling().spends().is_empty()
@@ -404,6 +434,33 @@ mod consistency_tests {
                     "{pool} value_sum must be zero when {pool} bundle is empty"
                 )))
             );
+        }
+    }
+
+    #[test]
+    fn transparent_only_rejects_shielded_content_with_unknown_branch_id() {
+        const UNKNOWN_CONSENSUS_BRANCH_ID: u32 = 0xdead_beef;
+        assert!(BranchId::try_from(UNKNOWN_CONSENSUS_BRANCH_ID).is_err());
+        for sample in [
+            super::test_support::sample_orchard_change_pczt(),
+            super::test_support::sample_migration_pczt(),
+            super::test_support::sample_ironwood_pczt(),
+        ] {
+            let ((tx_version, version_group_id, _), rest) =
+                postcard::take_from_bytes::<(u32, u32, u32)>(&sample.bytes[8..]).unwrap();
+            let mut bytes = postcard::to_extend(
+                &(tx_version, version_group_id, UNKNOWN_CONSENSUS_BRANCH_ID),
+                sample.bytes[..8].to_vec(),
+            )
+            .unwrap();
+            bytes.extend_from_slice(rest);
+            let pczt = Pczt::parse(&bytes).unwrap();
+            assert_eq!(
+                *pczt.global().consensus_branch_id(),
+                UNKNOWN_CONSENSUS_BRANCH_ID,
+            );
+            assert!(!pczt.orchard().actions().is_empty() || !pczt.ironwood().actions().is_empty());
+            assert!(pczt_is_unsupported_by_transparent_only(&pczt));
         }
     }
 }

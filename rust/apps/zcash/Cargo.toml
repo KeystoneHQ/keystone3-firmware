@@ -37,6 +37,7 @@ shardtree = "0.8"
 # `BuildConfig::orchard_pool_bundle_type` value; orchard is already built transitively
 # via the `zcash_primitives` dev-dependency.
 orchard = { version = "0.16", default-features = false }
+sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

@@ -533,6 +533,7 @@ dependencies = [
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rust_tools",
+ "sapling-crypto",
  "serde",
  "serde_with",
  "shardtree",
@@ -3430,8 +3431,6 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 [[package]]
 name = "pczt"
 version = "0.10.0-keystone.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ddcc0b4cb11acd99a3b3d3c323652f0e2da10dcb4a8465227d79c9d93d8c75c"
 dependencies = [
  "blake2b_simd",
  "bls12_381",

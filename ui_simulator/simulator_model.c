@@ -6,6 +6,7 @@
 #include "gui_views.h"
 #include "cjson/cJSON.h"
 #include "stdint.h"
+#include <stdlib.h>
 #include "gui_resolve_ur.h"
 #include <time.h>
 
@@ -22,8 +23,6 @@ bool fingerRegisterState[3] = {true, false, false};
 bool g_reboot = false;
 bool g_otpProtect = false;
 
-// Comment out this macro if you need to retrieve data from the file
-#define GET_QR_DATA_FROM_SCREEN
 void ReadOtpData(uint32_t addr, uint8_t *data, uint32_t len)
 {
 
@@ -539,10 +538,9 @@ uint8_t *FatfsFileReadBytes(const char *path, uint32_t *readBytes)
     return buffer;
 }
 
-int32_t prepare_qrcode()
+int32_t prepare_qrcode(const char *path)
 {
-    printf("prepare_qrcode\r\n");
-    char *path = "C:/assets/qrcode_data.txt";
+    printf("prepare_qrcode %s\r\n", path);
     memset(buffer, '\0', 100 * 1024);
 
     lv_fs_file_t fd;
@@ -585,7 +583,6 @@ int32_t prepare_qrcode()
     return readBytes;
 }
 
-#ifdef GET_QR_DATA_FROM_SCREEN
 #define SCREEN_QR_MAX_LOOP_COUNT 512
 static struct URParseResult *urResult;
 static UrViewType_t viewType;
@@ -658,18 +655,18 @@ static bool on_qr_detected(const char *qrString)
     return false;
 }
 
-int32_t read_qrcode()
+static int32_t read_qrcode_from_screen(void)
 {
     reset_qr_state();
     read_qr_code_from_screen(on_qr_detected, SCREEN_QR_MAX_LOOP_COUNT);
     reset_qr_state();
     return 0;
 }
-#else
-int32_t read_qrcode()
+
+static int32_t read_qrcode_from_file(const char *path)
 {
     UrViewType_t viewType;
-    int32_t readLen = prepare_qrcode();
+    int32_t readLen = prepare_qrcode(path);
     if (readLen <= 0) {
         return readLen;
     }
@@ -762,7 +759,22 @@ int32_t read_qrcode()
         i++;
     }
 }
-#endif
+
+/// The default path `read_qrcode` reads fragments from.
+#define DEFAULT_QR_DATA_PATH "C:/assets/qrcode_data.txt"
+
+/// Fakes a scan, since the simulator has no camera.
+///
+/// Searches the host's own display for a QR code by default. If `KEYSTONE_SIMULATOR_QR_FILE` is
+/// set, then fragments are read from a file instead.
+int32_t read_qrcode()
+{
+    const char *fromFile = getenv("KEYSTONE_SIMULATOR_QR_FILE");
+    if (fromFile == NULL || fromFile[0] == '\0') {
+        return read_qrcode_from_screen();
+    }
+    return read_qrcode_from_file(strcmp(fromFile, "1") == 0 ? DEFAULT_QR_DATA_PATH : fromFile);
+}
 
 bool GetEnsName(const char *addr, char *name)
 {

@@ -337,6 +337,15 @@ pub struct ProgramDetailTokenCloseAccount {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub struct ProgramDetailTokenWithdrawExcessLamports {
+    pub source_account: String,
+    pub recipient: String,
+    pub authority: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ProgramDetailTokenBurn {
     pub account: String,
     pub mint: String,
@@ -1205,6 +1214,7 @@ pub enum ProgramDetail {
     TokenMintTo(ProgramDetailTokenMintTo),
     TokenBurn(ProgramDetailTokenBurn),
     TokenCloseAccount(ProgramDetailTokenCloseAccount),
+    TokenWithdrawExcessLamports(ProgramDetailTokenWithdrawExcessLamports),
     TokenFreezeAccount(ProgramDetailTokenFreezeAccount),
     TokenThawAccount(ProgramDetailTokenThawAccount),
     TokenTransferChecked(ProgramDetailTokenTransferChecked),
@@ -1352,6 +1362,9 @@ mod tests {
             ProgramDetail::TokenMintTo(ProgramDetailTokenMintTo::default()),
             ProgramDetail::TokenBurn(ProgramDetailTokenBurn::default()),
             ProgramDetail::TokenCloseAccount(ProgramDetailTokenCloseAccount::default()),
+            ProgramDetail::TokenWithdrawExcessLamports(
+                ProgramDetailTokenWithdrawExcessLamports::default(),
+            ),
             ProgramDetail::TokenFreezeAccount(ProgramDetailTokenFreezeAccount::default()),
             ProgramDetail::TokenThawAccount(ProgramDetailTokenThawAccount::default()),
             ProgramDetail::TokenTransferChecked(ProgramDetailTokenTransferChecked::default()),

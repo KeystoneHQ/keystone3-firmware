@@ -432,6 +432,26 @@ pub mod instruction {
             /// The freeze authority/multisignature of the mint.
             freeze_authority: COption<Pubkey>,
         },
+        /// This instruction is to be used to rescue SOL sent to any `TokenProgram`
+        /// owned account by sending them to any other account, leaving behind only
+        /// lamports for rent exemption.
+        ///
+        /// This instruction accepts multisignature accounts owned by either
+        /// the Token or Token-2022 programs.
+        ///
+        /// Accounts expected by this instruction:
+        ///
+        ///   * Single authority
+        ///   0. `[writable]` The source account.
+        ///   1. `[writable]` The destination account.
+        ///   2. `[signer]` The source account's authority.
+        ///
+        ///   * Multisignature authority
+        ///   0. `[writable]` The source account.
+        ///   1. `[writable]` The destination account.
+        ///   2. `[]` The source account's multisignature authority.
+        ///   3. `..+M` `[signer]` M signer accounts.
+        WithdrawExcessLamports,
     }
 
     impl TokenInstruction {
@@ -538,6 +558,7 @@ pub mod instruction {
                         remaining,
                     )
                 }
+                38 => (Self::WithdrawExcessLamports, rest),
                 _ => return Err(TokenError::InvalidInstruction.into()),
             };
 
@@ -601,7 +622,7 @@ pub mod instruction {
 
         #[test]
         fn fixed_length_instructions_reject_trailing_data() {
-            for tag in [1u8, 5, 9, 10, 11, 17] {
+            for tag in [1u8, 5, 9, 10, 11, 17, 38] {
                 assert!(TokenInstruction::unpack(&[tag]).is_ok(), "tag={tag}");
                 assert!(TokenInstruction::unpack(&[tag, 0xaa]).is_err(), "tag={tag}");
             }

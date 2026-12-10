@@ -1403,6 +1403,49 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_squads_instructions_are_reviewed_as_unknown() {
+        let squads = "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf";
+
+        // SetComputeUnitLimit, SetComputeUnitPrice, a System transfer and
+        // config_transaction_execute, which the Squads parser does not list.
+        let data = hex::decode("80010004080101010101010101010101010101010101010101010101010101010101010101bf971b59108b5b85a04fb093f1e21b4e3fd4c4c8f487dd09b95752769f0dd8c3020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a4000000000000000000000000000000000000000000000000000000000000000000000000681c4ce47e22368b8b1555ec887af092efc7efbb66ca3f52fbf68d4ac9cb7a8040404040404040404040404040404040404040404040404040404040404040407070707070707070707070707070707070707070707070707070707070707070404000502400d0300040009038813000000000000050200010c02000000a0860100000000000606020003070005087292f4bdfc8c242800").unwrap();
+        let parsed = ParsedSolanaTx::build(&data).unwrap();
+        assert!(matches!(parsed.display_type, SolanaTxDisplayType::Transfer));
+        assert_eq!(parsed.unknown_programs, vec![squads.to_string()]);
+        assert_eq!(
+            parsed.overview_order,
+            vec![
+                (1, OverviewAction::General(0)),
+                (2, OverviewAction::General(1)),
+                (3, OverviewAction::Primary),
+                (4, OverviewAction::Unknown(0)),
+            ]
+        );
+
+        // vault_transaction_execute followed by vault_transaction_accounts_close.
+        let mut raw = vec![1, 0, 1, 2];
+        raw.extend([1; 32]);
+        raw.extend(bitcoin::base58::decode(squads).unwrap());
+        raw.extend([9; 32]);
+        raw.push(2);
+        for discriminator in ["c208a15799a419ab", "c447bbb00223aaa5"] {
+            let data = hex::decode(discriminator).unwrap();
+            raw.extend([1, 0, data.len() as u8]);
+            raw.extend(data);
+        }
+        let parsed = ParsedSolanaTx::build(&raw).unwrap();
+        assert!(matches!(parsed.display_type, SolanaTxDisplayType::SquadsV4));
+        assert_eq!(parsed.unknown_programs, vec![squads.to_string()]);
+        assert_eq!(
+            parsed.overview_order,
+            vec![
+                (1, OverviewAction::Primary),
+                (2, OverviewAction::Unknown(0))
+            ]
+        );
+    }
+
+    #[test]
     fn interleaved_squads_preserves_raw_instruction_order() {
         let squads = "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf";
         let unknown = bitcoin::base58::encode(&[7; 32]);

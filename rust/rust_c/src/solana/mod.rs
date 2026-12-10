@@ -198,6 +198,43 @@ mod fixture_tests {
     }
 
     #[test]
+    fn unlisted_squads_instruction_passes_check_review_and_signing() {
+        let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
+        let mut mfp = [0x73, 0xc5, 0xda, 0x0a];
+        let path = "m/44'/501'/0'";
+        let signer = app_solana::get_public_key(&seed, &path.to_string()).unwrap();
+        let program =
+            bitcoin::base58::decode("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf").unwrap();
+        // config_transaction_execute, which the Squads parser does not list.
+        let data = hex::decode("7292f4bdfc8c2428").unwrap();
+        let mut raw = alloc::vec![1, 0, 1, 2];
+        raw.extend(&signer);
+        raw.extend(&program);
+        raw.extend([7; 32]);
+        raw.extend([1, 1, 0, data.len() as u8]);
+        raw.extend(data);
+        let mut request = SolSignRequest::new(
+            None,
+            raw,
+            ur_registry::crypto_key_path::CryptoKeyPath::from_path(path.to_string(), Some(mfp))
+                .unwrap(),
+            None,
+            None,
+            SignType::Transaction,
+        );
+        unsafe {
+            use crate::common::free::Free;
+            let ptr = &mut request as *mut _ as PtrUR;
+            let check = alloc::boxed::Box::from_raw(solana_check(ptr, mfp.as_mut_ptr(), 4));
+            assert_eq!(*(&*check as *const TransactionCheckResult as *const u32), 0);
+            check.free();
+            assert_eq!(parse_tx_results(&mut request), 2);
+            let expected = build_sign_result(ptr, &seed).unwrap().get_signature();
+            assert_eq!(checked_signature(&mut request, &seed), Some(expected));
+        }
+    }
+
+    #[test]
     fn v1_security_checks_apply_at_final_signing() {
         let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
         let dataset: serde_json::Value =

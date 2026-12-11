@@ -61,6 +61,7 @@ app_arweave = { workspace = true, optional = true }
 app_stellar = { workspace = true, optional = true }
 app_ton = { workspace = true, optional = true }
 app_zcash = { workspace = true, optional = true }
+app_zcash_bonsai = { workspace = true, optional = true }
 app_monero = { workspace = true, optional = true }
 app_avalanche = { workspace = true, optional = true }
 app_iota = { workspace = true, optional = true }
@@ -91,6 +92,8 @@ xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk"]
+# Bonsai key export for cypherpunk builds. Release builds leave it off.
+bonsai = ["dep:app_zcash_bonsai"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]

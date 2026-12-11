@@ -1,0 +1,17 @@
+[package]
+name = "app_zcash_bonsai"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bonsai = { package = "zpq-blake2-160", version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
+postcard = { version = "1.0.3", default-features = false, features = ["alloc"] }
+serde = { workspace = true }
+zeroize = { workspace = true }
+zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
+
+[dev-dependencies]
+address = { package = "zakura-address", version = "=7.0.0-alpha.8", default-features = false }
+hex = { workspace = true }
+protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false }
+transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }

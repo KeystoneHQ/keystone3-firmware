@@ -5,6 +5,7 @@
 #include "gui_chain.h"
 #include "keystore.h"
 #include "screen_manager.h"
+#include "general/eapdu_services/service_resolve_ur.h"
 #include "gui_chain.h"
 
 #define MAX_MEMO_LENGTH 1024
@@ -94,6 +95,14 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t* last_view = NULL;
+
+    if (data->bonsai_network != NULL) {
+        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+    }
+    if (data->bonsai_keys != NULL) {
+        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        return;
+    }
 
     if (data->has_sapling) {
         last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
@@ -350,7 +359,9 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
 #ifdef CYPHERPUNK_VERSION
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), &g_checkedPczt);
+    bool overUsb = GetCurrentUSParsingRequestID() != 0xFFFF;
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
+    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
 #endif
 }
 

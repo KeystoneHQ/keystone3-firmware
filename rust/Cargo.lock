@@ -544,6 +544,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_zcash_bonsai"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "postcard",
+ "serde",
+ "zakura-address",
+ "zakura-protocol",
+ "zakura-transparent",
+ "zeroize",
+ "zip32",
+ "zpq-blake2-160",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1317,6 +1332,18 @@ name = "colorchoice"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b05b61dc5112cbb17e4b6cd61790d9845d13888356391624cbe7e41efeac1e75"
+
+[[package]]
+name = "const-hex"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "proptest",
+ "serde_core",
+]
 
 [[package]]
 name = "const-oid"
@@ -4185,6 +4212,7 @@ dependencies = [
  "app_wallets",
  "app_xrp",
  "app_zcash",
+ "app_zcash_bonsai",
  "base64 0.11.0",
  "bcs",
  "bitcoin",
@@ -5797,6 +5825,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-address"
+version = "7.0.0-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3fbe23d6b038d3ffe869ba32cfdb8db19a53e6d5a66ce3b1def81475cb6b08"
+dependencies = [
+ "bech32 0.11.0",
+ "blake2b_simd",
+ "bs58",
+ "corez",
+ "zakura-protocol",
+]
+
+[[package]]
+name = "zakura-protocol"
+version = "7.0.0-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e914e8ddd1a1e2886b97858a1c53bf0b4a9c6f84d2ef173aefe2f2202c116dd9"
+dependencies = [
+ "corez",
+ "hex",
+ "nonempty",
+]
+
+[[package]]
+name = "zakura-transparent"
+version = "7.0.0-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "641446f886b435cdea11caf901750f3379828f290617134b44dbcb5b05ea6550"
+dependencies = [
+ "blake2b_simd",
+ "bs58",
+ "corez",
+ "getset",
+ "hex",
+ "nonempty",
+ "ripemd 0.1.3",
+ "sha2 0.10.9",
+ "subtle",
+ "zakura-address",
+ "zakura-protocol",
+ "zakura-zcash-script",
+ "zcash_spec",
+ "zpq-blake2-160",
+]
+
+[[package]]
+name = "zakura-zcash-script"
+version = "0.0.4-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "544833d2020dbb12c9440edc89aba5f87f7879206c7b29e521a0560f38817cf4"
+dependencies = [
+ "bitflags 2.13.2",
+ "bounded-vec",
+ "const-hex",
+ "ripemd 0.1.3",
+ "sha1",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "zcash_address"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6046,6 +6135,16 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-blake2-160"
+version = "0.4.0-rc.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e6f956bcce15400f7347934868c3a1e9818408a19c442856a10b0e8ed6b18"
+dependencies = [
+ "blake2",
  "zeroize",
 ]
 

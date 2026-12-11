@@ -175,6 +175,15 @@ static void GotoFailPage(StatusEnum error_code, const char *error_message)
 
 static bool IsRequestAllowed(uint32_t requestID)
 {
+#ifdef BONSAI
+    // Bonsai refuses USB requests, and reads REQUEST_ID_IDLE as no USB request, so a USB
+    // request can't use it.
+    if (requestID == REQUEST_ID_IDLE) {
+        const char *data = "Request ID 0xFFFF is reserved";
+        HandleURResultViaUSBFunc(data, strlen(data), requestID, PRS_PARSING_DISALLOWED);
+        return false;
+    }
+#endif
     if (g_requestID != REQUEST_ID_IDLE) {
         const char *data = "Previous request is not finished";
         StatusEnum status = PRS_PARSING_DISALLOWED;

@@ -13,9 +13,12 @@ use alloc::{
 };
 use app_zcash::{
     errors::ZcashError,
-    pczt::structs::{ParsedFrom, ParsedPczt, ParsedTo, ParsedTransparent},
+    pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
-use app_zcash_bonsai::{Error, KeyRequest, LegacyKeys, Network, Request, Reviewed, REPLY_CAPACITY};
+use app_zcash_bonsai::{
+    Error, KeyRequest, LegacyKeys, Network, Request, Reviewed, ReviewedCoin, ReviewedPool,
+    REPLY_CAPACITY,
+};
 use bitcoin::secp256k1::{Message, Secp256k1};
 use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
 
@@ -81,27 +84,34 @@ pub(super) fn display(
             )
         })
         .collect();
-    let to = review
-        .outputs
-        .iter()
-        .map(|output| {
-            ParsedTo::new(
-                output.address.clone(),
-                zec(output.amount_zat),
-                output.amount_zat,
-                false,
-                false,
-                None,
-                false,
-            )
+    let to = |output: &ReviewedCoin| {
+        ParsedTo::new(
+            output.address.clone(),
+            zec(output.amount_zat),
+            output.amount_zat,
+            false,
+            false,
+            output.memo.clone(),
+            false,
+        )
+    };
+    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty())
+        .then(|| ParsedTransparent::new(from, review.outputs.iter().map(to).collect()));
+    let shielded = |pool: &ReviewedPool| {
+        (!pool.inputs.is_empty() || !pool.outputs.is_empty()).then(|| {
+            let from = pool
+                .inputs
+                .iter()
+                .map(|&value| ParsedFrom::new(None, zec(value), value, false))
+                .collect();
+            ParsedOrchard::new(from, pool.outputs.iter().map(to).collect())
         })
-        .collect();
-    let sent = review.outputs.iter().map(|output| output.amount_zat).sum();
+    };
     let mut display = DisplayPczt::from(&ParsedPczt::new(
-        Some(ParsedTransparent::new(from, to)),
-        None,
-        None,
-        zec(sent),
+        transparent,
+        shielded(&review.orchard),
+        shielded(&review.ironwood),
+        zec(review.total_zat),
         zec(review.fee_zat),
         false,
     ));
@@ -125,7 +135,7 @@ pub(super) fn sign(
             .map_err(refused);
     }
     review(data, wallet, account)?
-        .sign(seed, &mut SeedKeys(seed))
+        .sign(seed, &mut SeedKeys(seed), &mut app_zcash::DeviceRng)
         .map_err(refused)
 }
 
@@ -284,6 +294,39 @@ mod tests {
         let reply = sign(&request, &wallet, 0, &seed, false).unwrap();
         assert!(reply.len() > envelope.len());
         assert!(check(&request, &wallet, 1, false).is_err());
+    }
+
+    /// The QR review keeps the two shielded pools separate, including Orchard change.
+    #[test]
+    fn shows_and_signs_a_migration() {
+        let (seed, wallet) = payment_seed();
+        let envelope =
+            include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/orchard_to_ironwood.pczt");
+        let request = payment(envelope, 0, wallet);
+        assert!(check(&request, &wallet, 0, true).is_err());
+        check(&request, &wallet, 0, false).unwrap();
+        let display = display(&request, &wallet, 0).unwrap();
+        unsafe {
+            assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
+            assert_eq!(recover_c_char(display.total_transfer_value), "0.0068 ZEC");
+            assert_eq!(recover_c_char(display.fee_value), "0.0002 ZEC");
+            assert!(display.transparent.is_null());
+            let orchard = &*display.orchard;
+            assert_eq!((*orchard.from).size, 1);
+            assert_eq!(recover_c_char((*(*orchard.from).data).value), "0.007 ZEC");
+            assert_eq!((*orchard.to).size, 1);
+            assert_eq!(recover_c_char((*(*orchard.to).data).value), "0.001 ZEC");
+            let ironwood = &*display.ironwood;
+            assert_eq!((*ironwood.from).size, 0);
+            assert_eq!((*ironwood.to).size, 1);
+            let output = &*(*ironwood.to).data;
+            assert_eq!(recover_c_char(output.value), "0.0058 ZEC");
+            assert_eq!(recover_c_char(output.memo), "v7 payment");
+            assert!(!output.is_change && !output.is_mine);
+            display.free();
+        }
+        let reply = sign(&request, &wallet, 0, &seed, false).unwrap();
+        assert!(reply.len() > envelope.len());
     }
 
     #[test]

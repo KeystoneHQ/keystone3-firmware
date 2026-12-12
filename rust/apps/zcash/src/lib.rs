@@ -7,6 +7,8 @@ pub mod errors;
 pub mod pczt;
 #[cfg(any(feature = "cypherpunk", test))]
 mod rng;
+#[cfg(feature = "cypherpunk")]
+pub use rng::DeviceRng;
 pub mod version;
 
 use errors::{Result, ZcashError};

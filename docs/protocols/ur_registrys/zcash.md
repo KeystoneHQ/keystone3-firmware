@@ -187,11 +187,14 @@ shows the network and the receivers it will share. It then derives each key with
 registered key derivation, context `Zcash PQ transparent keys` and ZIP number 333, at
 `coin_type' / account' / 0' / index'`, with the last element tagged `[1, 0]`.
 
-### Bonsai Payments
+### V7 payments
 
-The same build signs payments from Bonsai receivers. The request travels as the `data` of a
-`zcash-pczt` too, and is `"ZBRQ" || 0x01 || postcard_body`. The reply `data` is the signed
-ZIP 374 PCZT v3, which is still a draft.
+A cypherpunk build with `-DBONSAI=ON` signs ZIP 248 v7 payments by QR only. A payment can
+combine legacy transparent P2PKH and Bonsai inputs with Orchard and Ironwood actions.
+Either transparent key list can be empty. Even a fully shielded payment uses the same
+`zcash-pczt` request data, `"ZBRQ" || 0x01 || postcard_body`. The reply data is the signed
+ZIP 374 PCZT v3, with Orchard and Ironwood actions in the ZIP 374 encoding. Both ZIPs are
+drafts.
 
 ```rust
 struct Request {
@@ -209,19 +212,30 @@ struct LegacyKey {
 }
 ```
 
-Before the seed is unlocked, the device checks the fingerprint and the account and parses
-the PCZT for the network. It refuses a payment whose value doesn't balance, that carries a
-Sapling or Orchard bundle, that moves value through Ironwood, or that burns value under
-ZIP 233, since the screen shows none of these. It also refuses a payment that breaks the v7
-transaction rules, a PQ input that needs a key other than a single Bonsai key, a PQ
-signature or final script that doesn't verify, a legacy input that is already final, and a
-reply that wouldn't fit 64 KiB. The screen shows the network, the coins the payment spends,
-the amount, the fee and each output. ZIP 374 lets a signer show a Bonsai output as change
-only for a ZIP 333 change key, which ZIP 333 doesn't derive yet, so the wallet's change
-shows as an ordinary output.
+The wallet must finalize the inputs and outputs before sending the PCZT. Sign dummy
+spends and remove dummy spending keys. Keep the data needed to check each action's net
+value commitment and output note, even for zero values. Include the spend note, full
+viewing key and randomizer for each funded or unsigned spend, including any zero spend
+the account must authorize for Orchard change. Any ZIP 32 spend hint for that account
+must match the fingerprint and `m/32'/coin_type'/account'`.
 
-Once the seed is unlocked, the device checks the key of every PQ input that waits for a
-signature before it signs anything. It then signs each legacy input with its BIP 44 key and
-each waiting PQ input with its Bonsai key. A PQ input that already has a signature or a
-final script stays as it is, and a legacy input's signature comes out the same each time, so
-a retry of a signed request comes back unchanged.
+Before unlock the device checks the network, fingerprint, account, v7 transaction rules,
+fee, pool balances, commitments, recipient addresses and existing shielded signatures.
+It checks that funded notes decrypt to the disclosed outputs. A fabricated zero output
+need not decrypt. It refuses Sapling bundles, ZIP 233 value removal, leftover dummy
+keys, finalized legacy inputs, invalid PQ signatures or final scripts, and unfinished PQ
+inputs that require more than a single Bonsai key. The signed reply must fit 64 KiB,
+including 64 bytes for each missing shielded signature.
+
+The screen shows the network, fee and total of all outputs, including payments back to
+the wallet. It groups spends and outputs by pool. Shielded outputs show the checked user
+address or a unified address for the receiver, and any recovered memo. The device
+refuses a memo that isn't text. Zero outputs without a memo or user address are hidden.
+The device doesn't infer change from wallet labels. Offline review doesn't verify proofs
+or chain membership.
+
+After unlock the device matches the shielded viewing key and each waiting PQ key to
+the seed and account. It signs each missing Orchard and Ironwood spend authorization
+over its pool and action digest, each legacy input with its BIP 44 key and each waiting
+PQ input with its Bonsai key. A retry preserves existing shielded and PQ signatures
+and PQ final scripts. Legacy signatures are deterministic.

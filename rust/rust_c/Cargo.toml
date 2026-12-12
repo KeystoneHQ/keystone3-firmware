@@ -92,7 +92,7 @@ xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk"]
-# Bonsai key export for cypherpunk builds. Release builds leave it off.
+# Bonsai key export and v7 payments for cypherpunk builds. Release builds leave it off.
 bonsai = ["dep:app_zcash_bonsai"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]

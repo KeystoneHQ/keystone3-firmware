@@ -1,20 +1,28 @@
-use crate::{decode, derive_regular_key, encode, Error, Network};
+use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network};
 use address::{
-    unified::{pq_lookup, PqReceiver, PqScheme},
+    unified::{self, pq_lookup, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem},
     ToAddress, ZcashAddress,
 };
 use alloc::{
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::convert::Infallible;
+use ff::PrimeField;
+use orchard::{
+    keys::{FullViewingKey, SpendAuthorizingKey, SpendingKey},
+    ValuePool,
+};
+use pasta_curves::pallas;
 use primitives::transaction::pq::pczt::{self as section, SignerError};
-use protocol::value::ZatBalance;
+use protocol::memo::Memo;
+use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use transparent::{address::TransparentAddress, pq::ParameterSet};
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
-use zip32::fingerprint::SeedFingerprint;
+use zip32::{fingerprint::SeedFingerprint, ChildIndex};
 
 /// The reply capacity the firmware passes to [`Request::review`]. A signed reply leaves
 /// the device as an animated QR, so only its scan time bounds it, unlike a request, which
@@ -59,6 +67,22 @@ pub struct Request {
 pub struct ReviewedCoin {
     pub address: String,
     pub amount_zat: u64,
+    pub memo: Option<String>,
+}
+
+/// The funded spends and visible outputs of one shielded pool.
+#[derive(Default)]
+pub struct ReviewedPool {
+    pub inputs: Vec<u64>,
+    pub outputs: Vec<ReviewedCoin>,
+}
+
+/// An unsigned action at its original index, including wallet-controlled zero spends.
+struct PendingSpend {
+    pool: ValuePool,
+    index: usize,
+    alpha: pallas::Scalar,
+    sighash: [u8; 32],
 }
 
 /// What the device screen shows. Amounts and addresses come from the parsed coins. ZIP 374
@@ -69,6 +93,9 @@ pub struct Review {
     pub account: u32,
     pub inputs: Vec<ReviewedCoin>,
     pub outputs: Vec<ReviewedCoin>,
+    pub orchard: ReviewedPool,
+    pub ironwood: ReviewedPool,
+    pub total_zat: u64,
     pub fee_zat: u64,
 }
 
@@ -76,6 +103,8 @@ pub struct Review {
 /// except the seed.
 pub struct Reviewed {
     pczt: Pczt,
+    spend_fvk: Option<[u8; 96]>,
+    pending: Vec<PendingSpend>,
     seed_fingerprint: [u8; 32],
     account: u32,
     legacy_keys: Vec<LegacyKey>,
@@ -104,12 +133,13 @@ impl Request {
     /// each PQ signature and final script that the request already carries, and refuses a
     /// PQ input without a final script unless its coin commits to a single key, and a
     /// legacy input that is already final. Ownership of the inputs is checked when signing.
-    /// The device doesn't check the spent coins: every v7 digest commits to them, so a
-    /// signature over a misstated coin doesn't verify.
+    /// Shielded spends must disclose their viewing key and note data. The device checks
+    /// commitments and signatures offline. It cannot check chain membership.
     pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
+        check_key_origin(self.account, 0)?;
         let network = self.network.into();
         let pczt = Pczt::parse_on_device(&self.envelope, network).map_err(|_| Error::Envelope)?;
         let pq = pczt.pq_transparent();
@@ -128,8 +158,69 @@ impl Request {
         {
             return Err(Error::Key);
         }
-        // The reply is the device's own encoding of the PCZT, which writes out in full any
-        // Ironwood field the request left for the device to derive, plus the signatures.
+        if pczt.has_sapling() || pczt.global().zip233_amount() != 0 {
+            return Err(Error::Output);
+        }
+        let shielded = pczt.review_shielded().map_err(|_| Error::Envelope)?;
+        let mut orchard = ReviewedPool::default();
+        let mut ironwood = ReviewedPool::default();
+        let mut pending = Vec::new();
+        let mut spend_fvk = None;
+        for (pool, actions, rows) in [
+            (ValuePool::Orchard, shielded.orchard, &mut orchard),
+            (ValuePool::Ironwood, shielded.ironwood, &mut ironwood),
+        ] {
+            for (index, action) in actions.into_iter().enumerate() {
+                if let Some(fvk) = action.spend_fvk {
+                    if spend_fvk.get_or_insert(*fvk) != fvk {
+                        return Err(Error::Key);
+                    }
+                    if let Some((fingerprint, path)) = action.derivation {
+                        let expected = [32, self.network.coin_type(), self.account]
+                            .map(|i| ChildIndex::hardened(i).index());
+                        if fingerprint != wallet || path != expected {
+                            return Err(Error::Key);
+                        }
+                    }
+                }
+                if let Some(alpha) = action.alpha {
+                    pending.push(PendingSpend {
+                        pool,
+                        index,
+                        alpha: pallas::Scalar::from_repr(alpha)
+                            .into_option()
+                            .ok_or(Error::Key)?,
+                        sighash: action.sighash,
+                    });
+                }
+                if !action.spend_value.is_zero() {
+                    rows.inputs.push(action.spend_value.into_u64());
+                }
+                let memo = match action.memo {
+                    None => None,
+                    Some(memo) => shown_memo(memo.as_stripped_bytes())?,
+                };
+                if action.output_value.is_zero() && memo.is_none() && action.user_address.is_none()
+                {
+                    continue;
+                }
+                let address = match action.user_address {
+                    Some(address) => address.to_string(),
+                    None => unified::Address::try_from_items(
+                        Revision::R0,
+                        vec![Uitem::Data(Receiver::Orchard(action.recipient))],
+                    )
+                    .map_err(|_| Error::Output)?
+                    .encode(&network),
+                };
+                rows.outputs.push(ReviewedCoin {
+                    address,
+                    amount_zat: action.output_value.into_u64(),
+                    memo,
+                });
+            }
+        }
+        // Each shielded signature fills a fixed-size option whose tag is already present.
         // Common's PQ signer skips an input that already has a signature or a final
         // script, so only the others need reply space: exactly what their signatures add
         // to the reply's encoding. Legacy inputs are signed again, and each entry holds a
@@ -147,23 +238,11 @@ impl Request {
             .len()
             .checked_mul(112)
             .and_then(|n| n.checked_add(pq_signatures))
+            .and_then(|n| n.checked_add(pending.len().checked_mul(64)?))
             .and_then(|n| n.checked_add(pczt.serialize().len()))
             .ok_or(Error::Capacity)?;
         if reply_bound > transport_capacity {
             return Err(Error::Capacity);
-        }
-        // The review shows the transparent outputs and the fee, which must balance every
-        // pool's value. A request that moves value into or out of a shielded pool, or
-        // removes it from circulation (ZIP 233), would spend more than the screen shows.
-        // `parse_on_device` checks the balance only once `tx_modifiable` is zero, so it is
-        // checked here before the screen shows the fee. No request from the wallet carries a
-        // Sapling or an Orchard bundle, so one is refused even when its value nets to zero.
-        pczt.check_value_balance().map_err(|_| Error::Envelope)?;
-        if pczt.has_sapling_or_orchard()
-            || moves_ironwood(&pczt)
-            || pczt.global().zip233_amount() != 0
-        {
-            return Err(Error::Output);
         }
         // The device holds single keys only, so it refuses before review a coin that needs
         // another kind of spend. A threshold coin that already carries a cosigner's
@@ -175,18 +254,21 @@ impl Request {
         {
             return Err(Error::Key);
         }
-        // Before it signs, Common's PQ signer checks the request and the v7 transaction
-        // rules, and verifies every signature and final script that the request carries. A
-        // dry run that holds no key does that before review.
-        Pczt::parse_on_device(&self.envelope, network)
-            .map_err(|_| Error::Envelope)?
-            .sign_bonsai(|_| Ok::<_, Infallible>(None))
-            .map_err(|e| match e {
-                BonsaiSigningError::Signing(SignerError::InvalidExistingSignature(index)) => {
-                    Error::InvalidSignature(index)
-                }
-                _ => Error::Envelope,
-            })?;
+        // `review_shielded` checked the request and the v7 transaction rules. Common's PQ
+        // signer also verifies every signature and final script that the request carries
+        // before it signs. A dry run that holds no key does that before review. Only a retry
+        // carries any.
+        if pq.inputs().iter().any(|input| !waits(input)) {
+            Pczt::parse_on_device(&self.envelope, network)
+                .map_err(|_| Error::Envelope)?
+                .sign_bonsai(|_| Ok::<_, Infallible>(None))
+                .map_err(|e| match e {
+                    BonsaiSigningError::Signing(SignerError::InvalidExistingSignature(index)) => {
+                        Error::InvalidSignature(index)
+                    }
+                    _ => Error::Envelope,
+                })?;
+        }
         let legacy_address = |address| {
             match address {
                 TransparentAddress::PublicKeyHash(hash) => {
@@ -204,6 +286,7 @@ impl Request {
         let mut inputs = Vec::new();
         for input in legacy.inputs() {
             inputs.push(ReviewedCoin {
+                memo: None,
                 address: legacy_address(
                     TransparentAddress::from_script_from_chain(input.script_pubkey())
                         .ok_or(Error::Key)?,
@@ -213,6 +296,7 @@ impl Request {
         }
         for input in pq.inputs() {
             inputs.push(ReviewedCoin {
+                memo: None,
                 address: pq_address(input.coin().commitment()),
                 amount_zat: input.coin().value().into_u64(),
             });
@@ -220,6 +304,7 @@ impl Request {
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
             outputs.push(ReviewedCoin {
+                memo: None,
                 address: legacy_address(
                     TransparentAddress::from_script_pubkey(out.script_pubkey())
                         .ok_or(Error::Output)?,
@@ -233,19 +318,31 @@ impl Request {
                 return Err(Error::Output);
             }
             outputs.push(ReviewedCoin {
+                memo: None,
                 address: pq_address(coin.commitment()),
                 amount_zat: coin.value().into_u64(),
             });
         }
+        let total_zat = outputs
+            .iter()
+            .chain(&orchard.outputs)
+            .chain(&ironwood.outputs)
+            .try_fold(0u64, |sum, coin| sum.checked_add(coin.amount_zat))
+            .ok_or(Error::Output)?;
         let review = Review {
             network: self.network,
             account: self.account,
             inputs,
             outputs,
+            orchard,
+            ironwood,
+            total_zat,
             fee_zat: pczt.fee().map_err(|_| Error::Envelope)?.into_u64(),
         };
         Ok(Reviewed {
             pczt,
+            spend_fvk,
+            pending,
             seed_fingerprint: self.seed_fingerprint,
             account: self.account,
             legacy_keys: self.legacy_keys,
@@ -264,9 +361,14 @@ impl Reviewed {
 
     /// Signs the approved payment once the seed is unlocked, and returns the signed
     /// request. Refuses, without signing anything, unless the seed is the one the wallet
-    /// named and holds the key of each PQ input that waits for a signature. Each legacy
-    /// input is checked against its key as it is signed.
-    pub fn sign(mut self, seed: &[u8], legacy: &mut impl LegacyKeys) -> Result<Vec<u8>, Error> {
+    /// named and controls every reviewed shielded spend and waiting PQ input.
+    /// Each legacy input is checked against its key as it is signed.
+    pub fn sign(
+        mut self,
+        seed: &[u8],
+        legacy: &mut impl LegacyKeys,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<u8>, Error> {
         if SeedFingerprint::from_seed(seed).map(|f| f.to_bytes()) != Some(self.seed_fingerprint) {
             return Err(Error::Wallet);
         }
@@ -296,52 +398,74 @@ impl Reviewed {
             }
         }
         let coin_type = network.coin_type();
-        let paths: Vec<String> = self
-            .legacy_keys
-            .iter()
-            .map(|key| {
-                format!(
-                    "m/44'/{coin_type}'/{}'/{}/{}",
-                    self.account,
-                    u32::from(key.internal),
-                    key.index
-                )
-            })
-            .collect();
-        let public_keys = paths
-            .iter()
-            .map(|path| legacy.public_key(path).ok_or(Error::Key))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.pczt
-            .sign_legacy_external(public_keys.into_iter().enumerate(), |index, digest| {
-                legacy.sign(&paths[index], digest).ok_or(Error::Signing)
-            })
-            .map_err(|e| match e {
-                LegacySigningError::Signer(e) => e,
-                LegacySigningError::Proposal(_) => Error::Key,
-            })?;
-        let pq_keys = &self.pq_keys;
-        self.pczt
-            .sign_bonsai(|request| {
-                let index = *pq_keys.get(request.pq_input()).ok_or(Error::Key)?;
-                let (_, key) = keys
-                    .iter()
-                    .find(|(derived, _)| *derived == index)
-                    .ok_or(Error::Key)?;
-                // Parsing checked that this public key commits to the coin being spent.
-                if request.public_key() != key.public_key() {
-                    return Err(Error::Key);
+        if let Some(expected) = self.spend_fvk {
+            let account = self.account.try_into().map_err(|_| Error::Key)?;
+            let sk =
+                SpendingKey::from_zip32_seed(seed, coin_type, account).map_err(|_| Error::Key)?;
+            if FullViewingKey::from(&sk).to_bytes() != expected {
+                return Err(Error::Key);
+            }
+            let ask = SpendAuthorizingKey::from(&sk);
+            for spend in &self.pending {
+                let key = ask.randomize(&spend.alpha);
+                let sig = (&key.sign(&mut *rng, &spend.sighash)).into();
+                match spend.pool {
+                    ValuePool::Orchard => self.pczt.apply_orchard_signature(spend.index, sig),
+                    ValuePool::Ironwood => self.pczt.apply_ironwood_signature(spend.index, sig),
                 }
-                // Borrow to keep just one copy of the 7.8 KB signature on the 44 KiB signing stack.
-                match &key.sign(request.digest(), request.signing_context()) {
-                    Ok(signature) => Ok(Some(signature.to_vec())),
-                    Err(_) => Err(Error::Signing),
-                }
-            })
-            .map_err(|e| match e {
-                BonsaiSigningError::Signing(SignerError::Signer(e)) => e,
-                _ => Error::Signing,
-            })?;
+                .map_err(|_| Error::Signing)?;
+            }
+        }
+        if !self.legacy_keys.is_empty() {
+            let paths: Vec<String> = self
+                .legacy_keys
+                .iter()
+                .map(|key| {
+                    format!(
+                        "m/44'/{coin_type}'/{}'/{}/{}",
+                        self.account,
+                        u32::from(key.internal),
+                        key.index
+                    )
+                })
+                .collect();
+            let public_keys = paths
+                .iter()
+                .map(|path| legacy.public_key(path).ok_or(Error::Key))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.pczt
+                .sign_legacy_external(public_keys.into_iter().enumerate(), |index, digest| {
+                    legacy.sign(&paths[index], digest).ok_or(Error::Signing)
+                })
+                .map_err(|e| match e {
+                    LegacySigningError::Signer(e) => e,
+                    LegacySigningError::Proposal(_) => Error::Key,
+                })?;
+        }
+        if !self.pq_keys.is_empty() {
+            let pq_keys = &self.pq_keys;
+            self.pczt
+                .sign_bonsai(|request| {
+                    let index = *pq_keys.get(request.pq_input()).ok_or(Error::Key)?;
+                    let (_, key) = keys
+                        .iter()
+                        .find(|(derived, _)| *derived == index)
+                        .ok_or(Error::Key)?;
+                    // Parsing checked that this public key commits to the coin being spent.
+                    if request.public_key() != key.public_key() {
+                        return Err(Error::Key);
+                    }
+                    // Borrow to keep just one copy of the 7.8 KB signature on the 44 KiB signing stack.
+                    match &key.sign(request.digest(), request.signing_context()) {
+                        Ok(signature) => Ok(Some(signature.to_vec())),
+                        Err(_) => Err(Error::Signing),
+                    }
+                })
+                .map_err(|e| match e {
+                    BonsaiSigningError::Signing(SignerError::Signer(e)) => e,
+                    _ => Error::Signing,
+                })?;
+        }
         let reply = self.pczt.serialize();
         if reply.len() > self.transport_capacity {
             return Err(Error::Capacity);
@@ -350,17 +474,16 @@ impl Reviewed {
     }
 }
 
-/// Whether `pczt` moves value through Ironwood. The review shows no Ironwood action, so the
-/// device refuses a funded one even when the spends and outputs net to zero. Zero-value
-/// padding moves nothing and passes. The declared balance could hide a funded spend, so
-/// each spend and output is also checked against its value commitment.
-fn moves_ironwood(pczt: &Pczt) -> bool {
-    pczt.ironwood_value_balance()
-        .map_or(true, |balance| balance != ZatBalance::zero())
-        || pczt.spends_ironwood_notes().unwrap_or(true)
-        || pczt
-            .ironwood_outputs()
-            .map_or(true, |outputs| !outputs.is_empty())
+/// What the screen shows for a memo, given its bytes without the trailing zeros: its text, or
+/// `None` when it's empty. Refuses a memo that isn't text, since the screen could only show
+/// its bytes, which would look like text.
+fn shown_memo(stripped: &[u8]) -> Result<Option<String>, Error> {
+    match Memo::from_bytes(stripped).map_err(|_| Error::Output)? {
+        Memo::Empty => Ok(None),
+        Memo::Text(text) if text.is_empty() => Ok(None),
+        Memo::Text(text) => Ok(Some(text.into())),
+        _ => Err(Error::Output),
+    }
 }
 
 /// Whether `input` waits for a signature: it carries neither a signature nor a final
@@ -374,4 +497,18 @@ fn waits(input: &section::Input) -> bool {
 /// length stays one byte, so a signature adds a public key and a signature.
 fn signature_reply_bytes(parameters: ParameterSet) -> usize {
     parameters.public_key_bytes() + parameters.signature_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text shows as itself, and a memo that isn't text is refused.
+    #[test]
+    fn shows_only_text_memos() {
+        assert_eq!(shown_memo(b""), Ok(None));
+        assert_eq!(shown_memo(&[0xF6]), Ok(None));
+        assert_eq!(shown_memo(b"hi"), Ok(Some("hi".into())));
+        assert_eq!(shown_memo(&[0xFF, 1, 2]), Err(Error::Output));
+    }
 }

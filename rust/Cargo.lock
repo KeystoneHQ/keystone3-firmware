@@ -548,8 +548,13 @@ name = "app_zcash_bonsai"
 version = "0.1.0"
 dependencies = [
  "bitcoin",
+ "ff 0.14.0",
  "hex",
+ "orchard",
+ "pasta_curves",
  "postcard",
+ "rand_chacha 0.10.0",
+ "rand_core 0.10.1",
  "serde",
  "zakura-address",
  "zakura-pczt",
@@ -5952,7 +5957,7 @@ dependencies = [
 [[package]]
 name = "zakura-pczt"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=7d8bb1921ffa44c9aed60d48625d6dd547419538#7d8bb1921ffa44c9aed60d48625d6dd547419538"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=5a4f5f6cd6f7d73de09b47c1a6ee05527065bab3#5a4f5f6cd6f7d73de09b47c1a6ee05527065bab3"
 dependencies = [
  "getset",
  "postcard",

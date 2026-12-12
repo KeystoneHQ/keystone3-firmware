@@ -1,16 +1,20 @@
-//! Bonsai keys for Zcash post-quantum transparent receivers. A wallet asks the device for
-//! the public keys of its receivers in a `zcash-pczt` UR, and the device derives them from
-//! its seed as the wallet does under ZIP 333, which is still a draft.
+//! Bonsai keys and payments for Zcash post-quantum transparent receivers. A wallet asks the
+//! device for the public keys of its receivers, or to sign a payment, in a `zcash-pczt` UR.
+//! The device derives its keys from its seed as the wallet does under ZIP 333, and signs a
+//! ZIP 374 PCZT v3. Both ZIPs are still drafts.
 #![no_std]
 
 extern crate alloc;
 
 mod keys;
+mod payment;
 
 pub use keys::{KeyReply, KeyRequest};
+pub use payment::{LegacyKey, LegacyKeys, Request, Review, Reviewed, ReviewedCoin, REPLY_CAPACITY};
 
 use alloc::vec::Vec;
 use bonsai::{params::N, KeyMode, SigningKey};
+use protocol::consensus::NetworkType;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 use zip32::{
@@ -24,8 +28,17 @@ pub enum Error {
     Envelope,
     /// The request was made for another seed.
     Wallet,
-    /// The request names a key the device doesn't derive.
+    /// The request names a key the device doesn't derive, or a coin it can't sign.
     Key,
+    /// The signed reply wouldn't fit the transport.
+    Capacity,
+    /// The payment has an output or a value flow that the screen can't show.
+    Output,
+    /// A key failed to sign.
+    Signing,
+    /// The PQ input at this index already carries a signature or a final script that
+    /// does not verify.
+    InvalidSignature(usize),
 }
 
 /// The network a request is for. Testnet and Regtest share keys, but the device answers
@@ -35,6 +48,15 @@ pub enum Error {
 pub enum Network {
     Main,
     Test,
+}
+
+impl From<Network> for NetworkType {
+    fn from(network: Network) -> Self {
+        match network {
+            Network::Main => NetworkType::Main,
+            Network::Test => NetworkType::Test,
+        }
+    }
 }
 
 impl Network {
@@ -73,11 +95,11 @@ pub fn derive_regular_key(
         PathElement::new(ChildIndex::hardened(0), &[]),
         PathElement::new(ChildIndex::hardened(index), &[1, 0]),
     ];
-    let material = Zeroizing::new(
+    let mut material = Zeroizing::new(
         registered::cryptovalue_from_subpath(b"Zcash PQ transparent keys", seed, 333, &path)
             .map_err(|_| Error::Key)?,
     );
-    let (secret, public_seed) = material[..3 * N].split_at(2 * N);
+    let (secret, public_seed) = material[..3 * N].split_at_mut(2 * N);
     Ok(SigningKey::from_seed(
         KeyMode::Regular,
         secret.try_into().expect("the first 2 * N bytes"),
@@ -106,7 +128,6 @@ mod tests {
     use super::*;
     use address::unified::{pq_lookup, PqReceiver, PqScheme};
     use alloc::vec::Vec;
-    use protocol::consensus::NetworkType;
     use transparent::pq::{single_key, ParameterSet};
 
     /// The device restores the wallet's receivers from the same seed, on every network.

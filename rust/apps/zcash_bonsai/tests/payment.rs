@@ -1,0 +1,492 @@
+//! The device's review and signing of Bonsai payments. Each fixture is a ZIP 374 PCZT v3
+//! that the wallet's builder made for coins of the device's Bonsai key 0, on a Regtest
+//! chain, which shares Testnet's coin type, so the device reviews it as Testnet.
+//! `one_coin.pczt` is the wallet's live Regtest payment, which the node mined once the
+//! device had signed it. `two_coins_final.pczt` and `legacy_and_pq_final.pczt` are
+//! `two_coins.pczt` and `legacy_and_pq.pczt` with the device's signatures, finalized by
+//! the wallet. The seed starts with 110 as a little-endian u32,
+//! followed by 28 bytes of 42.
+
+use app_zcash_bonsai::{
+    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, REPLY_CAPACITY,
+};
+use bitcoin::{
+    bip32::{DerivationPath, Xpriv},
+    secp256k1::{Message, Secp256k1, SecretKey},
+    NetworkKind,
+};
+use core::convert::Infallible;
+use protocol::consensus::NetworkType;
+use std::sync::OnceLock;
+use transparent::pq::{output::PqOutput, single_key, ParameterSet};
+use wallet_pczt::v3::Pczt;
+use zcash_script::script::Code;
+use zip32::fingerprint::SeedFingerprint;
+
+const ONE_COIN: &[u8] = include_bytes!("fixtures/one_coin.pczt");
+const TWO_COINS: &[u8] = include_bytes!("fixtures/two_coins.pczt");
+const TWO_COINS_FINAL: &[u8] = include_bytes!("fixtures/two_coins_final.pczt");
+/// The fixture's PQ coin and a coin of the legacy key at `m/44'/1'/0'/1/4`.
+const LEGACY_AND_PQ: &[u8] = include_bytes!("fixtures/legacy_and_pq.pczt");
+const LEGACY_AND_PQ_FINAL: &[u8] = include_bytes!("fixtures/legacy_and_pq_final.pczt");
+const TWO_COINS_AND_LEGACY: &[u8] = include_bytes!("fixtures/two_coins_and_legacy.pczt");
+
+fn seed() -> [u8; 32] {
+    let mut seed = [42; 32];
+    seed[..4].copy_from_slice(&110u32.to_le_bytes());
+    seed
+}
+
+fn wallet() -> [u8; 32] {
+    SeedFingerprint::from_seed(&seed()).unwrap().to_bytes()
+}
+
+/// A request that spends `pq_coins` coins of key 0, and the legacy coin with `legacy`.
+fn request(envelope: &[u8], pq_coins: usize, legacy: bool) -> Request {
+    Request {
+        envelope: envelope.to_vec(),
+        network: Network::Test,
+        seed_fingerprint: wallet(),
+        account: 0,
+        legacy_keys: legacy
+            .then_some(LegacyKey {
+                internal: true,
+                index: 4,
+            })
+            .into_iter()
+            .collect(),
+        pq_keys: vec![0; pq_coins],
+    }
+}
+
+fn payment() -> Request {
+    request(ONE_COIN, 1, false)
+}
+
+/// The seed's BIP 32 key at `path`.
+fn legacy_key(path: &str) -> Option<SecretKey> {
+    let path: DerivationPath = path.parse().ok()?;
+    let master = Xpriv::new_master(NetworkKind::Test, &seed()).ok()?;
+    Some(
+        master
+            .derive_priv(&Secp256k1::new(), &path)
+            .ok()?
+            .private_key,
+    )
+}
+
+/// The firmware's legacy keys: BIP 32 keys of the seed, as its keystore derives them.
+struct SeedKeys;
+impl LegacyKeys for SeedKeys {
+    fn public_key(&mut self, path: &str) -> Option<[u8; 33]> {
+        Some(legacy_key(path)?.public_key(&Secp256k1::new()).serialize())
+    }
+    fn sign(&mut self, path: &str, digest: [u8; 32]) -> Option<Vec<u8>> {
+        let signature =
+            Secp256k1::new().sign_ecdsa(&Message::from_digest(digest), &legacy_key(path)?);
+        Some(signature.serialize_der().to_vec())
+    }
+}
+
+/// Sends the request over its wire format, as the wallet does, then reviews and signs it.
+fn sign(request: &Request, capacity: usize) -> Result<Vec<u8>, Error> {
+    Request::decode(&request.encode())?
+        .review(&wallet(), capacity)?
+        .sign(&seed(), &mut SeedKeys)
+}
+
+/// The two-coin payment and the device's reply, which signs both inputs. A signature
+/// takes seconds in a debug build, so the tests share one reply.
+fn two_coins_signed() -> &'static (Request, Vec<u8>) {
+    static SIGNED: OnceLock<(Request, Vec<u8>)> = OnceLock::new();
+    SIGNED.get_or_init(|| {
+        let request = request(TWO_COINS, 2, false);
+        let reply = sign(&request, 1 << 20).unwrap();
+        (request, reply)
+    })
+}
+
+/// The payment of the fixture's PQ coin and the legacy coin, and the device's reply.
+fn legacy_and_pq_signed() -> &'static (Request, Vec<u8>) {
+    static SIGNED: OnceLock<(Request, Vec<u8>)> = OnceLock::new();
+    SIGNED.get_or_init(|| {
+        let request = request(LEGACY_AND_PQ, 1, true);
+        let reply = sign(&request, 1 << 20).unwrap();
+        (request, reply)
+    })
+}
+
+fn parse(envelope: &[u8]) -> Pczt {
+    Pczt::parse_on_device(envelope, NetworkType::Test).unwrap()
+}
+
+/// The one signature that PQ input `index` of `pczt` carries.
+fn signature(pczt: &Pczt, index: usize) -> Vec<u8> {
+    let input = &pczt.pq_transparent().inputs()[index];
+    input.partial_signatures().values().next().unwrap().clone()
+}
+
+/// `envelope` with the signatures that `reply` holds for the PQ inputs `keep` selects.
+fn with_signatures(envelope: &[u8], reply: &[u8], keep: impl Fn(usize) -> bool) -> Vec<u8> {
+    let reply = parse(reply);
+    let mut pczt = parse(envelope);
+    pczt.sign_bonsai(|request| {
+        let index = request.pq_input();
+        Ok::<_, Infallible>(keep(index).then(|| signature(&reply, index)))
+    })
+    .unwrap();
+    pczt.serialize()
+}
+
+/// `envelope` with one bit flipped in the middle of `field`, which occurs in it once.
+fn corrupt(envelope: &[u8], field: &[u8]) -> Vec<u8> {
+    let at = envelope
+        .windows(field.len())
+        .position(|bytes| bytes == field)
+        .unwrap();
+    let mut corrupted = envelope.to_vec();
+    corrupted[at + field.len() / 2] ^= 1;
+    corrupted
+}
+
+/// `envelope`, the unsigned two-coin payment, with the coin of PQ input `index` replaced by
+/// one of the same value that commits to the script `OP_1`, which no key signs.
+fn spend_op_true(envelope: &[u8], index: usize) -> Vec<u8> {
+    let pczt = parse(envelope);
+    let input = &pczt.pq_transparent().inputs()[index];
+    // The commitment is followed by the body.
+    let field = |commitment: &[u8], body: &[u8]| {
+        [commitment, &postcard::to_allocvec(&Some(body)).unwrap()].concat()
+    };
+    let old = field(input.coin().commitment(), input.body().unwrap());
+    let body = Code(vec![0x51]);
+    let op_true = PqOutput::committing_to(ParameterSet::Bonsai, &body).unwrap();
+    let new = field(op_true.commitment(), &body.0);
+    let at = envelope
+        .windows(old.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == old)
+        .nth(index)
+        .unwrap()
+        .0;
+    [&envelope[..at], &new, &envelope[at + old.len()..]].concat()
+}
+
+/// The device shows the coins the payment spends, its outputs and its fee, and signs it.
+/// The wallet's change to key 0 shows as an ordinary output. The signature verifies when
+/// the reply comes back as a retry, which is then returned unchanged.
+#[test]
+fn signs_the_displayed_payment() {
+    let reviewed = payment().review(&wallet(), 16384).unwrap();
+    let review = reviewed.review();
+    assert_eq!(review.network, Network::Test);
+    assert_eq!(review.account, 0);
+    assert_eq!(review.fee_zat, 50_000);
+    assert_eq!(review.outputs.len(), 2);
+    assert_eq!(
+        review.outputs[0].address,
+        "tmLPctKo9j49rtCSKpwEBpLBeykiTGomGQs"
+    );
+    assert_eq!(review.outputs[0].amount_zat, 100_000);
+    let key = derive_regular_key(&seed(), Network::Test, 0, 0).unwrap();
+    let commitment = single_key::commitment(ParameterSet::Bonsai, &key.public_key()).unwrap();
+    let receiver = address::unified::pq_lookup::encode(
+        NetworkType::Test,
+        address::unified::PqReceiver::new(address::unified::PqScheme::Bonsai, commitment),
+    );
+    assert_eq!(review.outputs[1].address, receiver);
+    assert_eq!(review.outputs[1].amount_zat, 3_850_000);
+    assert_eq!(review.inputs.len(), 1);
+    assert_eq!(review.inputs[0].address, receiver);
+    assert_eq!(review.inputs[0].amount_zat, 4_000_000);
+    let signed = reviewed.sign(&seed(), &mut SeedKeys).unwrap();
+    let retry = Request {
+        envelope: signed.clone(),
+        ..payment()
+    };
+    assert_eq!(sign(&retry, signed.len()), Ok(signed));
+}
+
+/// The device signs a legacy coin through the firmware's keys beside a PQ coin, and
+/// refuses a key that doesn't match its input.
+#[test]
+fn signs_a_legacy_input_with_the_firmware_keys() {
+    let (request, signed) = legacy_and_pq_signed();
+    let signed = parse(signed);
+    let key = SeedKeys.public_key("m/44'/1'/0'/1/4").unwrap();
+    assert!(signed.transparent().inputs()[0]
+        .partial_signatures()
+        .contains_key(&key));
+    let wrong_key = Request {
+        legacy_keys: vec![LegacyKey {
+            internal: false,
+            index: 4,
+        }],
+        ..request.clone()
+    };
+    assert_eq!(sign(&wrong_key, 1 << 20), Err(Error::Key));
+}
+
+#[test]
+fn refuses_invalid_requests_and_another_seed() {
+    let other_seed = [7; 32];
+    let other_wallet = SeedFingerprint::from_seed(&other_seed).unwrap().to_bytes();
+    assert!(matches!(
+        payment().review(&other_wallet, 16384),
+        Err(Error::Wallet)
+    ));
+    let reviewed = Request {
+        seed_fingerprint: other_wallet,
+        ..payment()
+    }
+    .review(&other_wallet, 16384)
+    .unwrap();
+    assert_eq!(reviewed.sign(&seed(), &mut SeedKeys), Err(Error::Wallet));
+    assert_eq!(sign(&payment(), 4096), Err(Error::Capacity));
+    // The PCZT's coin type is Testnet's, so a request that names Mainnet doesn't parse.
+    let mainnet = Request {
+        network: Network::Main,
+        ..payment()
+    };
+    assert_eq!(sign(&mainnet, 16384), Err(Error::Envelope));
+    let mut trailing = payment().encode();
+    trailing.push(0);
+    assert!(matches!(Request::decode(&trailing), Err(Error::Envelope)));
+    let mut changed = payment();
+    changed.pq_keys = vec![3];
+    assert_eq!(sign(&changed, 16384), Err(Error::Key));
+}
+
+/// The device refuses before review a payment that breaks the v7 transaction rules. The
+/// wallet's builder won't make one, so `no_outputs.pczt` is a legacy payment with its only
+/// output removed from the encoding and that value added to the fee.
+#[test]
+fn refuses_a_payment_that_breaks_v7_rules() {
+    let payment = request(include_bytes!("fixtures/no_outputs.pczt"), 0, true);
+    assert!(matches!(
+        payment.review(&wallet(), 1 << 20),
+        Err(Error::Envelope)
+    ));
+}
+
+/// The review lists only transparent outputs and the fee, so the device refuses before
+/// review a payment of its coin into Ironwood, a payment out of Orchard, and an Ironwood
+/// spend and output that net to zero.
+#[test]
+fn refuses_value_the_screen_cannot_show() {
+    for (envelope, pq_coins) in [
+        (&include_bytes!("fixtures/into_ironwood.pczt")[..], 1),
+        (include_bytes!("fixtures/orchard_to_ironwood.pczt"), 0),
+        (include_bytes!("fixtures/ironwood_nets_zero.pczt"), 1),
+    ] {
+        assert_eq!(
+            sign(&request(envelope, pq_coins, false), 1 << 20),
+            Err(Error::Output)
+        );
+    }
+}
+
+/// A threshold coin that names the device's key and already carries a cosigner's signature
+/// still waits for the device's. The device signs single keys only, so it refuses the
+/// request even when an ordinary coin of the same key has it derive that key.
+#[test]
+fn refuses_a_partly_signed_threshold_coin() {
+    let request = request(
+        include_bytes!("fixtures/threshold_partly_signed.pczt"),
+        2,
+        false,
+    );
+    assert_eq!(sign(&request, 1 << 20), Err(Error::Key));
+}
+
+/// The device verifies each signature and final script that a request already carries
+/// before review, and refuses a request with one that doesn't verify, naming the input. It
+/// then signs no other input of a transaction that the network rejects.
+#[test]
+fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
+    let (request, reply) = two_coins_signed();
+    let signed = parse(reply);
+    let script = parse(TWO_COINS_FINAL).pq_transparent().inputs()[0]
+        .input_script()
+        .unwrap()
+        .0
+         .0
+        .clone();
+    let request_with = |envelope| Request {
+        envelope,
+        ..request.clone()
+    };
+
+    // Valid signatures and final scripts need no new signature.
+    for envelope in [
+        with_signatures(&request.envelope, reply, |index| index == 1),
+        reply.clone(),
+        TWO_COINS_FINAL.to_vec(),
+    ] {
+        assert!(request_with(envelope).review(&wallet(), 1 << 20).is_ok());
+    }
+
+    let first_only = with_signatures(&request.envelope, reply, |index| index == 0);
+    for (envelope, refusal) in [
+        // Input 0 carries a corrupt signature, and input 1 waits for one.
+        (
+            corrupt(&first_only, &signature(&signed, 0)),
+            Error::InvalidSignature(0),
+        ),
+        // Both carry signatures, and that of input 1 is corrupt.
+        (
+            corrupt(reply, &signature(&signed, 1)),
+            Error::InvalidSignature(1),
+        ),
+        // Both are final, and the script of input 0 holds a corrupt signature.
+        (
+            corrupt(TWO_COINS_FINAL, &script),
+            Error::InvalidSignature(0),
+        ),
+    ] {
+        assert_eq!(
+            request_with(envelope)
+                .review(&wallet(), 1 << 20)
+                .map(|_| ()),
+            Err(refusal)
+        );
+    }
+}
+
+/// The digest of a PQ input also commits to the legacy coins. A retry that carries the
+/// device's PQ signature beside a legacy input passes the check, and the device signs the
+/// legacy input again to the same reply. The retry with a corrupt PQ signature is refused,
+/// and so is a finalized one, whose legacy input Common's signer would sign again.
+#[test]
+fn verifies_existing_signatures_beside_a_legacy_input() {
+    let (request, reply) = legacy_and_pq_signed();
+    let retry = |envelope| Request {
+        envelope,
+        ..request.clone()
+    };
+    assert_eq!(sign(&retry(reply.clone()), 1 << 20).as_ref(), Ok(reply));
+    assert_eq!(
+        sign(
+            &retry(corrupt(reply, &signature(&parse(reply), 0))),
+            1 << 20
+        ),
+        Err(Error::InvalidSignature(0))
+    );
+    assert_eq!(
+        sign(&retry(LEGACY_AND_PQ_FINAL.to_vec()), 1 << 20),
+        Err(Error::Key)
+    );
+}
+
+/// The device reserves reply space for exactly the signatures it adds. A two-coin request
+/// fits at the size of the device's reply, and is refused before review one byte below it:
+/// with no input signed, with either or both signed, and with both final. Signed at that
+/// size, a request comes back as that reply, byte for byte.
+#[test]
+fn reserves_the_exact_reply_size_for_unsigned_inputs() {
+    let (request, reply) = two_coins_signed();
+    let request_with = |envelope| Request {
+        envelope,
+        ..request.clone()
+    };
+    let partial = |signed| with_signatures(&request.envelope, reply, |index| index == signed);
+    let finalized = TWO_COINS_FINAL.to_vec();
+    let cases = [
+        (request.envelope.clone(), reply),
+        (partial(0), reply),
+        (partial(1), reply),
+        (reply.clone(), reply),
+        (finalized.clone(), &finalized),
+    ];
+    for (envelope, reply) in &cases {
+        let review = |capacity| {
+            request_with(envelope.clone())
+                .review(&wallet(), capacity)
+                .map(|_| ())
+        };
+        assert_eq!(review(reply.len()), Ok(()));
+        assert_eq!(review(reply.len() - 1), Err(Error::Capacity));
+    }
+    // Signing the first case made the shared reply.
+    for (envelope, reply) in &cases[1..] {
+        assert_eq!(
+            sign(&request_with(envelope.clone()), reply.len()).as_ref(),
+            Ok(*reply)
+        );
+    }
+}
+
+/// A legacy input is signed again on each request. Its reservation, 112 bytes, bounds what
+/// a compressed public key and a DER signature add, so a payment of a PQ coin and a legacy
+/// coin fits within the bound, and the device never signs a reply it then refuses.
+#[test]
+fn reserves_an_upper_bound_for_legacy_signatures() {
+    let (request, reply) = legacy_and_pq_signed();
+    let bonsai = ParameterSet::Bonsai.public_key_bytes() + ParameterSet::Bonsai.signature_bytes();
+    let bound = request.envelope.len() + bonsai + 112;
+    assert!(reply.len() <= bound, "{} > {bound}", reply.len());
+    let review = |capacity| request.clone().review(&wallet(), capacity).map(|_| ());
+    assert_eq!(review(bound), Ok(()));
+    assert_eq!(review(bound - 1), Err(Error::Capacity));
+}
+
+/// The firmware's reply capacity holds a payment of 8 PQ coins and refuses one of 9.
+#[test]
+fn reply_capacity_fits_eight_pq_coins() {
+    let review = |envelope: &[u8], coins| {
+        request(envelope, coins, false)
+            .review(&wallet(), REPLY_CAPACITY)
+            .map(|_| ())
+    };
+    assert_eq!(
+        review(include_bytes!("fixtures/eight_coins.pczt"), 8),
+        Ok(())
+    );
+    assert_eq!(
+        review(include_bytes!("fixtures/nine_coins.pczt"), 9),
+        Err(Error::Capacity)
+    );
+}
+
+/// The firmware's keys, counting the signatures they make.
+#[derive(Default)]
+struct CountingKeys {
+    signatures: usize,
+}
+impl LegacyKeys for CountingKeys {
+    fn public_key(&mut self, path: &str) -> Option<[u8; 33]> {
+        SeedKeys.public_key(path)
+    }
+    fn sign(&mut self, path: &str, digest: [u8; 32]) -> Option<Vec<u8>> {
+        self.signatures += 1;
+        SeedKeys.sign(path, digest)
+    }
+}
+
+/// The device checks every input that waits for a signature before it signs any. A coin
+/// that no key signs is refused at review, at either position. A key that does not match
+/// its input, at either position, or that the device cannot derive, is refused before the
+/// device signs any input, legacy or PQ.
+#[test]
+fn checks_every_input_before_the_first_signature() {
+    for index in 0..2 {
+        let request = request(&spend_op_true(TWO_COINS, index), 2, false);
+        assert_eq!(
+            request.review(&wallet(), 1 << 20).map(|_| ()),
+            Err(Error::Key)
+        );
+    }
+    for pq_keys in [vec![0, 3], vec![3, 0], vec![0, u32::MAX]] {
+        let request = Request {
+            pq_keys,
+            ..request(TWO_COINS_AND_LEGACY, 2, true)
+        };
+        let mut keys = CountingKeys::default();
+        let signed = Request::decode(&request.encode())
+            .unwrap()
+            .review(&wallet(), 1 << 20)
+            .unwrap()
+            .sign(&seed(), &mut keys);
+        assert_eq!((signed, keys.signatures), (Err(Error::Key), 0));
+    }
+}

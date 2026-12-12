@@ -125,3 +125,26 @@ getrandom = "0.2"
 minicbor = { version = "0.19", features = ["alloc"] }
 zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
+
+# Bonsai signing needs the ZIP 374 PCZT v3 device signer, which no release of these crates has
+# yet. Take Common and the wallet's PCZT crate from the revisions that add it, and the Bonsai
+# release they sign with, which isn't on crates.io yet either.
+[patch.crates-io]
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "91df7baa14b73077586e4dda185f4b6512e469e1" }
+zakura-pczt = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "7d8bb1921ffa44c9aed60d48625d6dd547419538" }
+zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai", rev = "e0878f97e41119da7b04e2f9074dc2242fa29c50" }

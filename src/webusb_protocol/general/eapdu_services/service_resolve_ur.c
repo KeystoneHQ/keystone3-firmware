@@ -51,6 +51,7 @@ static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t reque
     EAPDUResponsePayload_t *payload = NULL;
     cJSON *root = NULL;
     char *json_str = NULL;
+    const char *text = data != NULL ? (const char *)data : "";
     (void)data_len;
 
     payload = (EAPDUResponsePayload_t *)SRAM_MALLOC(sizeof(EAPDUResponsePayload_t));
@@ -60,10 +61,16 @@ static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t reque
 
     root = cJSON_CreateObject();
     if (root == NULL ||
-            cJSON_AddStringToObject(root, "payload", data != NULL ? (char *)data : "") == NULL) {
+            cJSON_AddStringToObject(root, "payload", text) == NULL) {
         goto cleanup;
     }
-    json_str = cJSON_PrintBuffered(root, BUFFER_SIZE_1024 * 4, false);
+    // ExtRealloc doesn't keep a buffer's contents, so a JSON buffer that grows comes back
+    // empty. Size it for the whole reply. UR text needs no escaping.
+    size_t bufferSize = strlen(text) + 64;
+    if (bufferSize < BUFFER_SIZE_1024 * 4) {
+        bufferSize = BUFFER_SIZE_1024 * 4;
+    }
+    json_str = cJSON_PrintBuffered(root, (int)bufferSize, false);
     if (json_str == NULL) {
         goto cleanup;
     }

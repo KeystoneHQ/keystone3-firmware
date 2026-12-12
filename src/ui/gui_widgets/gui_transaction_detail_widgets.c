@@ -289,7 +289,15 @@ void GuiTransactionDetailVerifyPasswordSuccess(void)
             HandleURResultViaUSBFunc(data, strlen(data), GetCurrentUSParsingRequestID(), PRS_PARSING_ERROR);
             return;
         }
-        if (urResult->error_code == 0) {
+        // A signed PCZT needs far more than the 48 packets the USB driver queues, and only the
+        // USB task frees them, so send it from this task, as the Zcash batch path does.
+        if (g_viewType == ZcashTx) {
+            if (urResult->error_code == 0) {
+                HandleURResultViaUSBFunc(urResult->data, strlen(urResult->data), GetCurrentUSParsingRequestID(), RSP_SUCCESS_CODE);
+            } else {
+                HandleURResultViaUSBFunc(urResult->error_message, strlen(urResult->error_message), GetCurrentUSParsingRequestID(), PRS_PARSING_ERROR);
+            }
+        } else if (urResult->error_code == 0) {
             HandleURResultViaUSBAsyncFunc(urResult->data, strlen(urResult->data), GetCurrentUSParsingRequestID(), RSP_SUCCESS_CODE);
         } else {
             HandleURResultViaUSBAsyncFunc(urResult->error_message, strlen(urResult->error_message), GetCurrentUSParsingRequestID(), PRS_PARSING_ERROR);

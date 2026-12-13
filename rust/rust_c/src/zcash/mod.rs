@@ -131,7 +131,6 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     account_index: u32,
     disabled: bool,
     over_usb: bool,
-    short_seed: bool,
     checked_pczt: Ptr<Ptr<ZcashCheckedPczt>>,
 ) -> *mut TransactionCheckResult {
     *checked_pczt = core::ptr::null_mut();
@@ -153,7 +152,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "bonsai")]
     if bonsai::handles(&data) {
-        return match bonsai::check(&data, seed_fingerprint, account_index, over_usb, short_seed) {
+        return match bonsai::check(&data, seed_fingerprint, account_index, over_usb) {
             Ok(()) => {
                 *checked_pczt = ZcashCheckedPczt::new(data).c_ptr();
                 TransactionCheckResult::new().c_ptr()

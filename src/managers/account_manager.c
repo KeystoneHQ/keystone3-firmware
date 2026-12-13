@@ -978,13 +978,6 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password)
 }
 
 #ifdef BONSAI
-/// Whether the current seed can have Bonsai keys. ZIP 333 needs 256 bits of
-/// entropy, so a 12-word mnemonic keeps the plain Zodl/Vizor QR.
-static bool IsBonsaiSupportedForCurrentMnemonic(void)
-{
-    return IsZcashSupportedForCurrentMnemonic() && GetCurrentAccountEntropyLen() >= 32;
-}
-
 /// Derives the hex of the Bonsai key reply for receivers 0 and 1 of account 0
 /// into `outKeys`, which holds ZCASH_BONSAI_KEYS_BUFFER_SIZE bytes.
 static int32_t DeriveZcashBonsaiKeys(uint8_t *seed, bool testnet, char *outKeys)
@@ -1009,7 +1002,7 @@ static int32_t DeriveZcashBonsaiKeys(uint8_t *seed, bool testnet, char *outKeys)
 static void LoadZcashBonsaiKeys(const uint8_t *cacheKey, const uint8_t *sfp)
 {
     const char *blob = GetCurrentAccountZcashBonsaiKeys();
-    if (blob == NULL || !IsBonsaiSupportedForCurrentMnemonic()) {
+    if (blob == NULL || !IsZcashSupportedForCurrentMnemonic()) {
         return;
     }
     SimpleResponse_c_char *response = rust_decrypt_zcash_bonsai_connect_keys(
@@ -1028,7 +1021,7 @@ static void LoadZcashBonsaiKeys(const uint8_t *cacheKey, const uint8_t *sfp)
 /// derive its Mainnet Bonsai keys.
 bool NeedZcashBonsaiKeys(uint8_t accountIndex)
 {
-    return IsBonsaiSupportedForCurrentMnemonic() &&
+    return IsZcashSupportedForCurrentMnemonic() &&
            (g_zcashUFVKcache.accountIndex != accountIndex || g_zcashBonsaiKeys[0] == '\0');
 }
 
@@ -1037,7 +1030,7 @@ bool NeedZcashBonsaiKeys(uint8_t accountIndex)
 int32_t SetupZcashBonsaiKeys(uint8_t accountIndex, const char* password)
 {
     ASSERT(accountIndex <= 2);
-    if (!IsBonsaiSupportedForCurrentMnemonic()) {
+    if (!IsZcashSupportedForCurrentMnemonic()) {
         return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
     }
     uint8_t seed[SEED_LEN] = {0};
@@ -1093,7 +1086,7 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
             break;
         }
 #ifdef BONSAI
-        if (IsBonsaiSupportedForCurrentMnemonic()) {
+        if (IsZcashSupportedForCurrentMnemonic()) {
             ret = DeriveZcashBonsaiKeys(seed, true, g_zcashTestnetBonsaiKeys);
             CHECK_ERRCODE_BREAK("derive zcash testnet bonsai keys", ret);
         }

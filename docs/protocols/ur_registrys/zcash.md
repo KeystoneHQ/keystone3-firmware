@@ -201,4 +201,4 @@ The Zodl and Vizor connect QR also carries the reply for receivers 0 and 1 of th
 `bonsai-keys`, so a wallet needs no key request until a payment to receiver 1 settles. On
 Mainnet the first connect asks for the password, and the device then keeps the keys encrypted
 next to the UFVK. On Testnet they are derived with the Testnet UFVK and kept until the next
-unlock. A seed with under 256 bits of entropy gets the QR without them.
+unlock.

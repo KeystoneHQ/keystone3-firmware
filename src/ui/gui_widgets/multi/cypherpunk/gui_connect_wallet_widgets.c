@@ -797,7 +797,8 @@ static void ZcashTestnetKeyboardClosed(lv_event_t *e)
 }
 
 /// Switches the Zodl/Vizor QR between the Mainnet and Testnet accounts. The
-/// first switch to Testnet after unlock asks for the password to derive the key.
+/// first switch to Testnet since the device started asks for the password to
+/// derive the key.
 static void ZcashNetworkHandler(lv_event_t *e)
 {
     GUI_DEL_OBJ(g_openMoreHintBox);

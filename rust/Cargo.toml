@@ -125,3 +125,8 @@ getrandom = "0.2"
 minicbor = { version = "0.19", features = ["alloc"] }
 zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
+
+[patch.crates-io]
+# Adds the zcash-accounts extensions map, which carries Bonsai receiver keys in the Zcash
+# connect QR. Drop once a ur-registry release has it.
+ur-registry = { git = "https://github.com/valargroup/keystone-sdk-rust", rev = "d5cd13e878a55a41a0a5e46a45276b6190392d67" }

@@ -112,8 +112,11 @@ void GuiConnectWalletHandleURUpdate(char *data, uint16_t len);
 uint8_t GuiConnectWalletGetWalletIndex(void);
 #ifdef CYPHERPUNK_VERSION
 void GuiConnectWalletPasswordErrorCount(void *param);
-void GuiConnectWalletZcashTestnetDeriving(void);
+void GuiConnectWalletZcashDeriving(void);
 void GuiConnectWalletZcashTestnetResult(int32_t ret);
+#ifdef BONSAI
+void GuiConnectWalletZcashBonsaiKeysResult(int32_t ret);
+#endif
 void GuiConnectWalletHandleURGenerateFail(void *param, uint16_t len);
 #endif
 #ifdef WEB3_VERSION

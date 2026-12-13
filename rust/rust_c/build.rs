@@ -3,7 +3,7 @@ use std::env;
 fn main() {
     let mut config =
         cbindgen::Config::from_file("cbindgen.toml").expect("Failed to read cbindgen.toml");
-    let features: Vec<&str> = vec![
+    let mut features: Vec<&str> = vec![
         #[cfg(feature = "production-multi-coins")]
         "production-multi-coins",
         #[cfg(feature = "production-btc-only")]
@@ -78,8 +78,13 @@ fn main() {
         features.len() == 1,
         "Multiple build variants enabled: {features:?}"
     );
+    // The Bonsai FFIs exist only with the feature, so the header needs it too, and a
+    // header of its own so a cached build without it isn't reused.
+    if cfg!(feature = "bonsai") {
+        features.push("bonsai");
+    }
     let output_target = env::var("CBINDGEN_BINDINGS_TARGET")
-        .unwrap_or(format!("bindings/{}/librust_c.h", features[0]));
+        .unwrap_or_else(|_| format!("bindings/{}/librust_c.h", features.join(",")));
     config.parse.expand.features = Some(features.into_iter().map(|s| s.to_string()).collect());
 
     let builder = cbindgen::Builder::new();

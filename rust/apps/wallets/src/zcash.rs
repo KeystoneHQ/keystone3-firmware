@@ -1,5 +1,6 @@
 use alloc::string::{String, ToString};
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use app_utils::impl_public_struct;
@@ -16,10 +17,13 @@ impl_public_struct!(UFVKInfo {
     index: u32
 });
 
+/// Builds the `zcash-accounts` export. `bonsai_keys`, when given, is the account's
+/// `ZBKR` key reply, which moves the device version into the extensions map.
 pub fn generate_sync_ur(
     key_infos: Vec<UFVKInfo>,
     seed_fingerprint: [u8; 32],
     device_version: Option<&str>,
+    bonsai_keys: Option<Vec<u8>>,
 ) -> URResult<ZcashAccounts> {
     let keys = key_infos
         .iter()
@@ -34,6 +38,9 @@ pub fn generate_sync_ur(
     let mut accounts = ZcashAccounts::new(seed_fingerprint.to_vec(), keys);
     if let Some(version) = device_version {
         accounts.set_device_version(version.to_string());
+    }
+    if let Some(keys) = bonsai_keys {
+        accounts.set_bonsai_keys(vec![keys]);
     }
     Ok(accounts)
 }
@@ -60,7 +67,7 @@ mod tests {
             },
         ];
 
-        let result = generate_sync_ur(key_infos, seed_fingerprint, Some("1.2.3"));
+        let result = generate_sync_ur(key_infos, seed_fingerprint, Some("1.2.3"), None);
         assert!(result.is_ok());
 
         let accounts = result.unwrap();
@@ -68,5 +75,22 @@ mod tests {
         let decoded = ZcashAccounts::try_from(cbor).unwrap();
 
         assert_eq!(decoded.get_device_version(), Some("1.2.3".to_string()));
+    }
+
+    #[test]
+    fn test_generate_sync_ur_carries_bonsai_keys() {
+        let key_infos = vec![UFVKInfo {
+            key_text: "uview1vmle95235860km865468566554".to_string(),
+            key_name: "Account 0".to_string(),
+            index: 0,
+        }];
+
+        let accounts =
+            generate_sync_ur(key_infos, [1u8; 32], Some("1.2.3"), Some(vec![0xaa])).unwrap();
+        let cbor: Vec<u8> = accounts.try_into().unwrap();
+        let decoded = ZcashAccounts::try_from(cbor).unwrap();
+
+        assert_eq!(decoded.get_device_version(), Some("1.2.3".to_string()));
+        assert_eq!(decoded.get_bonsai_keys(), vec![vec![0xaa]]);
     }
 }

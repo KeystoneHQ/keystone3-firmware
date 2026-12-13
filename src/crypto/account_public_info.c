@@ -82,6 +82,9 @@ static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3(
     char *ufvkOut, uint32_t ufvkOutLen);
 static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, const SimpleResponse_c_char *encryptResult);
 #endif
+#ifdef BONSAI
+static void SetZcashBonsaiKeys(const char *blob);
+#endif
 
 #ifdef BTC_ONLY
 static void LoadCurrentAccountMultiReceiveIndex(void);
@@ -318,6 +321,12 @@ static bool g_isTempAccount = false;
 #ifndef BTC_ONLY
 static uint8_t g_zcashSeedFingerprint[ZCASH_SFP_LEN] = {0};
 static bool g_zcashSeedFingerprintValid = false;
+#ifdef BONSAI
+#define ZCASH_BONSAI_KEYS_JSON_KEY          "zcash_bonsai_keys"
+// The Mainnet Bonsai keys of the Zodl/Vizor QR, encrypted like the UFVK. See
+// StoreZcashBonsaiKeys.
+static char *g_zcashBonsaiKeys = NULL;
+#endif
 #endif
 
 // 1.0.1 support slip39 for ada
@@ -1260,6 +1269,10 @@ static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, const SimpleResponse
         SRAM_FREE(g_accountPublicInfo[ZCASH_UFVK_ENCRYPTED_0].value);
     }
     g_accountPublicInfo[ZCASH_UFVK_ENCRYPTED_0].value = newValue;
+#ifdef BONSAI
+    // The UFVK may now be under a new cache key, so the next connect derives the keys again.
+    SetZcashBonsaiKeys(NULL);
+#endif
     if (!GetIsTempAccount()) {
         uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
         return SaveCurrentPublicInfoToFlash(accountIndex, addr);
@@ -1292,6 +1305,64 @@ int32_t MigrateLegacyZcashPublicInfoToV3(uint8_t accountIndex, uint8_t *seed, in
     }
     return ret;
 }
+
+#ifdef BONSAI
+/// Replaces the stored Bonsai keys blob in RAM. NULL drops it.
+static void SetZcashBonsaiKeys(const char *blob)
+{
+    if (g_zcashBonsaiKeys != NULL) {
+        SRAM_FREE(g_zcashBonsaiKeys);
+        g_zcashBonsaiKeys = NULL;
+    }
+    if (blob != NULL) {
+        uint32_t len = strnlen_s(blob, SIMPLERESPONSE_C_CHAR_MAX_LEN) + 1;
+        g_zcashBonsaiKeys = SRAM_MALLOC(len);
+        if (g_zcashBonsaiKeys != NULL) {
+            strcpy_s(g_zcashBonsaiKeys, len, blob);
+        }
+    }
+}
+
+/// The current account's stored Mainnet Bonsai keys, encrypted, or NULL.
+const char *GetCurrentAccountZcashBonsaiKeys(void)
+{
+    return g_zcashBonsaiKeys;
+}
+
+/// Encrypts the hex of the Mainnet Bonsai key reply `keys` under the Zcash cache key and
+/// stores it next to the UFVK, so an unlock can load it without the seed. A passphrase
+/// wallet keeps it in RAM, like its UFVK.
+int32_t StoreZcashBonsaiKeys(uint8_t accountIndex, const char *password, const char *keys)
+{
+    ASSERT(accountIndex <= 2);
+    uint8_t cacheKey[AES_KEY_LEN] = {0};
+    uint8_t iv[16] = {0};
+    int32_t ret = VerifyAccountPasswordAndDeriveZcashCacheKey(accountIndex, password, cacheKey);
+    if (ret != SUCCESS_CODE) {
+        CLEAR_ARRAY(cacheKey);
+        return ret;
+    }
+    TrngGet(iv, sizeof(iv));
+    SimpleResponse_c_char *blob = rust_encrypt_ufvk_blob_v3((char *)keys, cacheKey, sizeof(cacheKey),
+                                  iv, sizeof(iv));
+    CLEAR_ARRAY(cacheKey);
+    CLEAR_ARRAY(iv);
+    if (blob == NULL || blob->error_code != 0 || blob->data == NULL) {
+        ret = blob != NULL && blob->error_code != 0 ? blob->error_code : ERR_GENERAL_FAIL;
+    } else {
+        SetZcashBonsaiKeys(blob->data);
+        ret = g_zcashBonsaiKeys != NULL ? SUCCESS_CODE : ERR_GENERAL_FAIL;
+    }
+    if (blob != NULL) {
+        free_simple_response_c_char(blob);
+    }
+    if (ret == SUCCESS_CODE && !GetIsTempAccount()) {
+        uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
+        ret = SaveCurrentPublicInfoToFlash(accountIndex, addr);
+    }
+    return ret;
+}
+#endif
 
 int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int seedLen,
                               const char *password)
@@ -1731,6 +1802,9 @@ static bool GetPublicKeyFromJsonString(const char *string)
     CLEAR_ARRAY(g_zcashSeedFingerprint);
     g_zcashSeedFingerprintValid = false;
 #endif
+#ifdef BONSAI
+    SetZcashBonsaiKeys(NULL);
+#endif
     do {
         rootJson = cJSON_Parse(string);
         if (rootJson == NULL) {
@@ -1750,6 +1824,12 @@ static bool GetPublicKeyFromJsonString(const char *string)
                 IsHexStringWithLen(zcashSfpJson->valuestring, ZCASH_SFP_HEX_LEN)) {
             StrToHex(g_zcashSeedFingerprint, zcashSfpJson->valuestring);
             g_zcashSeedFingerprintValid = true;
+        }
+#endif
+#ifdef BONSAI
+        cJSON *bonsaiKeysJson = cJSON_GetObjectItem(rootJson, ZCASH_BONSAI_KEYS_JSON_KEY);
+        if (cJSON_IsString(bonsaiKeysJson) && IsValidZcashUfvkBlob(bonsaiKeysJson->valuestring)) {
+            SetZcashBonsaiKeys(bonsaiKeysJson->valuestring);
         }
 #endif
         keyJson = cJSON_GetObjectItem(rootJson, "key");
@@ -1816,6 +1896,11 @@ static char *GetJsonStringFromPublicKey(void)
         cJSON_AddItemToObject(rootJson, ZCASH_SFP_JSON_KEY, cJSON_CreateString(sfpHex));
     }
 #endif
+#ifdef BONSAI
+    if (g_zcashBonsaiKeys != NULL) {
+        cJSON_AddItemToObject(rootJson, ZCASH_BONSAI_KEYS_JSON_KEY, cJSON_CreateString(g_zcashBonsaiKeys));
+    }
+#endif
     cJSON_AddItemToObject(rootJson, "key", chainsJson);
     retStr = cJSON_PrintBuffered(rootJson, SPI_FLASH_SIZE_USER1_DATA - 4, 0);
     RemoveFormatChar(retStr);
@@ -1829,6 +1914,9 @@ static void FreePublicKeyRam(void)
 #ifndef BTC_ONLY
     CLEAR_ARRAY(g_zcashSeedFingerprint);
     g_zcashSeedFingerprintValid = false;
+#endif
+#ifdef BONSAI
+    SetZcashBonsaiKeys(NULL);
 #endif
     for (uint32_t i = 0; i < XPUB_TYPE_NUM; i++) {
         if (g_accountPublicInfo[i].value != NULL) {

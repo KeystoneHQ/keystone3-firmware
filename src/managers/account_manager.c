@@ -42,6 +42,13 @@ static ZcashUFVKCache_t g_zcashUFVKcache = {.accountIndex = ACCOUNT_INDEX_LOGOUT
 static uint8_t g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
 static char g_zcashTestnetUFVK[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
 #endif
+#ifdef BONSAI
+// The hex of the Bonsai key reply the Zodl/Vizor QR carries: receivers 0 and 1 of
+// the account in g_zcashUFVKcache on Mainnet and of g_zcashTestnetAccountIndex on
+// Testnet. ClearZcashUFVK drops both.
+static char g_zcashBonsaiKeys[ZCASH_BONSAI_KEYS_BUFFER_SIZE] = {'\0'};
+static char g_zcashTestnetBonsaiKeys[ZCASH_BONSAI_KEYS_BUFFER_SIZE] = {'\0'};
+#endif
 static void ClearZcashUFVK();
 #endif
 
@@ -901,6 +908,10 @@ static void ClearZcashUFVK()
     g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
     memset_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), '\0', sizeof(g_zcashTestnetUFVK));
 #endif
+#ifdef BONSAI
+    memset_s(g_zcashBonsaiKeys, sizeof(g_zcashBonsaiKeys), '\0', sizeof(g_zcashBonsaiKeys));
+    memset_s(g_zcashTestnetBonsaiKeys, sizeof(g_zcashTestnetBonsaiKeys), '\0', sizeof(g_zcashTestnetBonsaiKeys));
+#endif
 }
 
 int32_t GetZcashUFVK(uint8_t accountIndex, char* outUFVK)
@@ -966,6 +977,100 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password)
     return ret;
 }
 
+#ifdef BONSAI
+/// Whether the current seed can have Bonsai keys. ZIP 333 needs 256 bits of
+/// entropy, so a 12-word mnemonic keeps the plain Zodl/Vizor QR.
+static bool IsBonsaiSupportedForCurrentMnemonic(void)
+{
+    return IsZcashSupportedForCurrentMnemonic() && GetCurrentAccountEntropyLen() >= 32;
+}
+
+/// Derives the hex of the Bonsai key reply for receivers 0 and 1 of account 0
+/// into `outKeys`, which holds ZCASH_BONSAI_KEYS_BUFFER_SIZE bytes.
+static int32_t DeriveZcashBonsaiKeys(uint8_t *seed, bool testnet, char *outKeys)
+{
+    SimpleResponse_c_char *response = derive_zcash_bonsai_connect_keys(
+                                          seed, GetCurrentAccountSeedLen(), testnet);
+    int32_t ret = SUCCESS_CODE;
+    if (response == NULL || response->error_code != 0 || response->data == NULL) {
+        ret = response != NULL && response->error_code != 0 ? response->error_code : ERR_GENERAL_FAIL;
+    } else {
+        ret = strcpy_s(outKeys, ZCASH_BONSAI_KEYS_BUFFER_SIZE, response->data) == 0 ? SUCCESS_CODE : ERR_GENERAL_FAIL;
+    }
+    if (response != NULL) {
+        free_simple_response_c_char(response);
+    }
+    return ret;
+}
+
+/// Decrypts the stored Mainnet Bonsai keys into RAM with the unlock's cache key.
+/// Keys that are missing or don't belong to `sfp` stay out, and the next connect
+/// derives them again.
+static void LoadZcashBonsaiKeys(const uint8_t *cacheKey, const uint8_t *sfp)
+{
+    const char *blob = GetCurrentAccountZcashBonsaiKeys();
+    if (blob == NULL || !IsBonsaiSupportedForCurrentMnemonic()) {
+        return;
+    }
+    SimpleResponse_c_char *response = rust_decrypt_zcash_bonsai_connect_keys(
+                                          (char *)blob, (uint8_t *)cacheKey, AES_KEY_LEN, (uint8_t *)sfp);
+    if (response != NULL && response->error_code == 0 && response->data != NULL) {
+        strcpy_s(g_zcashBonsaiKeys, sizeof(g_zcashBonsaiKeys), response->data);
+    } else {
+        printf("zcash bonsai keys not loaded\r\n");
+    }
+    if (response != NULL) {
+        free_simple_response_c_char(response);
+    }
+}
+
+/// Whether the Zodl/Vizor QR for `accountIndex` should ask for the password to
+/// derive its Mainnet Bonsai keys.
+bool NeedZcashBonsaiKeys(uint8_t accountIndex)
+{
+    return IsBonsaiSupportedForCurrentMnemonic() &&
+           (g_zcashUFVKcache.accountIndex != accountIndex || g_zcashBonsaiKeys[0] == '\0');
+}
+
+/// Derives account 0's Mainnet Bonsai keys, stores them encrypted next to the
+/// Mainnet UFVK and keeps them in RAM, so later connects need no password.
+int32_t SetupZcashBonsaiKeys(uint8_t accountIndex, const char* password)
+{
+    ASSERT(accountIndex <= 2);
+    if (!IsBonsaiSupportedForCurrentMnemonic()) {
+        return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
+    }
+    uint8_t seed[SEED_LEN] = {0};
+    char keys[ZCASH_BONSAI_KEYS_BUFFER_SIZE] = {'\0'};
+    int32_t ret;
+    do {
+        ret = GetAccountSeed(accountIndex, seed, password);
+        CHECK_ERRCODE_BREAK("load seed for zcash bonsai keys", ret);
+        ret = DeriveZcashBonsaiKeys(seed, false, keys);
+        CHECK_ERRCODE_BREAK("derive zcash bonsai keys", ret);
+        ret = StoreZcashBonsaiKeys(accountIndex, password, keys);
+        CHECK_ERRCODE_BREAK("store zcash bonsai keys", ret);
+        strcpy_s(g_zcashBonsaiKeys, sizeof(g_zcashBonsaiKeys), keys);
+    } while (0);
+    CLEAR_ARRAY(seed);
+    return ret;
+}
+
+/// Copies the hex of the Bonsai key reply for `accountIndex` on Mainnet or
+/// Testnet into `outKeys`. Fails when there is none.
+int32_t GetZcashBonsaiKeys(uint8_t accountIndex, bool testnet, char *outKeys)
+{
+    const char *keys = testnet ? g_zcashTestnetBonsaiKeys : g_zcashBonsaiKeys;
+    uint8_t keysAccount = testnet ? g_zcashTestnetAccountIndex : g_zcashUFVKcache.accountIndex;
+    if (keysAccount != accountIndex || keys[0] == '\0') {
+        outKeys[0] = '\0';
+        return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
+    }
+    strcpy_s(outKeys, ZCASH_BONSAI_KEYS_BUFFER_SIZE, keys);
+    return SUCCESS_CODE;
+}
+#endif
+
 #ifdef CYPHERPUNK_VERSION
 /// Derives account 0's Testnet UFVK (m/32'/1'/0') from the seed and keeps it in
 /// RAM for this unlock session. Nothing is written to flash.
@@ -987,6 +1092,12 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
             ret = response != NULL && response->error_code != 0 ? response->error_code : ERR_GENERAL_FAIL;
             break;
         }
+#ifdef BONSAI
+        if (IsBonsaiSupportedForCurrentMnemonic()) {
+            ret = DeriveZcashBonsaiKeys(seed, true, g_zcashTestnetBonsaiKeys);
+            CHECK_ERRCODE_BREAK("derive zcash testnet bonsai keys", ret);
+        }
+#endif
         strcpy_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), response->data);
         g_zcashTestnetAccountIndex = accountIndex;
     } while (0);
@@ -1097,6 +1208,9 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
             }
         }
 
+#ifdef BONSAI
+        LoadZcashBonsaiKeys(cacheKey, sfp);
+#endif
         SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
         ret = SUCCESS_CODE;

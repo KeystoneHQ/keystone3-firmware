@@ -143,6 +143,11 @@ static lv_obj_t *g_coinTitleLabel = NULL;
 static lv_obj_t *g_openMoreHintBox = NULL;
 // Zodl/Vizor QR shows the Testnet account. Resets when the page closes.
 static bool g_zcashTestnet = false;
+#ifdef BONSAI
+// The Zodl/Vizor QR asked for the password to add Mainnet Bonsai keys. Asks once
+// per visit, so closing the password box keeps the plain QR.
+static bool g_zcashBonsaiKeysAsked = false;
+#endif
 static lv_obj_t *g_bottomCont = NULL;
 static bool g_isCoinReselected = false;
 static lv_obj_t *g_derivationPathCont = NULL;
@@ -151,6 +156,7 @@ static lv_obj_t *g_derivationPathConfirmBtn = NULL;
 static lv_obj_t *g_egCont = NULL;
 
 static void QRCodePause(bool);
+static void ZcashAskPassword(uint16_t signal);
 
 static void GuiInitWalletListArray()
 {
@@ -374,7 +380,14 @@ UREncodeResult *GuiGetZecData(void)
     char firmwareVersion[32];
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
-    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion);
+    char *bonsaiKeys = NULL;
+#ifdef BONSAI
+    char bonsaiKeysHex[ZCASH_BONSAI_KEYS_BUFFER_SIZE] = {'\0'};
+    if (GetZcashBonsaiKeys(GetCurrentAccountIndex(), g_zcashTestnet, bonsaiKeysHex) == SUCCESS_CODE) {
+        bonsaiKeys = bonsaiKeysHex;
+    }
+#endif
+    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion, bonsaiKeys);
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
@@ -428,6 +441,13 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
     lv_obj_t *qrcode = IsPrivateQrMode() ? g_connectWalletTileView.privateModeQrCode
                        : g_connectWalletTileView.qrCode;
     GuiAnimatingQRCodeInit(qrcode, func, true);
+#ifdef BONSAI
+    if (func == GuiGetZecData && !g_zcashTestnet && !g_zcashBonsaiKeysAsked &&
+            NeedZcashBonsaiKeys(GetCurrentAccountIndex())) {
+        g_zcashBonsaiKeysAsked = true;
+        ZcashAskPassword(SIG_ZCASH_BONSAI_KEYS_WITH_PASSWORD);
+    }
+#endif
 }
 
 static void QRCodePause(bool pause)
@@ -789,11 +809,26 @@ static void OpenDerivationPath()
     g_derivationPathCont = bgCont;
 }
 
-/// Resumes the QR animation when the Testnet password box closes without a
+/// Resumes the QR animation when the Zcash password box closes without a
 /// derivation.
-static void ZcashTestnetKeyboardClosed(lv_event_t *e)
+static void ZcashKeyboardClosed(lv_event_t *e)
 {
     QRCodePause(false);
+}
+
+/// Asks for the password to derive Zcash keys, sending `signal` once it is
+/// accepted. Each QR frame queues work on the task that verifies the password
+/// and derives the keys. During the derivation that queue fills up and drops
+/// the job that builds the new QR, so the animation stays paused until then.
+static void ZcashAskPassword(uint16_t signal)
+{
+    QRCodePause(true);
+    g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
+    lv_obj_add_event_cb(g_keyboardWidget->keyboardHintBox, ZcashKeyboardClosed, LV_EVENT_DELETE, NULL);
+    SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
+    static uint16_t sig;
+    sig = signal;
+    SetKeyboardWidgetSig(g_keyboardWidget, &sig);
 }
 
 /// Switches the Zodl/Vizor QR between the Mainnet and Testnet accounts. The
@@ -808,23 +843,15 @@ static void ZcashNetworkHandler(lv_event_t *e)
         GuiConnectWalletSetQrdata(g_connectWalletTileView.walletIndex);
         return;
     }
-    // Each QR frame queues work on the task that verifies the password and
-    // derives the key. During the derivation that queue fills up and drops the
-    // job that builds the Testnet QR, so the animation stays paused until then.
-    QRCodePause(true);
-    g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
-    lv_obj_add_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed, LV_EVENT_DELETE, NULL);
-    SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
-    static uint16_t sig = SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD;
-    SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+    ZcashAskPassword(SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD);
 }
 
 /// Swaps the password box for the pending box once the password is accepted,
-/// so the Testnet key derivation shows progress and can't be started twice.
-void GuiConnectWalletZcashTestnetDeriving(void)
+/// so the Zcash key derivation shows progress and can't be started twice.
+void GuiConnectWalletZcashDeriving(void)
 {
     if (g_keyboardWidget != NULL && g_keyboardWidget->keyboardHintBox != NULL) {
-        lv_obj_remove_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed);
+        lv_obj_remove_event_cb(g_keyboardWidget->keyboardHintBox, ZcashKeyboardClosed);
     }
     GuiDeleteKeyboardWidget(g_keyboardWidget);
     GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
@@ -843,6 +870,22 @@ void GuiConnectWalletZcashTestnetResult(int32_t ret)
     g_zcashTestnet = true;
     GuiConnectWalletSetQrdata(g_connectWalletTileView.walletIndex);
 }
+
+#ifdef BONSAI
+/// Shows the Mainnet QR with its Bonsai keys once they are derived, or the error
+/// over the plain QR.
+void GuiConnectWalletZcashBonsaiKeysResult(int32_t ret)
+{
+    GuiPendingHintBoxRemove();
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
+    if (ret != SUCCESS_CODE) {
+        QRCodePause(false);
+        GuiCreateErrorCodeWindow(ret, NULL, NULL);
+        return;
+    }
+    GuiConnectWalletSetQrdata(g_connectWalletTileView.walletIndex);
+}
+#endif
 
 static void OpenMoreHandler(lv_event_t *e)
 {
@@ -928,6 +971,9 @@ int8_t GuiConnectWalletPrevTile(void)
                           NULL);
         GuiAnimatingQRCodeDestroyTimer();
         g_zcashTestnet = false;
+#ifdef BONSAI
+        g_zcashBonsaiKeysAsked = false;
+#endif
         break;
     case CONNECT_WALLET_QRCODE_PRIVATE_MODE:
         SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, ReturnHandler,
@@ -988,6 +1034,9 @@ void GuiConnectWalletRefresh(void)
 void GuiConnectWalletDeInit(void)
 {
     g_zcashTestnet = false;
+#ifdef BONSAI
+    g_zcashBonsaiKeysAsked = false;
+#endif
     GUI_DEL_OBJ(g_openMoreHintBox)
     GUI_DEL_OBJ(g_coinCont)
     GUI_DEL_OBJ(g_derivationPathCont)

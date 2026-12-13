@@ -33,6 +33,13 @@ The specification uses CDDL;
 zcash-accounts = {
     seed-fingerprint: bytes.32, ; the seed fingerprint specified by ZIP-32 to identify the wallet
     accounts: [+ zcash-ufvk],
+    ? device-version: text, ; key 3, the firmware version, left out when extensions are present
+    ? extensions: zcash-accounts-extensions, ; key 4
+}
+
+zcash-accounts-extensions = {
+    ? device-version: text, ; key 1
+    ? bonsai-keys: [+ bytes], ; key 2, one Bonsai key reply per account, see below
 }
 
 zcash-ufvk = {
@@ -42,6 +49,10 @@ zcash-ufvk = {
 }
 
 ```
+
+Zcash wallets that shipped before the extensions map skip only one unknown key, and only as the
+map's last entry, so the device writes keys 1, 2 and 4 when it has extensions, with the device
+version inside them, and keys 1, 2 and 3 otherwise.
 
 `zcash-ufvk` describes the UFVK of a Zcash account. Each seed has multiple accounts with different indexes. For index 0, `zcash-ufvk` should contain a BIP32 extended public key with path `M/44'/133'/0'` (transparent) and an Orchard FVK with path `M_orchard/32'/133'/0'` (Orchard).
 
@@ -185,3 +196,9 @@ the seed is unlocked, the device checks the fingerprint, the account and the ran
 shows the network and the receivers it will share. It then derives each key with ZIP 32
 registered key derivation, context `Zcash PQ transparent keys` and ZIP number 333, at
 `coin_type' / account' / 0' / index'`, with the last element tagged `[1, 0]`.
+
+The Zodl and Vizor connect QR also carries the reply for receivers 0 and 1 of the account, in
+`bonsai-keys`, so a wallet needs no key request until a payment to receiver 1 settles. On
+Mainnet the first connect asks for the password, and the device then keeps the keys encrypted
+next to the UFVK. On Testnet they are derived with the Testnet UFVK and kept until the next
+unlock. A seed with under 256 bits of entropy gets the QR without them.

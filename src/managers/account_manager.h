@@ -119,5 +119,12 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password);
 int32_t GetZcashTestnetUFVK(uint8_t accountIndex, char* outUFVK);
 #endif
+#ifdef BONSAI
+// Holds the hex of a Bonsai key reply for two receivers.
+#define ZCASH_BONSAI_KEYS_BUFFER_SIZE 256
+bool NeedZcashBonsaiKeys(uint8_t accountIndex);
+int32_t SetupZcashBonsaiKeys(uint8_t accountIndex, const char* password);
+int32_t GetZcashBonsaiKeys(uint8_t accountIndex, bool testnet, char* outKeys);
+#endif
 #endif
 #endif

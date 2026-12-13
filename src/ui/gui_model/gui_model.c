@@ -1670,6 +1670,19 @@ static void ModelVerifyPassSuccess(uint16_t *param)
         break;
     }
 #endif
+#ifdef BONSAI
+    case SIG_ZCASH_BONSAI_KEYS_WITH_PASSWORD: {
+        // Holds the lock off as SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD does.
+        bool lockState = IsPreviousLockScreenEnable();
+        SetLockScreen(false);
+        GuiApiEmitSignal(SIG_VERIFY_PASSWORD_PASS, param, sizeof(*param));
+        ret = SetupZcashBonsaiKeys(GetCurrentAccountIndex(), SecretCacheGetPassword());
+        ClearSecretCache();
+        SetLockScreen(lockState);
+        GuiApiEmitSignal(SIG_ZCASH_BONSAI_KEYS_RESULT, &ret, sizeof(ret));
+        break;
+    }
+#endif
     case SIG_FORGET_PASSWORD_PROVE_OWNERSHIP:
         // advance the forget-pass flow to set the new PIN.
         GuiApiEmitSignal(SIG_FORGET_PASSWORD_PROVE_OWNERSHIP_PASS, param, sizeof(*param));
@@ -1804,6 +1817,7 @@ static int32_t ModelVerifyAccountPass(const void *inData, uint32_t inDataLen)
             *param != SIG_MULTISIG_WALLET_DELETE_VERIFY_PASSWORD &&
             *param != SIG_HARDWARE_CALL_DERIVE_PUBKEY &&
             *param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD &&
+            *param != SIG_ZCASH_BONSAI_KEYS_WITH_PASSWORD &&
             *param != SIG_INIT_CONNECT_USB &&
             // forget-pass prove-ownership: the user already entered the seed; clearing it here would blank the
             // mnemonic before the upcoming re-save (it would fail with "mnemonic error"). The other wallet's PIN

@@ -3,10 +3,17 @@
 //! with [`KeyRequest::MAGIC`] to these helpers, which decode it again at each step.
 
 use super::structs::DisplayPczt;
-use crate::common::utils::convert_c_char;
+use crate::common::{
+    errors::RustCError,
+    structs::SimpleResponse,
+    types::{PtrBytes, PtrString},
+    utils::{convert_c_char, recover_c_char},
+};
+use crate::extract_array;
 use alloc::{format, string::String, vec::Vec};
 use app_zcash::{errors::ZcashError, pczt::structs::ParsedPczt};
-use app_zcash_bonsai::{Error, KeyRequest, Network};
+use app_zcash_bonsai::{Error, KeyReply, KeyRequest, Network};
+use cty::c_char;
 
 /// Whether a `zcash-pczt` payload is a Bonsai request rather than a PCZT.
 pub(super) fn handles(data: &[u8]) -> bool {
@@ -71,6 +78,57 @@ pub(super) fn sign(
     key_request(data, wallet, account)?
         .derive(seed)
         .map_err(refused)
+}
+
+/// Derives the keys the connect QR carries, receivers 0 and 1 of the device's account 0
+/// on Mainnet or Testnet, and returns the hex of their `ZBKR` key reply.
+#[no_mangle]
+pub unsafe extern "C" fn derive_zcash_bonsai_connect_keys(
+    seed: PtrBytes,
+    seed_len: u32,
+    testnet: bool,
+) -> *mut SimpleResponse<c_char> {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    let network = if testnet {
+        Network::Test
+    } else {
+        Network::Main
+    };
+    match KeyReply::derive_connect_keys(seed, network, 0) {
+        Ok(reply) => SimpleResponse::success(convert_c_char(hex::encode(reply))).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(refused(e)).simple_c_ptr(),
+    }
+}
+
+/// Decrypts the Mainnet connect keys that the device stored with
+/// `rust_encrypt_ufvk_blob_v3`, and returns their hex once they check out as receivers 0
+/// and 1 of account 0 of the wallet whose seed fingerprint is `seed_fingerprint`.
+#[no_mangle]
+pub unsafe extern "C" fn rust_decrypt_zcash_bonsai_connect_keys(
+    blob: PtrString,
+    key: PtrBytes,
+    key_len: u32,
+    seed_fingerprint: PtrBytes,
+) -> *mut SimpleResponse<c_char> {
+    let blob = unsafe { recover_c_char(blob) };
+    let key = extract_array!(key, u8, key_len as usize);
+    let wallet: [u8; 32] = extract_array!(seed_fingerprint, u8, 32).try_into().unwrap();
+    let keys = super::decrypt_ufvk_blob_with_magic(blob.as_bytes(), key, b"z3").and_then(|keys| {
+        let reply = hex::decode(&keys)
+            .map_err(|_| Error::Envelope)
+            .and_then(|bytes| KeyReply::decode(&bytes))
+            .and_then(|reply| reply.check_connect_keys(&wallet, Network::Main, 0));
+        match reply {
+            Ok(()) => Ok(keys),
+            Err(e) => Err(RustCError::InvalidData(format!(
+                "stored Bonsai keys: {e:?}"
+            ))),
+        }
+    });
+    match keys {
+        Ok(keys) => SimpleResponse::success(convert_c_char(keys)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
 }
 
 /// Refuses a Bonsai request over USB. See [`check`] for why.
@@ -146,5 +204,42 @@ mod tests {
         assert!(check(&request, &wallet, 0, true, false).is_err());
         assert!(check(&request, &wallet, 0, false, true).is_err());
         assert!(check(&request, &wallet, 1, false, false).is_err());
+    }
+
+    /// The stored Mainnet connect keys decrypt only for the wallet they belong to.
+    #[test]
+    fn decrypts_stored_connect_keys_for_their_wallet() {
+        let seed = [42; 32];
+        let mut wallet = calculate_seed_fingerprint(&seed).unwrap();
+        let cache_key = [9; 32];
+        let derived = unsafe { derive_zcash_bonsai_connect_keys(seed.as_ptr() as _, 32, false) };
+        let keys = unsafe { recover_c_char((*derived).data) };
+        let blob =
+            super::super::encrypt_ufvk_blob_with_magic(keys.as_bytes(), &cache_key, &[3; 16], "z3");
+        let blob = convert_c_char(blob);
+        let decrypted = unsafe {
+            rust_decrypt_zcash_bonsai_connect_keys(
+                blob,
+                cache_key.as_ptr() as _,
+                32,
+                wallet.as_mut_ptr(),
+            )
+        };
+        assert_eq!(unsafe { recover_c_char((*decrypted).data) }, keys);
+        let reply = KeyReply::decode(&hex::decode(&keys).unwrap()).unwrap();
+        assert_eq!(
+            (reply.network, reply.start, reply.public_keys.len()),
+            (Network::Main, 0, 2)
+        );
+        let mut other = [7; 32];
+        let refused = unsafe {
+            rust_decrypt_zcash_bonsai_connect_keys(
+                blob,
+                cache_key.as_ptr() as _,
+                32,
+                other.as_mut_ptr(),
+            )
+        };
+        assert!(unsafe { (*refused).data.is_null() });
     }
 }

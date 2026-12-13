@@ -59,11 +59,6 @@ endif()
 
 set(FEATURE ${FEATURE_ENVIRONMENT}-${FEATURE_VARIANT})
 
-set(CBINDGEN_BINDINGS_TARGET ${RUST_C_DIR}/bindings/${FEATURE}/librust_c.h)
-set(COPY_BINDINGS_TARGET
-    ${CMAKE_COMMAND} -E copy_if_different ${CBINDGEN_BINDINGS_TARGET} ${TARGET_PATH}
-)
-
 # compile rust lib
 set(CARGO_FLAG --release -p rust_c --no-default-features)
 set(CARGO_FEATURES ${FEATURE})
@@ -75,6 +70,12 @@ if(BONSAI)
     string(APPEND CARGO_FEATURES ",bonsai")
 endif()
 set(CARGO_FLAG ${CARGO_FLAG} --features ${CARGO_FEATURES})
+
+# rust_c/build.rs names the header's directory after the same features.
+set(CBINDGEN_BINDINGS_TARGET ${RUST_C_DIR}/bindings/${CARGO_FEATURES}/librust_c.h)
+set(COPY_BINDINGS_TARGET
+    ${CMAKE_COMMAND} -E copy_if_different ${CBINDGEN_BINDINGS_TARGET} ${TARGET_PATH}
+)
 if(CARGO_ARM_TARGET)
     set(CARGO_FLAG ${CARGO_FLAG} --target ${CARGO_ARM_TARGET})
     set(COPY_BUILD_TARGET

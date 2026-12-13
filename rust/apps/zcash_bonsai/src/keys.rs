@@ -1,4 +1,7 @@
 use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network};
+
+/// The length of a Bonsai public key.
+const PUBLIC_KEY_LEN: usize = 40;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use zip32::fingerprint::SeedFingerprint;
@@ -84,6 +87,50 @@ impl KeyRequest {
 impl KeyReply {
     /// Marks a key reply. The last byte is the format version.
     pub const MAGIC: &'static [u8] = b"ZBKR\x01";
+    /// The receivers a connect QR carries. The wallet issues receiver 0 until a payment to
+    /// it settles and only then moves to 1, so these two cover nearly every account
+    /// without a separate key request.
+    pub const CONNECT_KEYS: u32 = 2;
+
+    /// Derives the encoded reply for the first [`Self::CONNECT_KEYS`] receivers of
+    /// `account`, for the connect QR.
+    pub fn derive_connect_keys(
+        seed: &[u8],
+        network: Network,
+        account: u32,
+    ) -> Result<Vec<u8>, Error> {
+        KeyRequest {
+            seed_fingerprint: SeedFingerprint::from_seed(seed)
+                .ok_or(Error::Wallet)?
+                .to_bytes(),
+            network,
+            account,
+            start: 0,
+            count: Self::CONNECT_KEYS,
+        }
+        .derive(seed)
+    }
+
+    /// Checks that a reply is the connect keys of `wallet`'s `account` on `network`.
+    pub fn check_connect_keys(
+        &self,
+        wallet: &[u8; 32],
+        network: Network,
+        account: u32,
+    ) -> Result<(), Error> {
+        if self.seed_fingerprint != *wallet {
+            return Err(Error::Wallet);
+        }
+        let keys_ok = self.public_keys.len() == Self::CONNECT_KEYS as usize
+            && self
+                .public_keys
+                .iter()
+                .all(|key| key.len() == PUBLIC_KEY_LEN);
+        if self.network != network || self.account != account || self.start != 0 || !keys_ok {
+            return Err(Error::Key);
+        }
+        Ok(())
+    }
 
     /// Reads a reply written by [`KeyReply::encode`], refusing trailing bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
@@ -144,6 +191,29 @@ mod tests {
         let last = (1 << 31) - 1;
         assert_eq!(request(last, 1).check(&wallet), Ok(()));
         assert_eq!(request(last, 2).check(&wallet), Err(Error::Key));
+    }
+
+    /// The connect keys are receivers 0 and 1, as a key request for them derives, and the
+    /// check refuses them for another seed, network or account.
+    #[test]
+    fn derives_and_checks_the_connect_keys() {
+        let bytes = KeyReply::derive_connect_keys(&SEED, Network::Test, 0).unwrap();
+        assert_eq!(bytes, request(0, 2).derive(&SEED).unwrap());
+        let reply = KeyReply::decode(&bytes).unwrap();
+        let wallet = request(0, 1).seed_fingerprint;
+        assert_eq!(reply.check_connect_keys(&wallet, Network::Test, 0), Ok(()));
+        assert_eq!(
+            reply.check_connect_keys(&[7; 32], Network::Test, 0),
+            Err(Error::Wallet)
+        );
+        assert_eq!(
+            reply.check_connect_keys(&wallet, Network::Main, 0),
+            Err(Error::Key)
+        );
+        assert_eq!(
+            reply.check_connect_keys(&wallet, Network::Test, 1),
+            Err(Error::Key)
+        );
     }
 
     /// A Regtest request, which the wallet encodes as the network after Testnet, and a

@@ -100,10 +100,11 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
             GuiLockScreenToHome();
             return SUCCESS_CODE;
         }
-        if (*(uint16_t *)param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
+        if (*(uint16_t *)param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD &&
+                *(uint16_t *)param != SIG_ZCASH_BONSAI_KEYS_WITH_PASSWORD) {
             return ERR_GUI_UNHANDLED;
         }
-        GuiConnectWalletZcashTestnetDeriving();
+        GuiConnectWalletZcashDeriving();
         break;
     case SIG_BACKGROUND_UR_GENERATE_FAIL:
         GuiConnectWalletHandleURGenerateFail(param, usLen);
@@ -113,6 +114,13 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
             GuiConnectWalletZcashTestnetResult(*(int32_t *)param);
         }
         break;
+#ifdef BONSAI
+    case SIG_ZCASH_BONSAI_KEYS_RESULT:
+        if (param != NULL && usLen == sizeof(int32_t)) {
+            GuiConnectWalletZcashBonsaiKeysResult(*(int32_t *)param);
+        }
+        break;
+#endif
 #endif
     default:
         return ERR_GUI_UNHANDLED;

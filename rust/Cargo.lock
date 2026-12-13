@@ -5222,8 +5222,7 @@ dependencies = [
 [[package]]
 name = "ur-registry"
 version = "1.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e20351479cae2f2f28771f1c8f6b9532209c054cd39e5c754edef0247d6dbfe8"
+source = "git+https://github.com/valargroup/keystone-sdk-rust?rev=d5cd13e878a55a41a0a5e46a45276b6190392d67#d5cd13e878a55a41a0a5e46a45276b6190392d67"
 dependencies = [
  "bs58",
  "hex",

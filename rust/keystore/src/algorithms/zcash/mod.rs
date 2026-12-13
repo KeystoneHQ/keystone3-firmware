@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use bitcoin::bip32::{ChildNumber, DerivationPath};
 use zcash_vendor::{
     zcash_keys::keys::UnifiedSpendingKey,
-    zcash_protocol::consensus,
+    zcash_protocol::consensus::{self, NetworkConstants},
     zip32::{self, fingerprint::SeedFingerprint},
 };
 
@@ -25,16 +25,16 @@ pub fn derive_ufvk<P: consensus::Parameters>(
             "invalid account path: {account_path}"
         )));
     }
-    //should be hardened(32) hardened(133) hardened(account_id)
+    //should be hardened(32) hardened(params coin type) hardened(account_id)
     let purpose = account_path[0];
     let coin_type = account_path[1];
     let account_id = account_path[2];
     match (purpose, coin_type, account_id) {
         (
             ChildNumber::Hardened { index: 32 },
-            ChildNumber::Hardened { index: 133 },
+            ChildNumber::Hardened { index: coin_type },
             ChildNumber::Hardened { index: account_id },
-        ) => {
+        ) if coin_type == params.network_type().coin_type() => {
             let account_index = zip32::AccountId::try_from(account_id)
                 .map_err(|_e| KeystoreError::DerivationError("invalid account index".into()))?;
             let usk = UnifiedSpendingKey::from_seed(params, seed, account_index)
@@ -154,6 +154,19 @@ mod orchard_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn test_ufvk_path_coin_type_must_match_network() {
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+        use zcash_vendor::zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
+        let seed = [7u8; 32];
+        let testnet = derive_ufvk(&TEST_NETWORK, &seed, "m/32'/1'/0'").unwrap();
+        // The prefix depends on the enabled pools (`uviewtest` or `uvftest`), so decode instead.
+        assert!(UnifiedFullViewingKey::decode(&TEST_NETWORK, &testnet).is_ok());
+        assert!(UnifiedFullViewingKey::decode(&MAIN_NETWORK, &testnet).is_err());
+        assert!(derive_ufvk(&TEST_NETWORK, &seed, "m/32'/133'/0'").is_err());
+        assert!(derive_ufvk(&MAIN_NETWORK, &seed, "m/32'/1'/0'").is_err());
+    }
+
     #[test]
     fn test_reject_trivial_seed() {
         // all-zero seed should be rejected

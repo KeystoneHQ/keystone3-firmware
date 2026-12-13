@@ -429,7 +429,7 @@ pub(crate) mod test_support {
         pczt::Pczt,
         zcash_keys::keys::{UnifiedAddressRequest, UnifiedFullViewingKey},
         zcash_protocol::{
-            consensus::{BranchId, MainNetwork, Parameters},
+            consensus::{BranchId, MainNetwork, Network, NetworkConstants, Parameters},
             memo::{Memo, MemoBytes},
             value::Zatoshis,
         },
@@ -865,7 +865,12 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn sample_orchard_change_pczt() -> SamplePczt {
-        sample_orchard_change_pczt_for_account(0)
+        sample_orchard_change_pczt_on(Network::MainNetwork, 0)
+    }
+
+    /// [`sample_orchard_change_pczt`] built for Testnet (coin type 1).
+    pub(crate) fn sample_testnet_orchard_change_pczt() -> SamplePczt {
+        sample_orchard_change_pczt_on(Network::TestNetwork, 0)
     }
 
     /// Fixed v1 bytes that remain independent of changes to the current PCZT builders.
@@ -985,13 +990,14 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn sample_orchard_foreign_change_pczt() -> SamplePczt {
-        sample_orchard_change_pczt_for_account(1)
+        sample_orchard_change_pczt_on(Network::MainNetwork, 1)
     }
 
-    fn sample_orchard_change_pczt_for_account(output_account: u32) -> SamplePczt {
-        let params = MainNetwork;
+    fn sample_orchard_change_pczt_on(params: Network, output_account: u32) -> SamplePczt {
+        let coin_type = params.network_type().coin_type();
         let seed = [7u8; 32];
-        let ufvk_text = derive_ufvk(&params, &seed, "m/32'/133'/0'").unwrap();
+        let ufvk_text =
+            derive_ufvk(&params, &seed, &alloc::format!("m/32'/{coin_type}'/0'")).unwrap();
         let ufvk = UnifiedFullViewingKey::decode(&params, &ufvk_text).unwrap();
         let orchard_fvk = ufvk.orchard().unwrap().clone();
         let orchard_ivk = orchard_fvk.to_ivk(orchard::keys::Scope::External);
@@ -999,7 +1005,7 @@ pub(crate) mod test_support {
         let output_ufvk_text = derive_ufvk(
             &params,
             &seed,
-            &alloc::format!("m/32'/133'/{output_account}'"),
+            &alloc::format!("m/32'/{coin_type}'/{output_account}'"),
         )
         .unwrap();
         let output_ufvk = UnifiedFullViewingKey::decode(&params, &output_ufvk_text).unwrap();
@@ -1113,7 +1119,11 @@ pub(crate) mod test_support {
                 for (action_index, account) in signing_action_accounts {
                     let derivation = orchard::pczt::Zip32Derivation::parse(
                         seed_fingerprint,
-                        orchard_spend_path_for_account(account),
+                        vec![
+                            zip32::ChildIndex::hardened(32).index(),
+                            zip32::ChildIndex::hardened(coin_type).index(),
+                            zip32::ChildIndex::hardened(account).index(),
+                        ],
                     )
                     .unwrap();
                     bundle.update_action_with(action_index, |mut action| {

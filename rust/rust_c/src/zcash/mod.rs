@@ -34,6 +34,8 @@ use ur_registry::zcash::zcash_pczt::ZcashPczt;
 use ur_registry::zcash::zcash_sign_batch::ZcashSignBatch;
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::pczt::roles::signer::batch::{BatchSignRequest, BatchSignResponse};
+#[cfg(feature = "cypherpunk")]
+use zcash_vendor::zcash_protocol::consensus::{Network, TestNetwork};
 use zcash_vendor::{pczt::Pczt, zcash_protocol::consensus::MainNetwork};
 use zeroize::Zeroize;
 
@@ -60,6 +62,30 @@ pub unsafe extern "C" fn derive_zcash_ufvk(
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
     };
     result
+}
+
+/// Derives the Testnet UFVK at `account_path`, which must be
+/// `m/32'/1'/account'`. The firmware keeps this key in RAM only.
+#[cfg(feature = "cypherpunk")]
+#[no_mangle]
+pub unsafe extern "C" fn derive_zcash_testnet_ufvk(
+    seed: PtrBytes,
+    seed_len: u32,
+    account_path: PtrString,
+) -> *mut SimpleResponse<c_char> {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    let account_path = unsafe { recover_c_char(account_path) };
+    match derive_ufvk(&TestNetwork, seed, &account_path) {
+        Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// Reads the optional Testnet UFVK the C side passes. Null means Testnet is
+/// off for this session.
+#[cfg(feature = "cypherpunk")]
+unsafe fn recover_testnet_ufvk(testnet_ufvk: PtrString) -> Option<String> {
+    (!testnet_ufvk.is_null()).then(|| recover_c_char(testnet_ufvk))
 }
 
 #[no_mangle]
@@ -96,6 +122,7 @@ pub unsafe extern "C" fn generate_zcash_default_address(
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     tx: PtrUR,
     ufvk: PtrString,
+    testnet_ufvk: PtrString,
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
@@ -110,17 +137,23 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     }
     let pczt = extract_ptr_with_type!(tx, ZcashPczt);
     let ufvk_text = unsafe { recover_c_char(ufvk) };
+    let testnet_ufvk_text = recover_testnet_ufvk(testnet_ufvk);
+    let ufvks = app_zcash::AccountUfvks {
+        mainnet: &ufvk_text,
+        testnet: testnet_ufvk_text.as_deref(),
+    };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
-    match app_zcash::check_pczt_cypherpunk(
-        &MainNetwork,
+    match app_zcash::check_pczt_for_account(
         &pczt.get_data(),
-        &ufvk_text,
+        &ufvks,
         seed_fingerprint,
         account_index,
     ) {
-        Ok(normalized) => {
-            *checked_pczt = ZcashCheckedPczt::new(normalized).c_ptr();
+        Ok((normalized, network)) => {
+            *checked_pczt = ZcashCheckedPczt::new(normalized)
+                .with_network(network)
+                .c_ptr();
             TransactionCheckResult::new().c_ptr()
         }
         Err(e) => TransactionCheckResult::from(e).c_ptr(),
@@ -168,6 +201,7 @@ pub unsafe extern "C" fn check_zcash_tx_multi_coins(
 pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     checked_pczt: Ptr<ZcashCheckedPczt>,
     ufvk: PtrString,
+    testnet_ufvk: PtrString,
     seed_fingerprint: PtrBytes,
 ) -> Ptr<TransactionParseResult<DisplayPczt>> {
     if checked_pczt.is_null() {
@@ -182,10 +216,25 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
         Err(e) => return TransactionParseResult::from(e).c_ptr(),
     };
     let ufvk_text = unsafe { recover_c_char(ufvk) };
+    let testnet_ufvk_text = recover_testnet_ufvk(testnet_ufvk);
+    let network = checked.network();
+    let ufvk_text = match (app_zcash::AccountUfvks {
+        mainnet: &ufvk_text,
+        testnet: testnet_ufvk_text.as_deref(),
+    })
+    .for_network(network)
+    {
+        Ok(ufvk_text) => ufvk_text,
+        Err(e) => return TransactionParseResult::from(e).c_ptr(),
+    };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
-    match app_zcash::parse_pczt_cypherpunk(&MainNetwork, bytes, &ufvk_text, seed_fingerprint) {
-        Ok(pczt) => TransactionParseResult::success(DisplayPczt::from(&pczt).c_ptr()).c_ptr(),
+    match app_zcash::parse_pczt_cypherpunk(&network, bytes, ufvk_text, seed_fingerprint) {
+        Ok(pczt) => {
+            let mut display = DisplayPczt::from(&pczt);
+            display.testnet = checked.testnet;
+            TransactionParseResult::success(display.c_ptr()).c_ptr()
+        }
         Err(e) => TransactionParseResult::from(e).c_ptr(),
     }
 }
@@ -364,11 +413,29 @@ fn encode_zcash_batch_sig_result(
         .map_err(|e| RustCError::InvalidData(format!("encode Zcash batch result envelope: {e:?}")))
 }
 
+/// Returns the network shared by every PCZT in a batch. A batch that mixes
+/// networks is rejected.
+#[cfg(feature = "cypherpunk")]
+fn batch_network(batch: &BatchSignRequest) -> app_zcash::errors::Result<Network> {
+    let mut network = Network::MainNetwork;
+    for (index, pczt) in batch.pczts().iter().enumerate() {
+        let pczt_network = app_zcash::pczt_network(pczt)?;
+        if index > 0 && pczt_network != network {
+            return Err(app_zcash::errors::ZcashError::InvalidPczt(
+                "Zcash batch mixes Mainnet and Testnet PCZTs".to_string(),
+            ));
+        }
+        network = pczt_network;
+    }
+    Ok(network)
+}
+
 #[cfg(feature = "cypherpunk")]
 #[no_mangle]
 pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
     tx: PtrUR,
     ufvk: PtrString,
+    testnet_ufvk: PtrString,
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
@@ -388,11 +455,25 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
     };
     let request_id = registry.get_request_id().to_vec();
     let ufvk_text = unsafe { recover_c_char(ufvk) };
+    let testnet_ufvk_text = recover_testnet_ufvk(testnet_ufvk);
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
 
     let payloads = match validate_zcash_batch(&batch) {
         Ok(payloads) => payloads,
+        Err(e) => return TransactionCheckResult::from(e).c_ptr(),
+    };
+    let network = match batch_network(&batch) {
+        Ok(network) => network,
+        Err(e) => return TransactionCheckResult::from(e).c_ptr(),
+    };
+    let ufvk_text = match (app_zcash::AccountUfvks {
+        mainnet: &ufvk_text,
+        testnet: testnet_ufvk_text.as_deref(),
+    })
+    .for_network(network)
+    {
+        Ok(ufvk_text) => ufvk_text,
         Err(e) => return TransactionCheckResult::from(e).c_ptr(),
     };
 
@@ -406,10 +487,10 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
     // One check context for the whole batch: the UFVK decode and the wallet
     // Orchard key derivation depend only on the device UFVK, so they run once
     // here instead of once per PCZT (see BatchCheckContext).
-    let check_ctx = app_zcash::BatchCheckContext::new(&ufvk_text);
+    let check_ctx = app_zcash::BatchCheckContext::new(ufvk_text);
     for payload in payloads {
         match app_zcash::check_batch_pczt_with_display(
-            &MainNetwork,
+            &network,
             &payload,
             &check_ctx,
             seed_fingerprint,
@@ -458,7 +539,9 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
         Ok(bytes) => bytes,
         Err(e) => return TransactionCheckResult::from(e).c_ptr(),
     };
-    *checked_batch = ZcashCheckedPczt::new_with_display(normalized_batch, display).c_ptr();
+    *checked_batch = ZcashCheckedPczt::new_with_display(normalized_batch, display)
+        .with_network(network)
+        .c_ptr();
     TransactionCheckResult::new().c_ptr()
 }
 
@@ -501,7 +584,7 @@ pub unsafe extern "C" fn parse_zcash_batch_tx_cypherpunk(
     // Convert the cached rows into fresh owned FFI structs. There is no fallible
     // step after the first `DisplayPczt` is built, so the "materialize only after
     // all fallible steps" leak-safety is trivially preserved.
-    let display_items = batch_display_items(&*checked.display);
+    let display_items = batch_display_items(&*checked.display, checked.testnet);
 
     TransactionParseResult::success(DisplayZcashBatch::from(display_items).c_ptr()).c_ptr()
 }
@@ -509,8 +592,16 @@ pub unsafe extern "C" fn parse_zcash_batch_tx_cypherpunk(
 /// Converts the cached review rows into fresh FFI display structs. The cache
 /// already contains either the compacted review or all ordinary PCZT rows.
 #[cfg(feature = "cypherpunk")]
-fn batch_display_items(cache: &BatchDisplayCache) -> Vec<DisplayPczt> {
-    cache.rows().iter().map(DisplayPczt::from).collect()
+fn batch_display_items(cache: &BatchDisplayCache, testnet: bool) -> Vec<DisplayPczt> {
+    cache
+        .rows()
+        .iter()
+        .map(|row| {
+            let mut display = DisplayPczt::from(row);
+            display.testnet = testnet;
+            display
+        })
+        .collect()
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -790,7 +881,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
                 match app_zcash::sign_checked_pczt(
-                    &MainNetwork,
+                    &checked.network(),
                     pczt_bytes,
                     seed,
                     &seed_fingerprint,
@@ -1145,6 +1236,24 @@ mod tests {
     }
 
     #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn test_batch_network_rejects_mixed_networks() {
+        use zcash_vendor::pczt::roles::creator::Creator;
+        use zcash_vendor::zcash_protocol::consensus::BranchId;
+        let pczt = |coin_type| {
+            Creator::new(BranchId::Nu6.into(), 10, coin_type, None, None)
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+        assert_eq!(
+            batch_network(&BatchSignRequest::new(vec![pczt(1), pczt(1)])),
+            Ok(Network::TestNetwork)
+        );
+        assert!(batch_network(&BatchSignRequest::new(vec![pczt(133), pczt(1)])).is_err());
+    }
+
+    #[cfg(feature = "cypherpunk")]
     fn empty_batch_request() -> Vec<u8> {
         BatchSignRequest::new(vec![]).serialize().unwrap()
     }
@@ -1476,16 +1585,19 @@ mod tests {
     #[cfg(feature = "cypherpunk")]
     #[test]
     fn test_parse_zcash_batch_reads_display_cache() {
-        let items = batch_display_items(&BatchDisplayCache::new(
-            vec![
-                sample_parsed_pczt(),
-                sample_parsed_pczt(),
-                sample_parsed_pczt(),
-            ],
-            Vec::new(),
-            [0; 32],
-            0,
-        ));
+        let items = batch_display_items(
+            &BatchDisplayCache::new(
+                vec![
+                    sample_parsed_pczt(),
+                    sample_parsed_pczt(),
+                    sample_parsed_pczt(),
+                ],
+                Vec::new(),
+                [0; 32],
+                0,
+            ),
+            false,
+        );
         assert_eq!(
             items.len(),
             3,

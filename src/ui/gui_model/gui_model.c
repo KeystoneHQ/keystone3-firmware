@@ -1654,6 +1654,22 @@ static void ModelVerifyPassSuccess(uint16_t *param)
     case SIG_SETUP_RSA_PRIVATE_KEY_WITH_PASSWORD:
         GuiApiEmitSignal(SIG_SETUP_RSA_PRIVATE_KEY_RSA_VERIFY_PASSWORD_PASS, param, sizeof(*param));
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD: {
+        // A lock during the derivation logs the account out, and building the
+        // QR for a logged-out account asserts, so hold the lock off until done.
+        // Restore it before the result goes out: the UI task preempts this one,
+        // and the QR it builds saves the lock state to restore when it closes.
+        bool lockState = IsPreviousLockScreenEnable();
+        SetLockScreen(false);
+        GuiApiEmitSignal(SIG_VERIFY_PASSWORD_PASS, param, sizeof(*param));
+        ret = SetupZcashTestnetUFVK(GetCurrentAccountIndex(), SecretCacheGetPassword());
+        ClearSecretCache();
+        SetLockScreen(lockState);
+        GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_RESULT, &ret, sizeof(ret));
+        break;
+    }
+#endif
     case SIG_FORGET_PASSWORD_PROVE_OWNERSHIP:
         // advance the forget-pass flow to set the new PIN.
         GuiApiEmitSignal(SIG_FORGET_PASSWORD_PROVE_OWNERSHIP_PASS, param, sizeof(*param));
@@ -1787,6 +1803,7 @@ static int32_t ModelVerifyAccountPass(const void *inData, uint32_t inDataLen)
             *param != SIG_MULTISIG_WALLET_IMPORT_VERIFY_PASSWORD &&
             *param != SIG_MULTISIG_WALLET_DELETE_VERIFY_PASSWORD &&
             *param != SIG_HARDWARE_CALL_DERIVE_PUBKEY &&
+            *param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD &&
             *param != SIG_INIT_CONNECT_USB &&
             // forget-pass prove-ownership: the user already entered the seed; clearing it here would blank the
             // mnemonic before the upcoming re-save (it would fail with "mnemonic error"). The other wallet's PIN

@@ -125,6 +125,72 @@ pub fn check_batch_pczt_cypherpunk<P: consensus::Parameters>(
     )
 }
 
+/// Returns the network a PCZT is for, from its global coin type. Only Mainnet
+/// (133) and Testnet (1) are supported.
+#[cfg(feature = "cypherpunk")]
+pub fn pczt_network(pczt: &Pczt) -> Result<consensus::Network> {
+    match *pczt.global().coin_type() {
+        coin_type if coin_type == consensus::NetworkType::Main.coin_type() => {
+            Ok(consensus::Network::MainNetwork)
+        }
+        coin_type if coin_type == consensus::NetworkType::Test.coin_type() => {
+            Ok(consensus::Network::TestNetwork)
+        }
+        coin_type => Err(ZcashError::InvalidPczt(format!(
+            "unsupported coin type {coin_type}"
+        ))),
+    }
+}
+
+/// The device's UFVKs for one account. The Mainnet key is always present. The
+/// Testnet key is present only after the user turns Testnet on for the
+/// session.
+#[cfg(feature = "cypherpunk")]
+pub struct AccountUfvks<'a> {
+    pub mainnet: &'a str,
+    pub testnet: Option<&'a str>,
+}
+
+#[cfg(feature = "cypherpunk")]
+impl<'a> AccountUfvks<'a> {
+    /// Returns the UFVK for `network`, or an error if Testnet isn't turned on.
+    pub fn for_network(&self, network: consensus::Network) -> Result<&'a str> {
+        match network {
+            consensus::Network::MainNetwork => Ok(self.mainnet),
+            consensus::Network::TestNetwork => self.testnet.ok_or_else(|| {
+                ZcashError::InvalidDataError(
+                    "Testnet is off. Turn it on in Connect Software Wallet.".to_string(),
+                )
+            }),
+        }
+    }
+}
+
+/// Device entry point for checking one PCZT. Picks the network from the PCZT
+/// (see [`pczt_network`]) and the matching UFVK from `ufvks`, then runs the
+/// same checks as [`check_pczt_cypherpunk`]. Returns the normalized bytes and
+/// the network, which display and signing must use.
+#[cfg(feature = "cypherpunk")]
+pub fn check_pczt_for_account(
+    pczt_bytes: &[u8],
+    ufvks: &AccountUfvks<'_>,
+    seed_fingerprint: &[u8; 32],
+    account_index: u32,
+) -> Result<(Vec<u8>, consensus::Network)> {
+    let (pczt, input_encoding) = pczt::parse_pczt_with_encoding(pczt_bytes)?;
+    let network = pczt_network(&pczt)?;
+    let normalized = check_parsed_pczt_cypherpunk(
+        &network,
+        pczt,
+        input_encoding,
+        ufvks.for_network(network)?,
+        seed_fingerprint,
+        account_index,
+        ShieldedActionPolicy::Single,
+    )?;
+    Ok((normalized, network))
+}
+
 #[cfg(feature = "cypherpunk")]
 fn check_pczt_cypherpunk_with_policy<P: consensus::Parameters>(
     params: &P,
@@ -134,7 +200,30 @@ fn check_pczt_cypherpunk_with_policy<P: consensus::Parameters>(
     account_index: u32,
     policy: ShieldedActionPolicy,
 ) -> Result<Vec<u8>> {
-    let (mut pczt, input_encoding) = pczt::parse_pczt_with_encoding(pczt_bytes)?;
+    let (pczt, input_encoding) = pczt::parse_pczt_with_encoding(pczt_bytes)?;
+    check_parsed_pczt_cypherpunk(
+        params,
+        pczt,
+        input_encoding,
+        ufvk_text,
+        seed_fingerprint,
+        account_index,
+        policy,
+    )
+}
+
+/// Runs the single-PCZT checks on an already parsed PCZT and returns its
+/// normalized bytes. `params` must match the PCZT's coin type.
+#[cfg(feature = "cypherpunk")]
+fn check_parsed_pczt_cypherpunk<P: consensus::Parameters>(
+    params: &P,
+    mut pczt: Pczt,
+    input_encoding: pczt::PcztEncoding,
+    ufvk_text: &str,
+    seed_fingerprint: &[u8; 32],
+    account_index: u32,
+    policy: ShieldedActionPolicy,
+) -> Result<Vec<u8>> {
     // Resolve compact field representations (memo-plaintext ciphertexts,
     // omitted cv_net) once, up front: the checks below then see complete
     // actions, and `serialize()` bakes the resolved values into the
@@ -438,7 +527,12 @@ pub fn check_batch_pczt_with_display<P: consensus::Parameters>(
     let normalized = pczt
         .serialize()
         .map_err(|e| ZcashError::InvalidPczt(alloc::format!("serialize normalized PCZT: {e:?}")))?;
-    let signability = CheckedBatchPcztSignability::new(&normalized, account_index, actions);
+    let signability = CheckedBatchPcztSignability::new(
+        &normalized,
+        account_index,
+        params.network_type().coin_type(),
+        actions,
+    );
     Ok((normalized, parsed, migration_summary, signability))
 }
 
@@ -947,6 +1041,7 @@ struct SignableShieldedAction {
 pub struct CheckedBatchPcztSignability {
     pczt_digest: [u8; 32],
     selected_account: zip32::AccountId,
+    coin_type: u32,
     required_actions: Vec<SignableShieldedAction>,
 }
 
@@ -955,11 +1050,13 @@ impl CheckedBatchPcztSignability {
     fn new(
         checked_pczt: &[u8],
         selected_account: zip32::AccountId,
+        coin_type: u32,
         required_actions: Vec<SignableShieldedAction>,
     ) -> Self {
         Self {
             pczt_digest: Sha256::digest(checked_pczt).into(),
             selected_account,
+            coin_type,
             required_actions,
         }
     }
@@ -967,7 +1064,7 @@ impl CheckedBatchPcztSignability {
     fn signing_context(
         &self,
         checked_pczt: &[u8],
-    ) -> Result<(zip32::AccountId, &[SignableShieldedAction])> {
+    ) -> Result<(zip32::AccountId, u32, &[SignableShieldedAction])> {
         let pczt_digest: [u8; 32] = Sha256::digest(checked_pczt).into();
         if self.pczt_digest != pczt_digest {
             return Err(ZcashError::InvalidDataError(
@@ -977,7 +1074,11 @@ impl CheckedBatchPcztSignability {
         if self.required_actions.is_empty() {
             return Err(ZcashError::PcztNoMyInputs);
         }
-        Ok((self.selected_account, &self.required_actions))
+        Ok((
+            self.selected_account,
+            self.coin_type,
+            &self.required_actions,
+        ))
     }
 }
 
@@ -1347,7 +1448,8 @@ pub fn sign_checked_batch_pczt_with_cached_signability(
     seed: &[u8],
     ask_cache: &SpendAuthCache,
 ) -> Result<Vec<u8>> {
-    let (selected_account, required_actions) = checked_signability.signing_context(checked_pczt)?;
+    let (selected_account, coin_type, required_actions) =
+        checked_signability.signing_context(checked_pczt)?;
     let (pczt, encoding) = pczt::parse_pczt_with_encoding(checked_pczt)?;
     reject_unsupported_batch_pczt(&pczt)?;
     sign_pczt_with_required_actions(
@@ -1355,6 +1457,7 @@ pub fn sign_checked_batch_pczt_with_cached_signability(
         encoding,
         seed,
         selected_account,
+        coin_type,
         required_actions,
         ask_cache,
     )
@@ -1384,6 +1487,7 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
         encoding,
         seed,
         account_index,
+        params.network_type().coin_type(),
         &signable_actions,
         ask_cache,
     )
@@ -1395,11 +1499,17 @@ fn sign_pczt_with_required_actions(
     encoding: pczt::PcztEncoding,
     seed: &[u8],
     selected_account: zip32::AccountId,
+    coin_type: u32,
     required_actions: &[SignableShieldedAction],
     ask_cache: &SpendAuthCache,
 ) -> Result<Vec<u8>> {
-    let signed =
-        pczt::sign::sign_and_redact_pczt_with_cache(pczt, seed, Some(selected_account), ask_cache)?;
+    let signed = pczt::sign::sign_and_redact_pczt_with_cache(
+        pczt,
+        seed,
+        Some(selected_account),
+        coin_type,
+        ask_cache,
+    )?;
     let signed = if required_actions.is_empty() {
         signed
     } else {
@@ -2512,6 +2622,91 @@ mod tests {
             ),
             Err(ZcashError::PcztNoMyInputs)
         ));
+    }
+
+    #[test]
+    fn test_pczt_network_from_coin_type() {
+        let pczt = |coin_type| {
+            Creator::new(consensus::BranchId::Nu6.into(), 10, coin_type, None, None)
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+        assert_eq!(
+            pczt_network(&pczt(133)),
+            Ok(consensus::Network::MainNetwork)
+        );
+        assert_eq!(pczt_network(&pczt(1)), Ok(consensus::Network::TestNetwork));
+        assert!(matches!(
+            pczt_network(&pczt(2)),
+            Err(ZcashError::InvalidPczt(_))
+        ));
+    }
+
+    #[test]
+    fn test_testnet_pczt_checks_and_signs_with_testnet_key() {
+        let sample = pczt::test_support::sample_testnet_orchard_change_pczt();
+        let mainnet_ufvk = derive_ufvk(&MainNetwork, &sample.seed, "m/32'/133'/0'").unwrap();
+
+        let testnet_off = AccountUfvks {
+            mainnet: &mainnet_ufvk,
+            testnet: None,
+        };
+        assert!(matches!(
+            check_pczt_for_account(&sample.bytes, &testnet_off, &sample.seed_fingerprint, 0),
+            Err(ZcashError::InvalidDataError(_))
+        ));
+
+        let ufvks = AccountUfvks {
+            mainnet: &mainnet_ufvk,
+            testnet: Some(&sample.ufvk_text),
+        };
+        let (normalized, network) =
+            check_pczt_for_account(&sample.bytes, &ufvks, &sample.seed_fingerprint, 0).unwrap();
+        assert_eq!(network, consensus::Network::TestNetwork);
+
+        // Orchard signing checks each key against the action's `rk`, so a
+        // signature proves the Testnet spending key was used.
+        let signed = sign_checked_pczt(
+            &network,
+            &normalized,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_compact_sigs_from_signed_pczt(&signed)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_testnet_batch_pczt_signs_with_testnet_key() {
+        let sample = pczt::test_support::sample_testnet_orchard_change_pczt();
+        let (normalized, _, _, signability) = check_batch_pczt_with_display(
+            &consensus::Network::TestNetwork,
+            &sample.bytes,
+            &BatchCheckContext::new(&sample.ufvk_text),
+            &sample.seed_fingerprint,
+            0,
+        )
+        .unwrap();
+        let signed = sign_checked_batch_pczt_with_cached_signability(
+            &normalized,
+            &signability,
+            &sample.seed,
+            &SpendAuthCache::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            extract_compact_sigs_from_signed_pczt(&signed)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

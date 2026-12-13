@@ -36,6 +36,12 @@ static PublicInfo_t g_publicInfo = {0};
 
 #ifndef BTC_ONLY
 static ZcashUFVKCache_t g_zcashUFVKcache = {.accountIndex = ACCOUNT_INDEX_LOGOUT};
+#ifdef CYPHERPUNK_VERSION
+// RAM only and never persisted: the Testnet UFVK the user turned on in Connect
+// Software Wallet. ClearZcashUFVK drops it, so it lasts until the next unlock.
+static uint8_t g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
+static char g_zcashTestnetUFVK[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
+#endif
 static void ClearZcashUFVK();
 #endif
 
@@ -891,6 +897,10 @@ static void ClearZcashUFVK()
     memset_s(g_zcashUFVKcache.ufvkCache, sizeof(g_zcashUFVKcache.ufvkCache), '\0', sizeof(g_zcashUFVKcache.ufvkCache));
     memset_s(g_zcashUFVKcache.seedFingerprint, sizeof(g_zcashUFVKcache.seedFingerprint),
              0, sizeof(g_zcashUFVKcache.seedFingerprint));
+#ifdef CYPHERPUNK_VERSION
+    g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
+    memset_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), '\0', sizeof(g_zcashTestnetUFVK));
+#endif
 }
 
 int32_t GetZcashUFVK(uint8_t accountIndex, char* outUFVK)
@@ -957,6 +967,56 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password)
 }
 
 #ifdef CYPHERPUNK_VERSION
+/// Derives account 0's Testnet UFVK (m/32'/1'/0') from the seed and keeps it in
+/// RAM for this unlock session. Nothing is written to flash.
+int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
+{
+    ASSERT(accountIndex <= 2);
+    if (!IsZcashSupportedForCurrentMnemonic()) {
+        return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
+    }
+
+    uint8_t seed[SEED_LEN] = {0};
+    SimpleResponse_c_char *response = NULL;
+    int32_t ret;
+    do {
+        ret = GetAccountSeed(accountIndex, seed, password);
+        CHECK_ERRCODE_BREAK("load seed for zcash testnet ufvk", ret);
+        response = derive_zcash_testnet_ufvk(seed, GetCurrentAccountSeedLen(), "m/32'/1'/0'");
+        if (response == NULL || response->error_code != 0 || response->data == NULL) {
+            ret = response != NULL && response->error_code != 0 ? response->error_code : ERR_GENERAL_FAIL;
+            break;
+        }
+        strcpy_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), response->data);
+        g_zcashTestnetAccountIndex = accountIndex;
+    } while (0);
+
+    if (response != NULL) {
+        if (response->data != NULL) {
+            memset_s(response->data, strlen(response->data), 0, strlen(response->data));
+        }
+        free_simple_response_c_char(response);
+    }
+    CLEAR_ARRAY(seed);
+    return ret;
+}
+
+/// Copies the Testnet UFVK set up by SetupZcashTestnetUFVK. Fails when Testnet
+/// is off for `accountIndex`.
+int32_t GetZcashTestnetUFVK(uint8_t accountIndex, char* outUFVK)
+{
+    ASSERT(accountIndex <= 2);
+    if (outUFVK == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    if (g_zcashTestnetAccountIndex == accountIndex && g_zcashTestnetUFVK[0] != '\0') {
+        strcpy_s(outUFVK, ZCASH_UFVK_BUFFER_SIZE, g_zcashTestnetUFVK);
+        return SUCCESS_CODE;
+    }
+    outUFVK[0] = '\0';
+    return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
+}
+
 int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
                         const uint8_t *prederivedCacheKey)
 {

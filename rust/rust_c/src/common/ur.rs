@@ -709,6 +709,10 @@ unsafe fn free_ur(ur_type: &QRCodeType, data: PtrUR) {
         QRCodeType::CardanoCatalystVotingRegistrationRequest => {
             free_ptr_with_type!(data, CardanoCatalystVotingRegistrationRequest);
         }
+        #[cfg(feature = "zcash")]
+        QRCodeType::ZcashPczt => {
+            free_ptr_with_type!(data, ZcashPczt);
+        }
         #[cfg(feature = "zcash_cypherpunk")]
         QRCodeType::ZcashSignBatch => {
             free_ptr_with_type!(data, ZcashSignBatch);
@@ -796,6 +800,20 @@ impl_response!(URParseMultiResult);
 
 #[cfg(test)]
 mod tests {
+    /// Exercises both owners of a scanned PCZT payload under a leak checker.
+    #[cfg(feature = "zcash")]
+    #[test]
+    fn zcash_pczt_scan_releases_its_payload() {
+        let payload = ZcashPczt::new(vec![0; 4096]);
+        let single =
+            URParseResult::single(ViewType::ZcashTx, QRCodeType::ZcashPczt, payload.clone());
+        let multi = URParseMultiResult::success(ViewType::ZcashTx, QRCodeType::ZcashPczt, payload);
+        unsafe {
+            single.free();
+            multi.free();
+        }
+    }
+
     #[cfg(feature = "cypherpunk")]
     #[test]
     fn zcash_address_text_qr_owns_and_releases_its_payload() {

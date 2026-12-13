@@ -5,6 +5,7 @@
 #include "gui_chain.h"
 #include "keystore.h"
 #include "screen_manager.h"
+#include "general/eapdu_services/service_resolve_ur.h"
 #include "gui_chain.h"
 
 #define MAX_MEMO_LENGTH 1024
@@ -97,8 +98,15 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->bonsai_network != NULL) {
+        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+    }
     if (data->testnet) {
         last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
+    }
+    if (data->bonsai_keys != NULL) {
+        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        return;
     }
 
     if (data->has_sapling) {
@@ -357,8 +365,10 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     char testnetUfvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
+    bool overUsb = GetCurrentUSParsingRequestID() != 0xFFFF;
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
-    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), &g_checkedPczt);
+    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
 #endif
 }
 

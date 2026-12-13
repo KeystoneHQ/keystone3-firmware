@@ -56,6 +56,8 @@ add_definition_with_message(DEBUG_MEMORY)
 
 add_definition_with_message(BUILD_PRODUCTION)
 
+add_definition_with_message(BONSAI)
+
 get_cmake_property(_variableNames VARIABLES)
 list(SORT _variableNames)
 

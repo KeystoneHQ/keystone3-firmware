@@ -142,3 +142,46 @@ signatures for request PCZT `i`. Each signature selects an action by value pool
 and action index, so the client can apply it to the corresponding unsigned PCZT
 without transporting another full PCZT. The outer response echoes the request
 id so the application can correlate it with the outstanding batch.
+
+### Bonsai Receiver Keys
+
+A cypherpunk build made with `-DBONSAI=ON` gives a wallet the public keys of its Bonsai
+post-quantum transparent receivers, derived under ZIP 333. Release builds leave this off.
+The request and reply travel as the `data` of a `zcash-pczt`, so they use the Zcash scan
+and review screens. A magic prefix tells them apart from a PCZT, and its last byte is the
+format version. Bonsai requests come by QR only, and the device refuses one over USB. As
+ZIP 333 requires, it also refuses them for a seed with under 256 bits of entropy, such as
+a 12-word mnemonic.
+
+The request `data` is `"ZBKQ" || 0x01 || postcard_body`, and the reply `data` is
+`"ZBKR" || 0x01 || postcard_body`.
+
+```rust
+struct KeyRequest {
+    seed_fingerprint: [u8; 32], // ZIP 32 seed fingerprint the wallet expects
+    network: Network,
+    account: u32,
+    start: u32, // first receiver index
+    count: u32, // 1 to 10 receivers
+}
+
+struct KeyReply {
+    seed_fingerprint: [u8; 32],
+    network: Network,
+    account: u32,
+    start: u32,
+    public_keys: Vec<Vec<u8>>, // one 40-byte Bonsai public key per receiver, in order
+}
+
+enum Network {
+    Main,
+    Test,
+}
+```
+
+Postcard encodes the integers as varints and `Network` by its index, Main = 0 and
+Test = 1. Testnet and Regtest share keys, and the device refuses any other network. Before
+the seed is unlocked, the device checks the fingerprint, the account and the range, and
+shows the network and the receivers it will share. It then derives each key with ZIP 32
+registered key derivation, context `Zcash PQ transparent keys` and ZIP number 333, at
+`coin_type' / account' / 0' / index'`, with the last element tagged `[1, 0]`.

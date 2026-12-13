@@ -360,8 +360,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool overUsb = GetCurrentUSParsingRequestID() != 0xFFFF;
-    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
+    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, &g_checkedPczt);
 #endif
 }
 

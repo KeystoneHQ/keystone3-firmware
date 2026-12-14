@@ -37,13 +37,13 @@ static PublicInfo_t g_publicInfo = {0};
 #ifndef BTC_ONLY
 static ZcashUFVKCache_t g_zcashUFVKcache = {.accountIndex = ACCOUNT_INDEX_LOGOUT};
 #ifdef CYPHERPUNK_VERSION
-// RAM only and never persisted: the Testnet UFVK the user turned on in Connect
-// Software Wallet, and the fingerprint of the seed it came from. It outlives
-// locking, so Testnet stays on until a reboot or until the wallet is deleted.
-static uint8_t g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
-static uint8_t g_zcashTestnetSfp[ZCASH_SFP_LEN] = {0};
-static char g_zcashTestnetUFVK[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
-static void ClearZcashTestnetUFVK(void);
+// RAM only and never persisted, one entry per wallet: the Testnet UFVK the user
+// turned on in Connect Software Wallet, and the fingerprint of the seed it came
+// from. It outlives locking, so Testnet stays on until a reboot or until that
+// wallet is deleted.
+static uint8_t g_zcashTestnetSfp[3][ZCASH_SFP_LEN] = {0};
+static char g_zcashTestnetUFVK[3][ZCASH_UFVK_BUFFER_SIZE] = {0};
+static void ClearZcashTestnetUFVK(uint8_t accountIndex);
 #endif
 static void ClearZcashUFVK();
 #endif
@@ -752,7 +752,7 @@ int32_t DestroyAccount(uint8_t accountIndex)
 #ifndef BTC_ONLY
     ClearZcashUFVK();
 #ifdef CYPHERPUNK_VERSION
-    ClearZcashTestnetUFVK();
+    ClearZcashTestnetUFVK(accountIndex);
 #endif
 #endif
     ret = SE_SetAccountStatus(accountIndex, ACCOUNT_STATUS_DELETING);
@@ -906,12 +906,12 @@ static void ClearZcashUFVK()
 }
 
 #ifdef CYPHERPUNK_VERSION
-/// Turns Testnet off: forgets the Testnet UFVK and the seed it came from.
-static void ClearZcashTestnetUFVK(void)
+/// Turns Testnet off for one wallet: forgets its Testnet UFVK and the seed it
+/// came from. Other wallets keep theirs.
+static void ClearZcashTestnetUFVK(uint8_t accountIndex)
 {
-    g_zcashTestnetAccountIndex = ACCOUNT_INDEX_LOGOUT;
-    memset_s(g_zcashTestnetSfp, sizeof(g_zcashTestnetSfp), 0, sizeof(g_zcashTestnetSfp));
-    memset_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), '\0', sizeof(g_zcashTestnetUFVK));
+    memset_s(g_zcashTestnetSfp[accountIndex], ZCASH_SFP_LEN, 0, ZCASH_SFP_LEN);
+    memset_s(g_zcashTestnetUFVK[accountIndex], ZCASH_UFVK_BUFFER_SIZE, '\0', ZCASH_UFVK_BUFFER_SIZE);
 }
 #endif
 
@@ -980,8 +980,8 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password)
 
 #ifdef CYPHERPUNK_VERSION
 /// Derives account 0's Testnet UFVK (m/32'/1'/0') from the seed and keeps it in
-/// RAM, with the unlocked seed's fingerprint, until a reboot or the wallet is
-/// deleted. Nothing is written to flash.
+/// this wallet's RAM entry, with the unlocked seed's fingerprint, until a reboot
+/// or the wallet is deleted. Nothing is written to flash.
 int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
 {
     ASSERT(accountIndex <= 2);
@@ -1003,10 +1003,9 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
             ret = response != NULL && response->error_code != 0 ? response->error_code : ERR_GENERAL_FAIL;
             break;
         }
-        strcpy_s(g_zcashTestnetUFVK, sizeof(g_zcashTestnetUFVK), response->data);
-        memcpy_s(g_zcashTestnetSfp, sizeof(g_zcashTestnetSfp),
-                 g_zcashUFVKcache.seedFingerprint, sizeof(g_zcashTestnetSfp));
-        g_zcashTestnetAccountIndex = accountIndex;
+        strcpy_s(g_zcashTestnetUFVK[accountIndex], ZCASH_UFVK_BUFFER_SIZE, response->data);
+        memcpy_s(g_zcashTestnetSfp[accountIndex], ZCASH_SFP_LEN,
+                 g_zcashUFVKcache.seedFingerprint, ZCASH_SFP_LEN);
     } while (0);
 
     if (response != NULL) {
@@ -1028,10 +1027,10 @@ int32_t GetZcashTestnetUFVK(uint8_t accountIndex, char* outUFVK)
     if (outUFVK == NULL) {
         return ERR_GENERAL_FAIL;
     }
-    if (g_zcashTestnetAccountIndex == accountIndex && g_zcashTestnetUFVK[0] != '\0'
+    if (g_zcashTestnetUFVK[accountIndex][0] != '\0'
             && g_zcashUFVKcache.accountIndex == accountIndex
-            && memcmp(g_zcashTestnetSfp, g_zcashUFVKcache.seedFingerprint, ZCASH_SFP_LEN) == 0) {
-        strcpy_s(outUFVK, ZCASH_UFVK_BUFFER_SIZE, g_zcashTestnetUFVK);
+            && memcmp(g_zcashTestnetSfp[accountIndex], g_zcashUFVKcache.seedFingerprint, ZCASH_SFP_LEN) == 0) {
+        strcpy_s(outUFVK, ZCASH_UFVK_BUFFER_SIZE, g_zcashTestnetUFVK[accountIndex]);
         return SUCCESS_CODE;
     }
     outUFVK[0] = '\0';

@@ -1,6 +1,7 @@
 #include "gui_connect_wallet_widgets.h"
 #include "account_public_info.h"
 #include "version.h"
+#include "usb_task.h"
 #include "gui.h"
 #include "gui_button.h"
 #include "gui_hintbox.h"
@@ -186,13 +187,14 @@ static void OpenQRCodeHandler(lv_event_t *e)
 }
 
 /// Shows a wrong Testnet password on its prompt. A result that arrives after the prompt
-/// closed still locks the device at the attempt limit, as the prompt would have.
+/// closed still closes USB and locks the device at the attempt limit, as the prompt would have.
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
     if (g_keyboardWidget != NULL) {
         GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
     } else if (passwordVerifyResult->errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        CloseUsb();
         GuiHintBoxToLockSreen();
     }
 }

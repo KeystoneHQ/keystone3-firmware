@@ -7,7 +7,7 @@ use alloc::{format, string::ToString, vec::Vec};
 use zcash_vendor::{
     pczt::Pczt,
     transparent,
-    zcash_protocol::{constants, value::ZatBalance},
+    zcash_protocol::{consensus::BranchId, constants, value::ZatBalance},
     zip32,
 };
 
@@ -151,6 +151,17 @@ fn validate_sapling_bundle_consistency(pczt: &Pczt) -> Result<(), ZcashError> {
     if !has_sapling_bundle && sapling_value_sum != 0 {
         return Err(ZcashError::InvalidPczt(
             "sapling value_sum must be zero when Sapling bundle is empty".to_string(),
+        ));
+    }
+    // ZIP 219: from NU8, nodes reject a transaction that adds value to the Sapling pool.
+    if sapling_value_sum < 0
+        && matches!(
+            BranchId::try_from(*pczt.global().consensus_branch_id()),
+            Ok(BranchId::Nu8)
+        )
+    {
+        return Err(ZcashError::InvalidPczt(
+            "NU8 transactions can't add value to the Sapling pool".to_string(),
         ));
     }
 

@@ -2570,6 +2570,39 @@ mod tests {
     }
 
     #[test]
+    fn test_nu8_refuses_sapling_deposits() {
+        let sample = pczt_with_sapling_output();
+        let restamp = |branch: consensus::BranchId, value_sum: i128| {
+            let (mut prefix, rest) =
+                postcard::take_from_bytes::<PcztWirePrefix>(&sample.bytes[8..]).unwrap();
+            prefix.global.consensus_branch_id = branch.into();
+            prefix.sapling.as_mut().unwrap().value_sum = value_sum;
+            let mut bytes = sample.bytes[..8].to_vec();
+            bytes = postcard::to_extend(&prefix, bytes).unwrap();
+            bytes.extend_from_slice(rest);
+            Pczt::parse(&bytes).unwrap()
+        };
+        let deposit_error = || {
+            ZcashError::InvalidPczt("NU8 transactions can't add value to the Sapling pool".into())
+        };
+
+        assert_eq!(
+            pczt::validate_supported_pczt(&restamp(consensus::BranchId::Nu8, -1)),
+            Err(deposit_error())
+        );
+        for (branch, value_sum) in [
+            (consensus::BranchId::Nu6_3, -1),
+            (consensus::BranchId::Nu8, 0),
+            (consensus::BranchId::Nu8, 1),
+        ] {
+            assert_eq!(
+                pczt::validate_supported_pczt(&restamp(branch, value_sum)),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
     fn test_check_and_sign_nu8_orchard_and_ironwood_payments() {
         let network = pczt::test_support::Nu6_3Network;
         for sample in [

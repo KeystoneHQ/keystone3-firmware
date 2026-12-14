@@ -7,7 +7,7 @@ void GuiSetZcashUrData(URParseResult *urResult, URParseMultiResult *urMultiResul
 void *GuiGetZcashGUIData(void);
 void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height);
 void GuiZcashOverview(lv_obj_t *parent, void *totalData);
-PtrT_TransactionCheckResult GuiGetZcashCheckResult(void);
+PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb);
 #ifdef CYPHERPUNK_VERSION
 typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,
     PtrBytes seedFingerprint,

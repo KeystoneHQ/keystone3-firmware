@@ -355,11 +355,16 @@ UREncodeResult *GuiGetZecData(void)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
     UREncodeResult *urEncode = NULL;
-    int32_t ufvkRet = g_zcashTestnet ? GetZcashTestnetUFVK(GetCurrentAccountIndex(), ufvk)
-                      : GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
+    // This runs as a queued job, and the device can lock and log out before it does.
+    uint8_t accountIndex = GetCurrentAccountIndex();
+    if (accountIndex > 2) {
+        return NULL;
+    }
+    int32_t ufvkRet = g_zcashTestnet ? GetZcashTestnetUFVK(accountIndex, ufvk)
+                      : GetZcashUFVK(accountIndex, ufvk);
     if (ufvkRet != SUCCESS_CODE ||
-            GetZcashSFP(GetCurrentAccountIndex(), sfp) != SUCCESS_CODE) {
-        printf("zcash connect: cache not ready for account %d\r\n", GetCurrentAccountIndex());
+            GetZcashSFP(accountIndex, sfp) != SUCCESS_CODE) {
+        printf("zcash connect: cache not ready for account %d\r\n", accountIndex);
         memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
         memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
         return NULL;

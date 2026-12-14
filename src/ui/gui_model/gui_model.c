@@ -1663,7 +1663,9 @@ static void ModelVerifyPassSuccess(uint16_t *param)
         bool lockState = IsPreviousLockScreenEnable();
         SetLockScreen(false);
         GuiApiEmitSignal(SIG_VERIFY_PASSWORD_PASS, param, sizeof(*param));
-        ret = SetupZcashTestnetUFVK(GetCurrentAccountIndex(), SecretCacheGetPassword());
+        uint8_t accountIndex = GetCurrentAccountIndex();
+        ret = accountIndex > 2 ? ERR_GENERAL_FAIL
+              : SetupZcashTestnetUFVK(accountIndex, SecretCacheGetPassword());
         ClearSecretCache();
         SetLockScreen(lockState);
         GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_RESULT, &ret, sizeof(ret));

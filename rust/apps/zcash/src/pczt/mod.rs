@@ -199,14 +199,28 @@ fn validate_sapling_bundle_consistency(pczt: &Pczt) -> Result<(), ZcashError> {
         ));
     }
     // ZIP 219: from NU8, nodes reject a transaction that adds value to the Sapling pool.
+    // Naming the earlier branches keeps the rule for any branch after NU8.
     if sapling_value_sum < 0
-        && matches!(
-            BranchId::try_from(*pczt.global().consensus_branch_id()),
-            Ok(BranchId::Nu8)
-        )
+        && BranchId::try_from(*pczt.global().consensus_branch_id()).is_ok_and(|branch| {
+            !matches!(
+                branch,
+                BranchId::Sprout
+                    | BranchId::Overwinter
+                    | BranchId::Sapling
+                    | BranchId::Blossom
+                    | BranchId::Heartwood
+                    | BranchId::Canopy
+                    | BranchId::Nu5
+                    | BranchId::Nu6
+                    | BranchId::Nu6_1
+                    | BranchId::Nu6_2
+                    | BranchId::Nu6_3
+                    | BranchId::Nu7
+            )
+        })
     {
         return Err(ZcashError::InvalidPczt(
-            "NU8 transactions can't add value to the Sapling pool".to_string(),
+            "transactions from NU8 can't add value to the Sapling pool".to_string(),
         ));
     }
 

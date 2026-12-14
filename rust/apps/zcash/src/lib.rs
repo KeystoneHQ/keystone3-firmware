@@ -2583,7 +2583,7 @@ mod tests {
             Pczt::parse(&bytes).unwrap()
         };
         let deposit_error = || {
-            ZcashError::InvalidPczt("NU8 transactions can't add value to the Sapling pool".into())
+            ZcashError::InvalidPczt("transactions from NU8 can't add value to the Sapling pool".into())
         };
 
         assert_eq!(

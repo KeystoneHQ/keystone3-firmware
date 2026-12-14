@@ -109,11 +109,11 @@ static const ViewHandlerEntry g_viewHandlerMap[] = {
 
     {TonTx, GuiGetTonSignQrCodeData, NULL, GuiGetTonCheckResult, CHAIN_TON, REMAPVIEW_TON},
     {TonSignProof, GuiGetTonProofSignQrCodeData, NULL, GuiGetTonCheckResult, CHAIN_TON, REMAPVIEW_TON_SIGNPROOF},
-    {ZcashTx, GuiGetZcashSignQrCodeData, NULL, GuiGetZcashCheckResult, CHAIN_ZCASH, REMAPVIEW_ZCASH},
+    {ZcashTx, GuiGetZcashSignQrCodeData, NULL, NULL, CHAIN_ZCASH, REMAPVIEW_ZCASH},
 #endif
 
 #ifdef CYPHERPUNK_VERSION
-    {ZcashTx, GuiGetZcashSignQrCodeData, GuiGetZcashSignUrDataUnlimited, GuiGetZcashCheckResult, CHAIN_ZCASH, REMAPVIEW_ZCASH},
+    {ZcashTx, GuiGetZcashSignQrCodeData, GuiGetZcashSignUrDataUnlimited, NULL, CHAIN_ZCASH, REMAPVIEW_ZCASH},
     {ZcashBatchTx, GuiGetZcashBatchSignQrCodeData, GuiGetZcashBatchSignUrDataUnlimited, GuiGetZcashBatchCheckResult, CHAIN_ZCASH, REMAPVIEW_ZCASH_BATCH_TX},
     {XmrOutput, GuiGetMoneroKeyimagesQrCodeData, NULL, GuiGetMoneroOutputCheckResult, CHAIN_XMR, REMAPVIEW_XMR_OUTPUT},
     {XmrTxUnsigned, GuiGetMoneroSignedTransactionQrCodeData, NULL, GuiGetMoneroUnsignedTxCheckResult, CHAIN_XMR, REMAPVIEW_XMR_UNSIGNED},
@@ -122,10 +122,18 @@ static const ViewHandlerEntry g_viewHandlerMap[] = {
 
 static const ViewHandlerEntry *GetViewHandlerEntry(ViewType viewType);
 
-PtrT_TransactionCheckResult CheckUrResult(uint8_t viewType)
+/// Checks a parsed request. `overUsb` says whether it came over USB rather than QR.
+PtrT_TransactionCheckResult CheckUrResult(uint8_t viewType, bool overUsb)
 {
+#ifndef BTC_ONLY
+    // Only the Zcash check depends on the transport: it refuses Bonsai requests over USB.
+    if (viewType == ZcashTx) {
+        return GuiGetZcashCheckResult(overUsb);
+    }
+#endif
+    (void)overUsb;
     const ViewHandlerEntry *entry = GetViewHandlerEntry(viewType);
-    if (entry != NULL) {
+    if (entry != NULL && entry->checkHandler != NULL) {
         return entry->checkHandler();
     }
     return NULL;

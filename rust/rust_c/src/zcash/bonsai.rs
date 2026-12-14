@@ -15,7 +15,9 @@ use app_zcash::{
     errors::ZcashError,
     pczt::structs::{ParsedFrom, ParsedPczt, ParsedTo, ParsedTransparent},
 };
-use app_zcash_bonsai::{Error, KeyRequest, LegacyKeys, Network, Request, Reviewed, REPLY_CAPACITY};
+use app_zcash_bonsai::{
+    Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed, REPLY_CAPACITY,
+};
 use bitcoin::secp256k1::{Message, Secp256k1};
 use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
 
@@ -139,13 +141,87 @@ fn by_qr(over_usb: bool) -> Result<(), ZcashError> {
     Ok(())
 }
 
-/// Decodes a payment and reviews it for `account`.
+/// Decodes a payment and reviews it for `account`. Refuses one whose review the screen
+/// can't lay out in full.
 fn review(data: &[u8], wallet: &[u8; 32], account: u32) -> Result<Reviewed, ZcashError> {
     let request = Request::decode(data).map_err(refused)?;
     if request.account != account {
         return Err(refused(Error::Key));
     }
-    request.review(wallet, REPLY_CAPACITY).map_err(refused)
+    let reviewed = request.review(wallet, REPLY_CAPACITY).map_err(refused)?;
+    if height(reviewed.review()) > MAX_HEIGHT {
+        return Err(ZcashError::InvalidPczt(
+            "Bonsai request refused: its review is too long for the screen".into(),
+        ));
+    }
+    Ok(reviewed)
+}
+
+/// The tallest review, in pixels, that the screen lays out in full. The review stacks its
+/// rows in one container, and LVGL, built without `LV_USE_LARGE_COORD`, reads a position
+/// or height above `LV_COORD_MAX` as a special value, so rows past it overlap or vanish.
+const MAX_HEIGHT: usize = 8191;
+/// The line height of the review font in the interface language with the tallest one.
+const LINE: usize = 30;
+/// The width that the review wraps an address or item value at.
+const ROW_WIDTH: usize = 360;
+
+/// An upper bound on the height of `review` in pixels, as `GuiZcashOverviewWithDataAndHeight`
+/// lays it out in any interface language. The network, amount and fee items are 62 px each,
+/// plus their value's lines when it wraps under the title, and 16 px apart. The
+/// transparent section follows.
+fn height(review: &Review) -> usize {
+    let sent = review.outputs.iter().map(|output| output.amount_zat).sum();
+    let items: usize = [
+        network_name(review.network).into(),
+        zec(sent),
+        zec(review.fee_zat),
+    ]
+    .iter()
+    .map(|value| 16 + 62 + LINE * lines(value))
+    .sum();
+    let rows = review.inputs.iter().chain(&review.outputs);
+    items + section(rows.map(|coin| lines(&coin.address)))
+}
+
+/// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each. Its
+/// label sits 24 px below the item before it, then the From and To lists, each 24 px below
+/// with 16 px padding above and below and a 30 px title. A row is a 16 px margin and a 30 px
+/// line for its index and amount, above its wrapped text.
+fn section(rows: impl Iterator<Item = usize>) -> usize {
+    let rows: usize = rows.map(|lines| 16 + 30 + LINE * lines).sum();
+    24 + LINE + 2 * (24 + 16 + 30 + 16) + rows
+}
+
+/// An upper bound on the lines a review label wraps `text` into. LVGL starts a line at each
+/// `\n` or `\r`, and otherwise when the next glyph or word doesn't fit the row. So a line it
+/// breaks inside a word is wider than the row less one glyph, as every line of an address
+/// is, since it has no break characters. A line it breaks before a word can be shorter, but
+/// the next line starts with that word, so any two lines in a row are together that wide.
+fn lines(text: &str) -> usize {
+    text.split(['\n', '\r'])
+        .map(|line| {
+            let width: usize = line.chars().map(glyph_width).sum();
+            let filled = ROW_WIDTH - line.chars().map(glyph_width).max().unwrap_or(0);
+            let lines_per_fill = if line.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                1
+            } else {
+                2
+            };
+            1 + lines_per_fill * (width / filled)
+        })
+        .sum()
+}
+
+/// The widest the review font draws `c`, in pixels, in any interface language. Every glyph,
+/// with kerning, and the placeholder for a missing one is at most 22 px, except the icons
+/// that the English font draws at U+1F00 to U+1F09.
+fn glyph_width(c: char) -> usize {
+    if ('\u{1F00}'..='\u{1F09}').contains(&c) {
+        103
+    } else {
+        22
+    }
 }
 
 /// Decodes a key request and checks it for `account`.
@@ -284,6 +360,28 @@ mod tests {
         let reply = sign(&request, &wallet, 0, &seed, false).unwrap();
         assert!(reply.len() > envelope.len());
         assert!(check(&request, &wallet, 1, false).is_err());
+    }
+
+    /// The screen lays out a review of 33 Mainnet PQ coins, and refuses one more. A line
+    /// break in a label's text starts a line.
+    #[test]
+    fn refuses_a_review_too_long_for_the_screen() {
+        let address = "tu1pdfndpydh8ld7a4jvaezadqzuwp9ggculldx35d5acr6anp2jh9yd8v9e5hqweswa7mmzv5jllz55mx5gshj42wq";
+        let review = |coins: usize| Review {
+            network: Network::Main,
+            account: 0,
+            inputs: vec![],
+            outputs: (0..coins)
+                .map(|_| app_zcash_bonsai::ReviewedCoin {
+                    address: address.into(),
+                    amount_zat: 1,
+                })
+                .collect(),
+            fee_zat: 10_000,
+        };
+        assert!(height(&review(33)) <= MAX_HEIGHT);
+        assert!(height(&review(34)) > MAX_HEIGHT);
+        assert_eq!(lines("a\n\rb\n"), 4);
     }
 
     #[test]

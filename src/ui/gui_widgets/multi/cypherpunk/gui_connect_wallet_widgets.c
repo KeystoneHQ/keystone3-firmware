@@ -143,6 +143,9 @@ static lv_obj_t *g_coinTitleLabel = NULL;
 static lv_obj_t *g_openMoreHintBox = NULL;
 // Zodl/Vizor QR shows the Testnet account. Resets when the page closes.
 static bool g_zcashTestnet = false;
+// False from a QR's regeneration until its first frame arrives. Frames the old QR queued before
+// it was replaced arrive meanwhile and are dropped.
+static bool g_qrFrameReady = false;
 static lv_obj_t *g_bottomCont = NULL;
 static bool g_isCoinReselected = false;
 static lv_obj_t *g_derivationPathCont = NULL;
@@ -435,6 +438,7 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
 
     lv_obj_t *qrcode = IsPrivateQrMode() ? g_connectWalletTileView.privateModeQrCode
                        : g_connectWalletTileView.qrCode;
+    g_qrFrameReady = false;
     GuiAnimatingQRCodeInit(qrcode, func, true);
     // Clear the previous QR, so a failed generation can't leave it under a new label.
     GuiAnimatingQRCodeUpdate("", 0);
@@ -448,6 +452,7 @@ static void QRCodePause(bool pause)
 /// Shows the first QR frame, and names the Testnet network only once its QR is ready.
 void GuiConnectWalletHandleURGenerate(char *data, uint16_t len)
 {
+    g_qrFrameReady = true;
     GuiAnimantingQRCodeFirstUpdate(data, len);
     if (g_zcashTestnet) {
         lv_label_set_text(g_coinTitleLabel, _("wallet_profile_network_test"));
@@ -471,9 +476,12 @@ void GuiConnectWalletHandleURGenerateFail(void *param, uint16_t len)
     }
 }
 
+/// Shows the next QR frame, unless it's from a QR that was replaced and the new one isn't ready.
 void GuiConnectWalletHandleURUpdate(char *data, uint16_t len)
 {
-    GuiAnimatingQRCodeUpdate(data, len);
+    if (g_qrFrameReady) {
+        GuiAnimatingQRCodeUpdate(data, len);
+    }
 }
 
 void ConnectWalletReturnHandler(lv_event_t *e)

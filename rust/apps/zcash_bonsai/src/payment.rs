@@ -12,7 +12,7 @@ use core::convert::Infallible;
 use primitives::transaction::pq::pczt::{self as section, SignerError};
 use protocol::value::ZatBalance;
 use serde::{Deserialize, Serialize};
-use transparent::{address::TransparentAddress, pq::ParameterSet};
+use transparent::{address::TransparentAddress, pq::ParameterSet, util::hash160};
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
 use zip32::fingerprint::SeedFingerprint;
 
@@ -103,7 +103,8 @@ impl Request {
     /// without the seed. `wallet` is the fingerprint of the device's seed. It verifies
     /// each PQ signature and final script that the request already carries, and refuses a
     /// PQ input without a final script unless its coin commits to a single key, and a
-    /// legacy input that is already final. Ownership of the inputs is checked when signing.
+    /// legacy input that isn't P2PKH, is already final or carries another key's signature.
+    /// Ownership of the inputs is checked when signing.
     /// The device doesn't check the spent coins: every v7 digest commits to them, so a
     /// signature over a misstated coin doesn't verify.
     pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
@@ -120,13 +121,24 @@ impl Request {
             return Err(Error::Key);
         }
         // Common's legacy signer signs an input again even once it's final, and can't check
-        // its final script, so the device refuses a finished legacy input.
-        if legacy
-            .inputs()
-            .iter()
-            .any(|input| input.script_sig().is_some())
-        {
-            return Err(Error::Key);
+        // its final script, so the device refuses a finished legacy input. It signs P2PKH
+        // coins only, whose finalizer takes one signature, by the key the script names. So an
+        // input may carry no signature by another key: a retry carries the device's own,
+        // which signing replaces.
+        for input in legacy.inputs() {
+            let Some(TransparentAddress::PublicKeyHash(hash)) =
+                TransparentAddress::from_script_from_chain(input.script_pubkey())
+            else {
+                return Err(Error::Key);
+            };
+            if input.script_sig().is_some()
+                || input
+                    .partial_signatures()
+                    .keys()
+                    .any(|key| hash160::hash(key) != hash)
+            {
+                return Err(Error::Key);
+            }
         }
         // The reply is the device's own encoding of the PCZT, which writes out in full any
         // Ironwood field the request left for the device to derive, plus the signatures.

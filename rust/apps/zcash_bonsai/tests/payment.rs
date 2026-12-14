@@ -356,7 +356,8 @@ fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
 /// The digest of a PQ input also commits to the legacy coins. A retry that carries the
 /// device's PQ signature beside a legacy input passes the check, and the device signs the
 /// legacy input again to the same reply. The retry with a corrupt PQ signature is refused,
-/// and so is a finalized one, whose legacy input Common's signer would sign again.
+/// and so is a finalized one, whose legacy input Common's signer would sign again, and one
+/// whose legacy input carries a signature by a key its script doesn't name.
 #[test]
 fn verifies_existing_signatures_beside_a_legacy_input() {
     let (request, reply) = legacy_and_pq_signed();
@@ -376,6 +377,12 @@ fn verifies_existing_signatures_beside_a_legacy_input() {
         sign(&retry(LEGACY_AND_PQ_FINAL.to_vec()), 1 << 20),
         Err(Error::Key)
     );
+    let key = *parse(reply).transparent().inputs()[0]
+        .partial_signatures()
+        .keys()
+        .next()
+        .unwrap();
+    assert_eq!(sign(&retry(corrupt(reply, &key)), 1 << 20), Err(Error::Key));
 }
 
 /// The device reserves reply space for exactly the signatures it adds. A two-coin request

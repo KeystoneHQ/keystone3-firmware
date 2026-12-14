@@ -346,7 +346,8 @@ mod tests {
             );
             display.free();
         }
-        let reply = KeyReply::decode(&sign(&request, &wallet, 0, &seed, false, false).unwrap()).unwrap();
+        let reply =
+            KeyReply::decode(&sign(&request, &wallet, 0, &seed, false, false).unwrap()).unwrap();
         assert_eq!((reply.network, reply.start), (Network::Main, 3));
         assert_eq!(reply.public_keys.len(), 2);
         assert!(sign(&request, &wallet, 0, &seed, true, false).is_err());

@@ -412,9 +412,6 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
     case WALLET_LIST_VIZOR:
         func = GuiGetZecData;
         AddZecCoins();
-        if (g_zcashTestnet) {
-            lv_label_set_text(g_coinTitleLabel, _("wallet_profile_network_test"));
-        }
         break;
     case WALLET_LIST_FEATHER:
         func = GuiGetCakeData;
@@ -439,6 +436,8 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
     lv_obj_t *qrcode = IsPrivateQrMode() ? g_connectWalletTileView.privateModeQrCode
                        : g_connectWalletTileView.qrCode;
     GuiAnimatingQRCodeInit(qrcode, func, true);
+    // Clear the previous QR, so a failed generation can't leave it under a new label.
+    GuiAnimatingQRCodeUpdate("", 0);
 }
 
 static void QRCodePause(bool pause)
@@ -446,9 +445,13 @@ static void QRCodePause(bool pause)
     GuiAnimatingQRCodeControl(pause);
 }
 
+/// Shows the first QR frame, and names the Testnet network only once its QR is ready.
 void GuiConnectWalletHandleURGenerate(char *data, uint16_t len)
 {
     GuiAnimantingQRCodeFirstUpdate(data, len);
+    if (g_zcashTestnet) {
+        lv_label_set_text(g_coinTitleLabel, _("wallet_profile_network_test"));
+    }
 }
 
 /// Closes the pending box when the QR can't be built and shows why, instead of

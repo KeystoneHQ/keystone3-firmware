@@ -58,7 +58,7 @@ pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
         ));
     }
     validate_sapling_bundle_consistency(pczt)?;
-    validate_empty_orchard_protocol_bundle_balances(pczt)?;
+    validate_orchard_protocol_bundle_balances(pczt)?;
 
     {
         if pczt_has_ironwood_actions(pczt) && !pczt_is_v6(pczt) {
@@ -88,13 +88,30 @@ pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
     Ok(())
 }
 
-fn validate_empty_orchard_protocol_bundle_balances(pczt: &Pczt) -> Result<(), ZcashError> {
+/// Refuses an empty Orchard or Ironwood bundle with a nonzero balance, and a
+/// transaction that adds value to the Orchard pool from NU6.3 (ZIP 2006).
+/// Ironwood deposits stay allowed.
+fn validate_orchard_protocol_bundle_balances(pczt: &Pczt) -> Result<(), ZcashError> {
+    use zcash_vendor::zcash_protocol::consensus::OrchardProtocolRevision;
+
     for (pool, bundle) in [("Orchard", pczt.orchard()), ("Ironwood", pczt.ironwood())] {
         if bundle.actions().is_empty() && bundle.value_sum().0 != 0 {
             return Err(ZcashError::InvalidPczt(format!(
                 "{pool} value_sum must be zero when {pool} bundle is empty"
             )));
         }
+    }
+    let (magnitude, is_negative) = *pczt.orchard().value_sum();
+    if is_negative
+        && magnitude != 0
+        && BranchId::try_from(*pczt.global().consensus_branch_id())
+            .ok()
+            .and_then(|branch_id| branch_id.orchard_protocol_revision())
+            >= Some(OrchardProtocolRevision::V3)
+    {
+        return Err(ZcashError::InvalidPczt(
+            "transactions from NU6.3 can't add value to the Orchard pool".to_string(),
+        ));
     }
 
     Ok(())
@@ -327,14 +344,28 @@ mod consistency_tests {
     use ::pczt::roles::creator::Creator;
     use serde::{Deserialize, Serialize};
     use zcash_primitives::transaction::{builder::PcztParts, TxVersion};
-    use zcash_vendor::zcash_protocol::consensus::{
-        BlockHeight, BranchId, MainNetwork, NetworkConstants,
+    use zcash_vendor::{
+        orchard::{
+            builder::{Builder, BundleType},
+            bundle::BundleVersion,
+            keys::{FullViewingKey, Scope, SpendingKey},
+            value::NoteValue,
+            Anchor,
+        },
+        zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork, NetworkConstants},
     };
 
     use super::*;
+    use crate::rng::DeviceRng;
 
-    /// Builds a PCZT with no bundles and the given transaction header.
-    fn pczt_with_header(version: TxVersion, consensus_branch_id: BranchId) -> Pczt {
+    /// Builds a PCZT with the given transaction header and Orchard and Ironwood
+    /// bundles, and no transparent or Sapling bundle.
+    fn pczt_with_header(
+        version: TxVersion,
+        consensus_branch_id: BranchId,
+        orchard: Option<zcash_vendor::orchard::pczt::Bundle>,
+        ironwood: Option<zcash_vendor::orchard::pczt::Bundle>,
+    ) -> Pczt {
         Creator::build_from_parts(PcztParts {
             params: MainNetwork,
             version,
@@ -343,8 +374,8 @@ mod consistency_tests {
             expiry_height: BlockHeight::from_u32(10),
             transparent: None,
             sapling: None,
-            orchard: None,
-            ironwood: None,
+            orchard,
+            ironwood,
         })
         .unwrap()
     }
@@ -454,7 +485,7 @@ mod consistency_tests {
             (TxVersion::V6, BranchId::Nu6_2),
         ] {
             assert_eq!(
-                validate_supported_pczt(&pczt_with_header(version, branch_id)),
+                validate_supported_pczt(&pczt_with_header(version, branch_id, None, None)),
                 Err(ZcashError::InvalidPczt(
                     "unsupported transaction format".to_string()
                 ))
@@ -462,9 +493,65 @@ mod consistency_tests {
         }
         for version in [TxVersion::V5, TxVersion::V6] {
             assert_eq!(
-                validate_supported_pczt(&pczt_with_header(version, BranchId::Nu8)),
+                validate_supported_pczt(&pczt_with_header(version, BranchId::Nu8, None, None)),
                 Ok(())
             );
+        }
+    }
+
+    #[test]
+    fn rejects_orchard_deposits_from_nu6_3() {
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+        // A change output with no real spend moves 1 zatoshi into the pool.
+        let deposit = |bundle_version: BundleVersion| {
+            let mut builder = Builder::new(
+                BundleType::DEFAULT,
+                bundle_version,
+                bundle_version.default_flags(),
+                Anchor::empty_tree(),
+            )
+            .unwrap();
+            builder
+                .add_change_output(
+                    fvk.clone(),
+                    None,
+                    fvk.address_at(0u32, Scope::External),
+                    NoteValue::from_raw(1),
+                    [0; 512],
+                )
+                .unwrap();
+            Some(builder.build_for_pczt(&mut DeviceRng).unwrap().0)
+        };
+
+        for branch_id in [BranchId::Nu6_3, BranchId::Nu8] {
+            let pczt = pczt_with_header(
+                TxVersion::V6,
+                branch_id,
+                deposit(BundleVersion::orchard_v3()),
+                None,
+            );
+            assert_eq!(
+                validate_supported_pczt(&pczt),
+                Err(ZcashError::InvalidPczt(
+                    "transactions from NU6.3 can't add value to the Orchard pool".to_string()
+                ))
+            );
+        }
+        for pczt in [
+            pczt_with_header(
+                TxVersion::V5,
+                BranchId::Nu6_2,
+                deposit(BundleVersion::orchard_v2()),
+                None,
+            ),
+            pczt_with_header(
+                TxVersion::V6,
+                BranchId::Nu8,
+                None,
+                deposit(BundleVersion::ironwood_v3()),
+            ),
+        ] {
+            assert_eq!(validate_supported_pczt(&pczt), Ok(()));
         }
     }
 }

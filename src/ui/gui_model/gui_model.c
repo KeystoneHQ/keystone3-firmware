@@ -1654,24 +1654,6 @@ static void ModelVerifyPassSuccess(uint16_t *param)
     case SIG_SETUP_RSA_PRIVATE_KEY_WITH_PASSWORD:
         GuiApiEmitSignal(SIG_SETUP_RSA_PRIVATE_KEY_RSA_VERIFY_PASSWORD_PASS, param, sizeof(*param));
         break;
-#ifdef CYPHERPUNK_VERSION
-    case SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD: {
-        // A lock during the derivation logs the account out, and building the
-        // QR for a logged-out account asserts, so hold the lock off until done.
-        // Restore it before the result goes out: the UI task preempts this one,
-        // and the QR it builds saves the lock state to restore when it closes.
-        bool lockState = IsPreviousLockScreenEnable();
-        SetLockScreen(false);
-        GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_PASS, param, sizeof(*param));
-        uint8_t accountIndex = GetCurrentAccountIndex();
-        ret = accountIndex > 2 ? ERR_GENERAL_FAIL
-              : SetupZcashTestnetUFVK(accountIndex, SecretCacheGetPassword());
-        ClearSecretCache();
-        SetLockScreen(lockState);
-        GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_RESULT, &ret, sizeof(ret));
-        break;
-    }
-#endif
     case SIG_FORGET_PASSWORD_PROVE_OWNERSHIP:
         // advance the forget-pass flow to set the new PIN.
         GuiApiEmitSignal(SIG_FORGET_PASSWORD_PROVE_OWNERSHIP_PASS, param, sizeof(*param));
@@ -1681,6 +1663,26 @@ static void ModelVerifyPassSuccess(uint16_t *param)
         break;
     }
 }
+
+#ifdef CYPHERPUNK_VERSION
+/// Derives the Testnet UFVK once its password check has passed, then clears the
+/// password and restores the lock to `lockEnable`. The caller keeps the lock off
+/// from the check until here, since a lock logs the account out under the
+/// derivation. The lock is restored before the result goes out, because the UI
+/// task preempts this one and the QR it builds saves the lock state to restore later.
+static void ModelSetupZcashTestnetUFVK(bool lockEnable)
+{
+    int32_t ret = ERR_GENERAL_FAIL;
+    uint8_t accountIndex = GetCurrentAccountIndex();
+    if (accountIndex <= 2 && SecretCacheGetPassword() != NULL) {
+        GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_PASS, NULL, 0);
+        ret = SetupZcashTestnetUFVK(accountIndex, SecretCacheGetPassword());
+    }
+    ClearSecretCache();
+    SetLockScreen(lockEnable);
+    GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_RESULT, &ret, sizeof(ret));
+}
+#endif
 
 static void ModelVerifyPassFailed(uint16_t *param)
 {
@@ -1744,6 +1746,15 @@ static int32_t ModelVerifyAccountPass(const void *inData, uint32_t inDataLen)
     uint8_t accountIndex = 0xFF;
     int32_t ret;
     uint16_t *param = (uint16_t *)inData;
+#ifdef CYPHERPUNK_VERSION
+    // A lock between entering the Testnet password and this check clears the
+    // password and logs out. That cancels the request. It isn't a wallet error.
+    if (param != NULL && inDataLen == sizeof(*param) && *param == SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD &&
+            (SecretCacheGetPassword() == NULL || GetCurrentAccountIndex() > 2)) {
+        SetLockScreen(enable);
+        return ERR_GENERAL_FAIL;
+    }
+#endif
     if (param == NULL || inDataLen != sizeof(*param) || SecretCacheGetPassword() == NULL) {
         ret = ModelAbortWallet(ERR_GENERAL_FAIL, 0xFF, false);
         SetLockScreen(enable);
@@ -1823,6 +1834,12 @@ static int32_t ModelVerifyAccountPass(const void *inData, uint32_t inDataLen)
             !ModelGetPassphraseQuickAccess()) {
         ClearSecretCache();
     }
+#ifdef CYPHERPUNK_VERSION
+    if (ret == SUCCESS_CODE && *param == SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
+        ModelSetupZcashTestnetUFVK(enable);
+        return ret;
+    }
+#endif
     SetLockScreen(enable);
     if (ret == SUCCESS_CODE) {
         ModelVerifyPassSuccess(param);

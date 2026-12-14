@@ -230,9 +230,10 @@ including 64 bytes for each missing shielded signature.
 The screen shows the network, fee and total of all outputs, including payments back to
 the wallet. It groups spends and outputs by pool. Shielded outputs show the checked user
 address or a unified address for the receiver, and any recovered memo. The device
-refuses a memo that isn't text. Zero outputs without a memo or user address are hidden.
-The device doesn't infer change from wallet labels. Offline review doesn't verify proofs
-or chain membership.
+refuses a memo unless it's text of printable ASCII and line feeds, since the review
+fonts can't draw other characters. Zero outputs without a memo or user address are
+hidden. The device doesn't infer change from wallet labels. Offline review doesn't
+verify proofs or chain membership.
 
 After unlock the device matches the shielded viewing key and each waiting PQ key to
 the seed and account. It signs each missing Orchard and Ironwood spend authorization

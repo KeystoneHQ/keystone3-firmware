@@ -501,13 +501,16 @@ fn shown_address(
 
 /// What the screen shows for a memo, given its bytes without the trailing zeros: its text, or
 /// `None` when it's empty. Refuses a memo that isn't text, since the screen could only show
-/// its bytes, which would look like text, and text with a NUL, which the screen drops.
+/// its bytes, which would look like text. Refuses text with anything but printable ASCII and
+/// line feeds too: the screen draws other controls as nothing and the review fonts draw
+/// almost every other character as the same placeholder box.
 fn shown_memo(stripped: &[u8]) -> Result<Option<String>, Error> {
     match Memo::from_bytes(stripped).map_err(|_| Error::Output)? {
         Memo::Empty => Ok(None),
         Memo::Text(text) if text.is_empty() => Ok(None),
-        Memo::Text(text) if text.contains('\0') => Err(Error::Output),
-        Memo::Text(text) => Ok(Some(text.into())),
+        Memo::Text(text) if text.bytes().all(|b| matches!(b, b'\n' | b' '..=b'~')) => {
+            Ok(Some(text.into()))
+        }
         _ => Err(Error::Output),
     }
 }
@@ -529,14 +532,28 @@ fn signature_reply_bytes(parameters: ParameterSet) -> usize {
 mod tests {
     use super::*;
 
-    /// Text shows as itself, and a memo that isn't text, or holds a NUL, is refused.
+    /// Text shows as itself. A memo that isn't text, or holds a character the review screen
+    /// can't draw, is refused.
     #[test]
     fn shows_only_text_memos() {
         assert_eq!(shown_memo(b""), Ok(None));
         assert_eq!(shown_memo(&[0xF6]), Ok(None));
-        assert_eq!(shown_memo(b"hi"), Ok(Some("hi".into())));
+        assert_eq!(
+            shown_memo(b"say \"hi\"\nto Bob"),
+            Ok(Some("say \"hi\"\nto Bob".into()))
+        );
         assert_eq!(shown_memo(&[0xFF, 1, 2]), Err(Error::Output));
-        assert_eq!(shown_memo(b"pay\0 Bob"), Err(Error::Output));
+        for text in [
+            "pay\0 Bob",
+            "pay\tBob",
+            "pay\r\nBob",
+            "pay\u{7F}",
+            "caf\u{E9}",
+            "pay\u{200B}Bob",
+            "\u{1F600}",
+        ] {
+            assert_eq!(shown_memo(text.as_bytes()), Err(Error::Output), "{text:?}");
+        }
     }
 
     /// The wallet's address shows as the receiver check parsed it, without the whitespace

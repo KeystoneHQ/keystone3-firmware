@@ -1662,7 +1662,7 @@ static void ModelVerifyPassSuccess(uint16_t *param)
         // and the QR it builds saves the lock state to restore when it closes.
         bool lockState = IsPreviousLockScreenEnable();
         SetLockScreen(false);
-        GuiApiEmitSignal(SIG_VERIFY_PASSWORD_PASS, param, sizeof(*param));
+        GuiApiEmitSignal(SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_PASS, param, sizeof(*param));
         uint8_t accountIndex = GetCurrentAccountIndex();
         ret = accountIndex > 2 ? ERR_GENERAL_FAIL
               : SetupZcashTestnetUFVK(accountIndex, SecretCacheGetPassword());
@@ -1712,6 +1712,12 @@ static void ModelVerifyPassFailed(uint16_t *param)
     case SIG_INIT_SD_CARD_OTA_COPY:
         signal = SIG_FIRMWARE_VERIFY_PASSWORD_FAIL;
     default:
+#ifdef CYPHERPUNK_VERSION
+        // Goes only to Connect Wallet, or to the init view once that has closed.
+        if (*param == SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
+            signal = SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL;
+        }
+#endif
         g_passwordVerifyResult.errorCount = GetCurrentPasswordErrorCount();
         printf("gui model get current error count %d \n", g_passwordVerifyResult.errorCount);
         assert(g_passwordVerifyResult.errorCount <= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX);

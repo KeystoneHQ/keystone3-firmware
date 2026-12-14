@@ -81,33 +81,27 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         break;
 #endif
 #ifdef CYPHERPUNK_VERSION
-    case SIG_VERIFY_PASSWORD_FAIL: {
-        if (param == NULL || usLen != sizeof(PasswordVerifyResult_t)) {
+    // From the lock screen the Testnet attempt limit opens. Unlocking goes home.
+    case SIG_VERIFY_PASSWORD_FAIL:
+        if (param == NULL || usLen != sizeof(PasswordVerifyResult_t) ||
+                ((PasswordVerifyResult_t *)param)->signal != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
             return ERR_GUI_UNHANDLED;
         }
-        uint16_t signal = ((PasswordVerifyResult_t *)param)->signal;
-        if (signal == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
-            GuiLockScreenPassCode(false);
-            GuiLockScreenErrorCount(param);
-            return SUCCESS_CODE;
-        }
-        if (signal != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
-            return ERR_GUI_UNHANDLED;
-        }
-        GuiConnectWalletPasswordErrorCount(param);
+        GuiLockScreenPassCode(false);
+        GuiLockScreenErrorCount(param);
         break;
-    }
     case SIG_VERIFY_PASSWORD_PASS:
-        if (param == NULL || usLen < sizeof(uint16_t)) {
+        if (param == NULL || usLen < sizeof(uint16_t) || *(uint16_t *)param != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
             return ERR_GUI_UNHANDLED;
         }
-        if (*(uint16_t *)param == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
-            GuiLockScreenToHome();
-            return SUCCESS_CODE;
+        GuiLockScreenToHome();
+        break;
+    case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL:
+        if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
+            GuiConnectWalletPasswordErrorCount(param);
         }
-        if (*(uint16_t *)param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
-            return ERR_GUI_UNHANDLED;
-        }
+        break;
+    case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_PASS:
         GuiConnectWalletZcashTestnetDeriving();
         break;
     case SIG_BACKGROUND_UR_GENERATE_FAIL:

@@ -12,6 +12,7 @@
 #include "rust.h"
 #include "user_memory.h"
 #include "gui_keyboard_hintbox.h"
+#include "gui_lock_widgets.h"
 #include "gui_pending_hintbox.h"
 #include "account_manager.h"
 #include "gui_animating_qrcode.h"
@@ -144,6 +145,8 @@ static lv_obj_t *g_coinTitleLabel = NULL;
 static lv_obj_t *g_openMoreHintBox = NULL;
 // Zodl/Vizor QR shows the Testnet account. Resets when the page closes.
 static bool g_zcashTestnet = false;
+// The pending box is up for a Testnet derivation this page's password box started.
+static bool g_zcashTestnetDeriving = false;
 // False from a QR's regeneration until its first frame arrives. Frames the old QR queued before
 // it was replaced arrive meanwhile and are dropped.
 static bool g_qrFrameReady = false;
@@ -186,16 +189,28 @@ static void OpenQRCodeHandler(lv_event_t *e)
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
+/// True while the user sees this page, not the lock screen or a view opened over it.
+/// Late Testnet results draw nothing otherwise.
+static bool ConnectWalletIsShown(void)
+{
+    return !GuiLockScreenIsTop() && GuiCheckIfTopView(&g_connectWalletView);
+}
+
 /// Shows a wrong Testnet password on its prompt. A result that arrives after the prompt
-/// closed still closes USB and locks the device at the attempt limit, as the prompt would have.
+/// closed, or while another page covers it, still closes USB and locks the device at the
+/// attempt limit, as the prompt would have.
+/// If the device has locked meanwhile, it only closes USB, since the lock already holds the device.
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    if (g_keyboardWidget != NULL) {
+    bool locked = GuiLockScreenIsTop();
+    if (g_keyboardWidget != NULL && ConnectWalletIsShown()) {
         GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
     } else if (passwordVerifyResult->errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
         CloseUsb();
-        GuiHintBoxToLockSreen();
+        if (!locked) {
+            GuiHintBoxToLockSreen();
+        }
     }
 }
 
@@ -467,6 +482,10 @@ void GuiConnectWalletHandleURGenerate(char *data, uint16_t len)
 void GuiConnectWalletHandleURGenerateFail(void *param, uint16_t len)
 {
     GuiPendingHintBoxRemove();
+    // The Zcash QR job fails when a lock logged the account out before it ran.
+    if (!ConnectWalletIsShown()) {
+        return;
+    }
     UREncodeResult *result = NULL;
     if (param != NULL && len == sizeof(result)) {
         memcpy(&result, param, sizeof(result));
@@ -855,17 +874,31 @@ static void ZcashNetworkHandler(lv_event_t *e)
 
 /// Swaps the password box for the pending box once the password is accepted,
 /// so the Testnet key derivation shows progress and can't be started twice.
+/// Does nothing if the box was closed first or the page is covered, and the
+/// derivation's result is then ignored.
 void GuiConnectWalletZcashTestnetDeriving(void)
 {
+    if (g_keyboardWidget == NULL || !ConnectWalletIsShown()) {
+        return;
+    }
     CloseZcashTestnetKeyboard();
     GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
+    g_zcashTestnetDeriving = true;
 }
 
 /// Shows the Testnet QR once the key is derived, or the derivation error.
 void GuiConnectWalletZcashTestnetResult(int32_t ret)
 {
+    if (!g_zcashTestnetDeriving) {
+        return;
+    }
+    g_zcashTestnetDeriving = false;
     GuiPendingHintBoxRemove();
     GuiDeleteKeyboardWidget(g_keyboardWidget);
+    // After a lock, keep the Mainnet QR. It resumes on unlock.
+    if (!ConnectWalletIsShown()) {
+        return;
+    }
     if (ret != SUCCESS_CODE) {
         QRCodePause(false);
         GuiCreateErrorCodeWindow(ret, NULL, NULL);
@@ -1019,6 +1052,7 @@ void GuiConnectWalletRefresh(void)
 void GuiConnectWalletDeInit(void)
 {
     g_zcashTestnet = false;
+    g_zcashTestnetDeriving = false;
     // The password box sits on the screen, not the page, so it outlives the page.
     CloseZcashTestnetKeyboard();
     GUI_DEL_OBJ(g_openMoreHintBox)

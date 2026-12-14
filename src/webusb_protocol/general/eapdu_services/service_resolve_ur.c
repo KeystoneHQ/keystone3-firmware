@@ -64,8 +64,8 @@ static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t reque
             cJSON_AddStringToObject(root, "payload", text) == NULL) {
         goto cleanup;
     }
-    // ExtRealloc doesn't keep a buffer's contents, so a JSON buffer that grows comes back
-    // empty. Size it for the whole reply. UR text needs no escaping.
+    // Size the buffer for the whole reply so cJSON doesn't grow it by copying. UR text needs
+    // no escaping.
     size_t bufferSize = strlen(text) + 64;
     if (bufferSize < BUFFER_SIZE_1024 * 4) {
         bufferSize = BUFFER_SIZE_1024 * 4;

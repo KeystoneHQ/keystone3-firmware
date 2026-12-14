@@ -173,10 +173,9 @@ static void CJSON_CDECL internal_free(void *pointer)
 {
     ExtFree(pointer);
 }
-static void * CJSON_CDECL internal_realloc(void *pointer, size_t size)
-{
-    return ExtRealloc(pointer, size);
-}
+/* ExtRealloc doesn't keep a block's contents, so leave reallocate unset and let cJSON
+ * grow a buffer by allocating, copying and freeing. */
+#define internal_realloc NULL
 #else
 // #endif
 // #if defined(_MSC_VER)

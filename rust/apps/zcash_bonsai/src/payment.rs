@@ -488,11 +488,12 @@ impl Reviewed {
 
 /// What the screen shows for a memo, given its bytes without the trailing zeros: its text, or
 /// `None` when it's empty. Refuses a memo that isn't text, since the screen could only show
-/// its bytes, which would look like text.
+/// its bytes, which would look like text, and text with a NUL, which the screen drops.
 fn shown_memo(stripped: &[u8]) -> Result<Option<String>, Error> {
     match Memo::from_bytes(stripped).map_err(|_| Error::Output)? {
         Memo::Empty => Ok(None),
         Memo::Text(text) if text.is_empty() => Ok(None),
+        Memo::Text(text) if text.contains('\0') => Err(Error::Output),
         Memo::Text(text) => Ok(Some(text.into())),
         _ => Err(Error::Output),
     }
@@ -515,12 +516,13 @@ fn signature_reply_bytes(parameters: ParameterSet) -> usize {
 mod tests {
     use super::*;
 
-    /// Text shows as itself, and a memo that isn't text is refused.
+    /// Text shows as itself, and a memo that isn't text, or holds a NUL, is refused.
     #[test]
     fn shows_only_text_memos() {
         assert_eq!(shown_memo(b""), Ok(None));
         assert_eq!(shown_memo(&[0xF6]), Ok(None));
         assert_eq!(shown_memo(b"hi"), Ok(Some("hi".into())));
         assert_eq!(shown_memo(&[0xFF, 1, 2]), Err(Error::Output));
+        assert_eq!(shown_memo(b"pay\0 Bob"), Err(Error::Output));
     }
 }

@@ -182,10 +182,16 @@ static void OpenQRCodeHandler(lv_event_t *e)
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
+/// Shows a wrong Testnet password on its prompt. A result that arrives after the prompt
+/// closed still locks the device at the attempt limit, as the prompt would have.
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    if (g_keyboardWidget != NULL) {
+        GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    } else if (passwordVerifyResult->errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        GuiHintBoxToLockSreen();
+    }
 }
 
 void GuiConnectShowRsaSetupasswordHintbox(void)
@@ -801,6 +807,15 @@ static void ZcashTestnetKeyboardClosed(lv_event_t *e)
     QRCodePause(false);
 }
 
+/// Closes the Testnet password box without resuming the QR animation.
+static void CloseZcashTestnetKeyboard(void)
+{
+    if (g_keyboardWidget != NULL && g_keyboardWidget->keyboardHintBox != NULL) {
+        lv_obj_remove_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed);
+    }
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
+}
+
 /// Switches the Zodl/Vizor QR between the Mainnet and Testnet accounts. The
 /// first switch to Testnet since the device started asks for the password to
 /// derive the key.
@@ -829,10 +844,7 @@ static void ZcashNetworkHandler(lv_event_t *e)
 /// so the Testnet key derivation shows progress and can't be started twice.
 void GuiConnectWalletZcashTestnetDeriving(void)
 {
-    if (g_keyboardWidget != NULL && g_keyboardWidget->keyboardHintBox != NULL) {
-        lv_obj_remove_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed);
-    }
-    GuiDeleteKeyboardWidget(g_keyboardWidget);
+    CloseZcashTestnetKeyboard();
     GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
 }
 
@@ -994,6 +1006,8 @@ void GuiConnectWalletRefresh(void)
 void GuiConnectWalletDeInit(void)
 {
     g_zcashTestnet = false;
+    // The password box sits on the screen, not the page, so it outlives the page.
+    CloseZcashTestnetKeyboard();
     GUI_DEL_OBJ(g_openMoreHintBox)
     GUI_DEL_OBJ(g_coinCont)
     GUI_DEL_OBJ(g_derivationPathCont)

@@ -66,9 +66,12 @@ static lv_timer_t *g_fpRecognizeTimer;
 static lv_obj_t *g_parseErrorHintBox = NULL;
 static bool g_needSign = true;
 static lv_obj_t *g_signSlider = NULL;
-// Set once this review sends its reply over USB. The send releases the request, and a
-// pullout during the send is only handled after it, so the request alone can't say to lock.
+#ifndef BTC_ONLY
+// Set once this review sends its reply over USB. The send releases the request, and the pullout
+// signal comes 200 ms after the cable is pulled, so the request alone can't say to lock.
 static bool g_usbReplySent = false;
+static lv_timer_t *g_usbReplyTimer = NULL;
+#endif
 
 typedef enum {
     TRANSACTION_MODE_QR_CODE = 0,
@@ -111,6 +114,70 @@ void GuiTransactionUsbPullout(void)
             FpRecognize(RECOGNIZE_UNLOCK);
         }
     }
+}
+
+/// Stops the USB reply's timer and pending box, and lets the device lock again.
+static void StopUsbReply(void)
+{
+    if (g_usbReplyTimer != NULL) {
+        lv_timer_del(g_usbReplyTimer);
+        g_usbReplyTimer = NULL;
+        GuiPendingHintBoxRemove();
+    }
+    SetPageLockScreen(true);
+}
+
+/// Handles the end of the USB reply. If USB went down, it locks as the pullout handler does,
+/// since a full UI queue can drop the pullout signal.
+static void EndUsbReply(URResultSendState_t state)
+{
+    StopUsbReply();
+    if (state == UR_RESULT_SEND_USB_LOST) {
+        GuiTransactionUsbPullout();
+    }
+}
+
+/// Drops the USB reply and closes the review behind the lock screen. Locking that started just
+/// before the reply held it off still sleeps and closes USB, so the reply can't finish.
+static void DropUsbReplyUnderLock(void)
+{
+    StopUsbReply();
+    CancelURResultSend();
+    ClearUSBRequestId();
+    GuiCloseToTargetView(&g_homeView);
+}
+
+/// Sends the next frames of the USB reply.
+static void UsbReplyTimerHandler(lv_timer_t *timer)
+{
+    if (GuiLockScreenIsTop()) {
+        DropUsbReplyUnderLock();
+        return;
+    }
+    URResultSendState_t state = StepURResultSend();
+    if (state != UR_RESULT_SEND_RUNNING) {
+        EndUsbReply(state);
+    }
+}
+
+/// Sends a USB reply from this task through a timer, so the task keeps handling its queue during
+/// the seconds a large reply takes.
+static void StartUsbReply(const char *data, StatusEnum status)
+{
+    g_usbReplySent = true;
+    // Locking would sleep mid-send and drop the reply, so hold it off until the send ends.
+    SetPageLockScreen(false);
+    if (GuiLockScreenIsTop()) {
+        DropUsbReplyUnderLock();
+        return;
+    }
+    URResultSendState_t state = StartURResultSend(data, strlen(data), GetCurrentUSParsingRequestID(), status);
+    if (state != UR_RESULT_SEND_RUNNING) {
+        EndUsbReply(state);
+        return;
+    }
+    GuiPendingHintBoxOpen(_("Pending"), NULL);
+    g_usbReplyTimer = lv_timer_create(UsbReplyTimerHandler, EAPDU_FRAME_INTERVAL_MS, NULL);
 }
 #endif
 
@@ -169,7 +236,9 @@ void GuiTransactionDetailInit(uint8_t viewType)
     g_chainType = ViewTypeToChainTypeSwitch(g_viewType);
     g_pageWidget = CreatePageWidget();
     g_needSign = true;
+#ifndef BTC_ONLY
     g_usbReplySent = false;
+#endif
     GuiTransactionDetailNavBarInit();
     g_signSlider = GuiCreateConfirmSlider(g_pageWidget->contentZone, CheckSliderProcessHandler);
     // A transaction must never be signable before parsing completes.
@@ -193,6 +262,12 @@ void GuiTransactionDetailDeInit()
     }
     GUI_DEL_OBJ(g_fingerSingContainer)
     GuiDeleteKeyboardWidget(g_keyboardWidget);
+#ifndef BTC_ONLY
+    if (g_usbReplyTimer != NULL) {
+        StopUsbReply();
+        CancelURResultSend();
+    }
+#endif
     if (g_pageWidget != NULL) {
         DestroyPageWidget(g_pageWidget);
         g_pageWidget = NULL;
@@ -283,6 +358,10 @@ void GuiTransactionDetailVerifyPasswordSuccess(void)
     }
 #else
     if (GetCurrentTransactionMode() == TRANSACTION_MODE_USB) {
+        // A second approval while the reply is still sending would sign and send again.
+        if (g_usbReplyTimer != NULL) {
+            return;
+        }
         GenerateUR func = GetSingleUrGenerator(g_viewType);
         if (func == NULL) {
             return;
@@ -294,16 +373,10 @@ void GuiTransactionDetailVerifyPasswordSuccess(void)
             return;
         }
         // A signed PCZT needs far more than the 48 packets the USB driver queues, and only the
-        // USB task frees them, so send it from this task, as the Zcash batch path does.
-        // The send blocks this task for a few seconds, so draw a pending box before it starts.
+        // USB task frees them, so the USB task can't wait for room. Send it from this task.
         if (g_viewType == ZcashTx) {
             bool isSigned = urResult->error_code == 0;
-            const char *data = isSigned ? urResult->data : urResult->error_message;
-            GuiPendingHintBoxOpen(_("Pending"), NULL);
-            lv_refr_now(NULL);
-            g_usbReplySent = true;
-            HandleURResultViaUSBUnlessPulled(data, strlen(data), GetCurrentUSParsingRequestID(), isSigned ? RSP_SUCCESS_CODE : PRS_PARSING_ERROR);
-            GuiPendingHintBoxRemove();
+            StartUsbReply(isSigned ? urResult->data : urResult->error_message, isSigned ? RSP_SUCCESS_CODE : PRS_PARSING_ERROR);
         } else if (urResult->error_code == 0) {
             HandleURResultViaUSBAsyncFunc(urResult->data, strlen(urResult->data), GetCurrentUSParsingRequestID(), RSP_SUCCESS_CODE);
         } else {

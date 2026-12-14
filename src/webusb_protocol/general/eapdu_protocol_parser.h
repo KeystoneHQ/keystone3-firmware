@@ -81,7 +81,39 @@ typedef struct {
     char error_message[EAPDU_RESULT_ERROR_MESSAGE_MAX_LEN];
 } EAPDUResultPage_t;
 
+// How often a reply sends its next frame.
+#define EAPDU_FRAME_INTERVAL_MS 10U
+
+typedef enum {
+    EAPDU_SEND_PROGRESS = 0, // Queued at least one frame.
+    EAPDU_SEND_STALLED,      // Queued nothing this step. The queue is full or still draining.
+    EAPDU_SEND_DONE,         // The host read every frame.
+    EAPDU_SEND_FAILED,
+} EApduSendState_t;
+
+/// A response being sent a step at a time. The caller keeps `payload.data` alive until the send
+/// ends.
+typedef struct {
+    EAPDUResponsePayload_t payload;
+    uint16_t totalPackets;
+    uint16_t packetIndex;
+    uint32_t offset;
+    uint32_t resetCount;
+    uint32_t stallMs;
+    uint32_t lastStallTick;
+    bool stalled;
+    bool canWait;
+} EApduSender_t;
+
 const struct ProtocolParser* NewEApduProtocolParser();
+/// Prepares `sender` to send `payload`. Returns false if there is nothing to send it with.
+bool EApduSenderInit(EApduSender_t *sender, const EAPDUResponsePayload_t *payload);
+/// Queues up to `maxFrames` more frames without waiting, as many as the CDC queue takes. Once all
+/// are queued, it reports done when the host has read the whole queue. It fails if USB goes down,
+/// a USB reset empties the queue, or the host has been behind (queue full, or not yet read after
+/// the last frame) for `EAPDU_SEND_RETRY_TIMEOUT_MS` in total across the reply. On the USB task,
+/// which frees queue slots, it fails on a full queue and doesn't wait for the host to read.
+EApduSendState_t EApduSenderStep(EApduSender_t *sender, uint32_t maxFrames);
 bool SendEApduResponse(EAPDUResponsePayload_t *payload);
 void GotoResultPage(EAPDUResultPage_t *resultPageParams);
 void SendEApduResponseError(uint8_t cla, CommandType ins, uint16_t requestID, StatusEnum status, char *error);

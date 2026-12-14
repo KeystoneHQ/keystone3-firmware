@@ -1718,6 +1718,8 @@ static void ModelVerifyPassFailed(uint16_t *param)
         // Goes only to Connect Wallet, or to the init view once that has closed.
         if (*param == SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD) {
             signal = SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL;
+            // ModelVerifyAccountPass leaves the password for the derivation, so drop a rejected one here.
+            ClearSecretCache();
         }
 #endif
         g_passwordVerifyResult.errorCount = GetCurrentPasswordErrorCount();

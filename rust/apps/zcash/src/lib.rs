@@ -2604,10 +2604,15 @@ mod tests {
 
     #[test]
     fn test_check_and_sign_nu8_orchard_and_ironwood_payments() {
+        use zcash_vendor::{
+            orchard::primitives::redpallas, pczt::roles::signer::Signer as RoleSigner,
+        };
+
         let network = pczt::test_support::Nu6_3Network;
-        for sample in [
-            pczt::test_support::sample_orchard_change_pczt(),
-            pczt::test_support::sample_ironwood_pczt(),
+        // Each fixture's expected signatures: [Orchard, Ironwood].
+        for (sample, expected) in [
+            (pczt::test_support::sample_orchard_change_pczt(), [2, 0]),
+            (pczt::test_support::sample_ironwood_pczt(), [0, 1]),
         ] {
             let (mut prefix, rest) =
                 postcard::take_from_bytes::<PcztWirePrefix>(&sample.bytes[8..]).unwrap();
@@ -2637,12 +2642,29 @@ mod tests {
                 *signed.global().consensus_branch_id(),
                 u32::from(consensus::BranchId::Nu8)
             );
-            assert!(signed
-                .orchard()
-                .actions()
-                .iter()
-                .chain(signed.ironwood().actions())
-                .any(|action| action.spend().spend_auth_sig().is_some()));
+            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap())
+                .expect("an NU8 payment should have a sighash")
+                .shielded_sighash();
+            let mut signatures = [0; 2];
+            for (pool, actions) in [signed.orchard().actions(), signed.ironwood().actions()]
+                .into_iter()
+                .enumerate()
+            {
+                for action in actions {
+                    let Some(sig) = action.spend().spend_auth_sig() else {
+                        continue;
+                    };
+                    let rk = redpallas::VerificationKey::<redpallas::SpendAuth>::try_from(
+                        *action.spend().rk(),
+                    )
+                    .expect("randomized validating key must parse");
+                    let sig: redpallas::Signature<redpallas::SpendAuth> = (*sig).into();
+                    rk.verify(&sighash, &sig)
+                        .expect("each signature must verify against the NU8 sighash");
+                    signatures[pool] += 1;
+                }
+            }
+            assert_eq!(signatures, expected);
         }
     }
 

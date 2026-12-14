@@ -52,6 +52,11 @@ pub(crate) fn parse_pczt_with_encoding(bytes: &[u8]) -> Result<(Pczt, PcztEncodi
 }
 
 pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
+    if !pczt_has_supported_transaction_format(pczt) {
+        return Err(ZcashError::InvalidPczt(
+            "unsupported transaction format".to_string(),
+        ));
+    }
     validate_sapling_bundle_consistency(pczt)?;
     validate_empty_orchard_protocol_bundle_balances(pczt)?;
 
@@ -129,6 +134,29 @@ pub(crate) fn pczt_has_ironwood_actions(pczt: &Pczt) -> bool {
 pub(crate) fn pczt_is_v6(pczt: &Pczt) -> bool {
     *pczt.global().tx_version() == constants::V6_TX_VERSION
         && *pczt.global().version_group_id() == constants::V6_VERSION_GROUP_ID
+}
+
+/// Returns whether the transaction version and version group are a format the
+/// signer supports: v5 from NU5, or v6 from NU6.3. The sighash code treats any
+/// header that isn't exactly v6 as v5, so other formats must not be signed.
+fn pczt_has_supported_transaction_format(pczt: &Pczt) -> bool {
+    use zcash_vendor::zcash_protocol::{
+        consensus::OrchardProtocolRevision,
+        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    };
+
+    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
+        .ok()
+        .and_then(|branch_id| branch_id.orchard_protocol_revision());
+    match (
+        *pczt.global().tx_version(),
+        *pczt.global().version_group_id(),
+        orchard_revision,
+    ) {
+        (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
+        (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
+        _ => false,
+    }
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -285,25 +313,7 @@ pub(crate) fn matching_seed_supported_orchard_account_parts(
 /// v6 is supported by the shared ZIP 244 sighash implementation.
 #[cfg(any(feature = "multi_coins", not(feature = "cypherpunk")))]
 pub(crate) fn pczt_is_unsupported_by_transparent_only(pczt: &zcash_vendor::pczt::Pczt) -> bool {
-    use zcash_vendor::zcash_protocol::{
-        consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
-    };
-
-    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
-        .ok()
-        .and_then(|branch_id| branch_id.orchard_protocol_revision());
-    let supported_transaction_format = match (
-        *pczt.global().tx_version(),
-        *pczt.global().version_group_id(),
-        orchard_revision,
-    ) {
-        (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
-        (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
-        _ => false,
-    };
-
-    !supported_transaction_format
+    !pczt_has_supported_transaction_format(pczt)
         || !pczt.sapling().spends().is_empty()
         || !pczt.sapling().outputs().is_empty()
         || !pczt.orchard().actions().is_empty()
@@ -316,9 +326,28 @@ mod consistency_tests {
 
     use ::pczt::roles::creator::Creator;
     use serde::{Deserialize, Serialize};
-    use zcash_vendor::zcash_protocol::consensus::{BranchId, MainNetwork, NetworkConstants};
+    use zcash_primitives::transaction::{builder::PcztParts, TxVersion};
+    use zcash_vendor::zcash_protocol::consensus::{
+        BlockHeight, BranchId, MainNetwork, NetworkConstants,
+    };
 
     use super::*;
+
+    /// Builds a PCZT with no bundles and the given transaction header.
+    fn pczt_with_header(version: TxVersion, consensus_branch_id: BranchId) -> Pczt {
+        Creator::build_from_parts(PcztParts {
+            params: MainNetwork,
+            version,
+            consensus_branch_id,
+            lock_time: 0,
+            expiry_height: BlockHeight::from_u32(10),
+            transparent: None,
+            sapling: None,
+            orchard: None,
+            ironwood: None,
+        })
+        .unwrap()
+    }
 
     #[derive(Serialize, Deserialize)]
     struct EmptyPcztWire {
@@ -414,6 +443,27 @@ mod consistency_tests {
                 Err(ZcashError::InvalidPczt(format!(
                     "{pool} value_sum must be zero when {pool} bundle is empty"
                 )))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_transaction_formats() {
+        for (version, branch_id) in [
+            (TxVersion::V4, BranchId::Nu8),
+            (TxVersion::V6, BranchId::Nu6_2),
+        ] {
+            assert_eq!(
+                validate_supported_pczt(&pczt_with_header(version, branch_id)),
+                Err(ZcashError::InvalidPczt(
+                    "unsupported transaction format".to_string()
+                ))
+            );
+        }
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_eq!(
+                validate_supported_pczt(&pczt_with_header(version, BranchId::Nu8)),
+                Ok(())
             );
         }
     }

@@ -31,7 +31,7 @@
 #define PUB_KEY_SIZE                                    33
 
 static void DataParserTask(void *argument);
-void USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len);
+bool USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len);
 
 static uint8_t g_dataParserCache[PARSER_CACHE_LEN];
 static cbuf_handle_t g_cBufHandle;

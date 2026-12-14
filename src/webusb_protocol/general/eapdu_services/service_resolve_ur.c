@@ -22,7 +22,7 @@
 /* TYPEDEFS */
 
 /* FUNC DECLARATION*/
-static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status);
+static bool BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status);
 bool GuiIsSetup(void);
 
 /* STATIC VARIABLES */
@@ -47,8 +47,11 @@ static void SetResultPageErrorMessage(EAPDUResultPage_t *resultPage, const void 
     resultPage->error_message[copyLen] = '\0';
 }
 
-static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+/// Sends a UR result to the host and releases the request. Returns false if the reply didn't fully
+/// reach the CDC queue. See `SendEApduResponse`.
+static bool BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
 {
+    bool sent = false;
     EAPDUResponsePayload_t *payload = NULL;
     cJSON *root = NULL;
     char *json_str = NULL;
@@ -82,7 +85,7 @@ static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t reque
     payload->commandType = CMD_RESOLVE_UR;
     payload->requestID = requestID;
 
-    SendEApduResponse(payload);
+    sent = SendEApduResponse(payload);
 
 cleanup:
     if (root != NULL) {
@@ -95,10 +98,12 @@ cleanup:
     if (payload != NULL) {
         SRAM_FREE(payload);
     }
+    return sent;
 };
 
-/// Sends a UR result to the host, then opens the result page for statuses that have one. With
-/// `needsUsb`, the page opens only if USB stayed up through the send.
+/// Sends a UR result to the host, then opens the result page for statuses that have one. A success
+/// that didn't reach the host shows as a failure. With `needsUsb`, the page opens only if USB stayed
+/// up through the send.
 static void HandleURResult(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status, bool needsUsb)
 {
     StatusEnum sendStatus = status;
@@ -106,7 +111,7 @@ static void HandleURResult(const void *data, uint32_t data_len, uint16_t request
         sendStatus = RSP_SUCCESS_CODE;
     }
 
-    BasicHandlerFunc(data, data_len, requestID, sendStatus);
+    bool sent = BasicHandlerFunc(data, data_len, requestID, sendStatus);
     if (status == PRS_PARSING_DISALLOWED || status == PRS_PARSING_REJECTED || status == PRS_PARSING_VERIFY_PASSWORD_ERROR || status == PRS_EXPORT_HARDWARE_CALL_SUCCESS) {
         return;
     }
@@ -118,8 +123,14 @@ static void HandleURResult(const void *data, uint32_t data_len, uint16_t request
         return;
     }
     resultPage->command = CMD_RESOLVE_UR;
-    resultPage->error_code = status;
-    SetResultPageErrorMessage(resultPage, data, data_len);
+    if (!sent && status == RSP_SUCCESS_CODE) {
+        const char *sendError = "USB transfer failed. Reconnect and try again.";
+        resultPage->error_code = RSP_FAILURE_CODE;
+        SetResultPageErrorMessage(resultPage, sendError, strlen(sendError));
+    } else {
+        resultPage->error_code = status;
+        SetResultPageErrorMessage(resultPage, data, data_len);
+    }
     GotoResultPage(resultPage);
     SRAM_FREE(resultPage);
 };

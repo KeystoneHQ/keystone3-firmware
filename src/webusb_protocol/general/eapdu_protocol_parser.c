@@ -7,6 +7,8 @@
 #include "keystore.h"
 #include "data_parser_task.h"
 #include "drv_usb.h"
+#include "usb_task.h"
+#include "usbd_cdc_core.h"
 #include "user_msg.h"
 #include "user_memory.h"
 #include "gui_views.h"
@@ -28,6 +30,7 @@ static uint32_t g_eapduRcvCount = 0;
 #define MAX_PACKETS_LENGTH MAX_EAPDU_PACKET_SIZE
 #define MAX_EAPDU_RESPONSE_DATA_SIZE (MAX_PACKETS_LENGTH - OFFSET_CDATA - EAPDU_RESPONSE_STATUS_LENGTH)
 #define EAPDU_SANDBOX_RESULT_TIMEOUT_MS 1000U
+#define EAPDU_SEND_RETRY_TIMEOUT_MS 1000U
 
 static uint32_t GetRcvCount(void);
 static void ResetRcvCount(void);
@@ -77,14 +80,19 @@ static bool WaitForSandboxResult(uint32_t requestId, MpuSandboxEapduResult_t *re
     return false;
 }
 
-void SendEApduResponse(EAPDUResponsePayload_t *payload)
+/// Sends `payload` to the host frame by frame. A frame that doesn't fit in the CDC queue is retried,
+/// and the send then waits for the host to read the whole queue, within `EAPDU_SEND_RETRY_TIMEOUT_MS`
+/// across the reply. Returns false if any frame wasn't queued or read, or the queue was reset
+/// mid-reply, so the caller doesn't report success for a reply the host can't reassemble. The USB
+/// task can't wait, so there it only checks that every frame was queued.
+bool SendEApduResponse(EAPDUResponsePayload_t *payload)
 {
     assert(payload != NULL);
     if (payload == NULL || g_sendFunc == NULL) {
-        return;
+        return false;
     }
     if (payload->data == NULL && payload->dataLen != 0U) {
-        return;
+        return false;
     }
 
     uint8_t packet[MAX_PACKETS_LENGTH];
@@ -95,11 +103,15 @@ void SendEApduResponse(EAPDUResponsePayload_t *payload)
     if (totalPackets == 0U) {
         totalPackets = 1U;
     }
+    // Only the USB task frees queue slots, so it fails at once instead of waiting.
+    bool canWait = !IsUsbTask();
+    uint32_t waited = 0U;
+    uint32_t resetCount = USBD_cdc_TxResetCount();
 
     do {
         // Stop once the cable is pulled, rather than spending seconds on frames nobody reads.
         if (!UsbInitState()) {
-            return;
+            return false;
         }
         uint16_t packetDataSize = remaining > MAX_EAPDU_RESPONSE_DATA_SIZE ? MAX_EAPDU_RESPONSE_DATA_SIZE : (uint16_t)remaining;
 
@@ -112,12 +124,37 @@ void SendEApduResponse(EAPDUResponsePayload_t *payload)
             memcpy_s(packet + OFFSET_CDATA, MAX_PACKETS_LENGTH - OFFSET_CDATA, payload->data + offset, packetDataSize);
         }
         insert_16bit_value(packet, OFFSET_CDATA + packetDataSize, payload->status);
-        g_sendFunc(packet, OFFSET_CDATA + packetDataSize + EAPDU_RESPONSE_STATUS_LENGTH);
+        while (!g_sendFunc(packet, OFFSET_CDATA + packetDataSize + EAPDU_RESPONSE_STATUS_LENGTH)) {
+            if (!canWait || !UsbInitState() || waited >= EAPDU_SEND_RETRY_TIMEOUT_MS) {
+                printf("EAPDU send failed at frame %u of %u\r\n", (unsigned int)packetIndex, (unsigned int)totalPackets);
+                return false;
+            }
+            osDelay(1U);
+            waited++;
+        }
+        if (USBD_cdc_TxResetCount() != resetCount) {
+            printf("EAPDU send lost frames to a USB reset at frame %u\r\n", (unsigned int)packetIndex);
+            return false;
+        }
         offset += packetDataSize;
         remaining -= packetDataSize;
         packetIndex++;
         UserDelay(10);
     } while (remaining > 0U);
+
+    while (canWait && USBD_cdc_TxQueuedCount() != 0U) {
+        if (!UsbInitState() || waited >= EAPDU_SEND_RETRY_TIMEOUT_MS) {
+            printf("EAPDU send not read by the host, %u packets left\r\n", (unsigned int)USBD_cdc_TxQueuedCount());
+            return false;
+        }
+        osDelay(1U);
+        waited++;
+    }
+    if (USBD_cdc_TxResetCount() != resetCount) {
+        printf("EAPDU send lost frames to a USB reset after the last frame\r\n");
+        return false;
+    }
+    return true;
 }
 
 void SendEApduResponseError(uint8_t cla, CommandType ins, uint16_t requestID, StatusEnum status, char *error)

@@ -65,7 +65,7 @@ static uint8_t* usbd_cdc_FindDescriptor(uint8_t descType, uint16_t *len);
 
 static uint8_t* USBD_cdc_GetCfgDesc(uint8_t speed, uint16_t* length);
 
-static void USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len);
+static bool USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len);
 static void USBD_cdc_StartNextPacketSuspended(void);
 static void USBD_cdc_ResetTxQueue(uint8_t enabled);
 
@@ -107,6 +107,7 @@ static uint32_t g_cdcTxTail = 0U;
 static uint32_t g_cdcTxCount = 0U;
 static volatile uint8_t g_cdcTxBusy = 0U;
 static volatile uint8_t g_cdcTxEnabled = 0U;
+static volatile uint32_t g_cdcTxResetCount = 0U;
 
 static uint32_t cdcCmd = NO_CMD;
 static uint32_t cdcLen = 0;
@@ -557,9 +558,11 @@ static uint8_t* USBD_cdc_GetCfgDesc(uint8_t speed, uint16_t* length)
 #endif
 }
 
-void USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len)
+/// Queues `data` for the host. Returns false if nothing was queued: USB is down, TX is off, or the
+/// queue lacks room for all of it.
+bool USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len)
 {
-    USBD_cdc_SendBuffer(data, len);
+    return USBD_cdc_SendBuffer(data, len);
 }
 
 static void USBD_cdc_ResetTxQueue(uint8_t enabled)
@@ -570,7 +573,21 @@ static void USBD_cdc_ResetTxQueue(uint8_t enabled)
     g_cdcTxCount = 0U;
     g_cdcTxBusy = 0U;
     g_cdcTxEnabled = enabled;
+    g_cdcTxResetCount++;
     (void)xTaskResumeAll();
+}
+
+/// Counts how often the TX queue was emptied without sending, by a USB reset or reconfiguration
+/// or a failed transfer start. A sender that sees the count change lost the frames it had queued.
+uint32_t USBD_cdc_TxResetCount(void)
+{
+    return g_cdcTxResetCount;
+}
+
+/// Returns how many queued packets the host hasn't read yet, counting the one in flight.
+uint32_t USBD_cdc_TxQueuedCount(void)
+{
+    return g_cdcTxCount;
 }
 
 static void USBD_cdc_StartNextPacketSuspended(void)
@@ -593,6 +610,7 @@ static void USBD_cdc_StartNextPacketSuspended(void)
         g_cdcTxCount = 0U;
         g_cdcTxBusy = 0U;
         g_cdcTxEnabled = 0U;
+        g_cdcTxResetCount++;
         printf("WEBUSB TX start failed len=%u\n", (unsigned int)packetLen);
     }
 }
@@ -604,7 +622,8 @@ void USBD_cdc_TxPump(void)
     (void)xTaskResumeAll();
 }
 
-static void USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len)
+/// Queues `data` as whole packets, or nothing at all. See `USBD_cdc_SendBuffer_Cb`.
+static bool USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len)
 {
     uint32_t packetCount;
     uint32_t packetIndex;
@@ -615,7 +634,7 @@ static void USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len)
 
     ASSERT(len <= CDC_TX_MAX_LENGTH);
     if ((data == NULL) || (len == 0U) || !UsbInitState()) {
-        return;
+        return false;
     }
 
     packetCount = (len + CDC_PACKET_SIZE - 1U) / CDC_PACKET_SIZE;
@@ -626,11 +645,7 @@ static void USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len)
     if ((g_cdcTxEnabled == 0U) || !UsbInitState() ||
             (packetCount > availablePackets)) {
         (void)xTaskResumeAll();
-        if (packetCount > availablePackets) {
-            printf("WEBUSB TX queue full len=%u queued=%u\n",
-                   (unsigned int)len, (unsigned int)g_cdcTxCount);
-        }
-        return;
+        return false;
     }
 
     for (packetIndex = 0U; packetIndex < packetCount; packetIndex++) {
@@ -656,4 +671,5 @@ static void USBD_cdc_SendBuffer(const uint8_t *data, uint32_t len)
     if (queued != 0U) {
         USBD_cdc_TxPump();
     }
+    return queued != 0U;
 }

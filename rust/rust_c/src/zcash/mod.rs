@@ -104,6 +104,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     account_index: u32,
     disabled: bool,
     over_usb: bool,
+    short_seed: bool,
     checked_pczt: Ptr<Ptr<ZcashCheckedPczt>>,
 ) -> *mut TransactionCheckResult {
     *checked_pczt = core::ptr::null_mut();
@@ -120,7 +121,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "bonsai")]
     if bonsai::handles(&data) {
-        return match bonsai::check(&data, seed_fingerprint, account_index, over_usb) {
+        return match bonsai::check(&data, seed_fingerprint, account_index, over_usb, short_seed) {
             Ok(()) => {
                 *checked_pczt = ZcashCheckedPczt::new(data).c_ptr();
                 TransactionCheckResult::new().c_ptr()
@@ -691,6 +692,8 @@ pub unsafe extern "C" fn sign_zcash_batch_tx_cypherpunk(
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
+    // Batches carry no Bonsai requests, so the Bonsai seed rule doesn't apply.
+    _short_seed: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -713,6 +716,8 @@ pub unsafe extern "C" fn sign_zcash_batch_tx_cypherpunk_unlimited(
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
+    // Batches carry no Bonsai requests, so the Bonsai seed rule doesn't apply.
+    _short_seed: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -786,6 +791,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
+    short_seed: bool,
     seed: PtrBytes,
     seed_len: u32,
     max_fragment_length: usize,
@@ -824,6 +830,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                             account_index,
                             seed,
                             over_usb,
+                            short_seed,
                         );
                     }
                     app_zcash::sign_checked_pczt(
@@ -862,6 +869,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
+    short_seed: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -870,6 +878,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
         seed_fingerprint,
         account_index,
         disabled,
+        short_seed,
         seed,
         seed_len,
         FRAGMENT_MAX_LENGTH_DEFAULT,
@@ -884,6 +893,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
     seed_fingerprint: PtrBytes,
     account_index: u32,
     disabled: bool,
+    short_seed: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -892,6 +902,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
         seed_fingerprint,
         account_index,
         disabled,
+        short_seed,
         seed,
         seed_len,
         FRAGMENT_UNLIMITED_LENGTH,
@@ -1293,6 +1304,7 @@ mod tests {
                         core::ptr::null_mut(),
                         0,
                         false,
+                        false,
                         core::ptr::null_mut(),
                         0,
                     )
@@ -1301,6 +1313,7 @@ mod tests {
                         core::ptr::null_mut(),
                         core::ptr::null_mut(),
                         0,
+                        false,
                         false,
                         core::ptr::null_mut(),
                         0,

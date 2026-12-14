@@ -29,14 +29,17 @@ pub(super) fn handles(data: &[u8]) -> bool {
 
 /// Checks the request against the device's Zcash account, whose seed fingerprint is
 /// `wallet`, without the seed. Bonsai requests come by QR only: over USB the device checks
-/// and signs on tasks with smaller stacks than the Bonsai code needs.
+/// and signs on tasks with smaller stacks than the Bonsai code needs. ZIP 333 keys also
+/// need a seed with 256 bits of entropy, so a `short_seed` is refused.
 pub(super) fn check(
     data: &[u8],
     wallet: &[u8; 32],
     account: u32,
     over_usb: bool,
+    short_seed: bool,
 ) -> Result<(), ZcashError> {
     by_qr(over_usb)?;
+    full_seed(short_seed)?;
     if data.starts_with(KeyRequest::MAGIC) {
         key_request(data, wallet, account).map(|_| ())
     } else {
@@ -120,15 +123,18 @@ pub(super) fn display(
 }
 
 /// Checks the request again and answers it with `seed`: a signed PCZT for a payment, or
-/// the public keys for a key request. Like [`check`], it refuses a request over USB.
+/// the public keys for a key request. Like [`check`], it refuses a request over USB or from
+/// a short seed.
 pub(super) fn sign(
     data: &[u8],
     wallet: &[u8; 32],
     account: u32,
     seed: &[u8],
     over_usb: bool,
+    short_seed: bool,
 ) -> Result<Vec<u8>, ZcashError> {
     by_qr(over_usb)?;
+    full_seed(short_seed)?;
     if data.starts_with(KeyRequest::MAGIC) {
         return key_request(data, wallet, account)?
             .derive(seed)
@@ -144,6 +150,16 @@ fn by_qr(over_usb: bool) -> Result<(), ZcashError> {
     if over_usb {
         return Err(ZcashError::InvalidDataError(
             "Bonsai requests are only supported over QR".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a request from a seed with under 256 bits of entropy. See [`check`] for why.
+fn full_seed(short_seed: bool) -> Result<(), ZcashError> {
+    if short_seed {
+        return Err(ZcashError::InvalidDataError(
+            "Bonsai needs a seed with 256 bits of entropy, such as a 24-word mnemonic".into(),
         ));
     }
     Ok(())
@@ -306,7 +322,8 @@ mod tests {
     use keystore::algorithms::zcash::calculate_seed_fingerprint;
 
     /// A key request for the device's account shows its network and range, and is answered
-    /// with that many keys. One for another account or over USB is refused.
+    /// with that many keys. One for another account, over USB or from a short seed is
+    /// refused.
     #[test]
     fn answers_a_key_request_for_the_device_account() {
         let seed = [42; 32];
@@ -329,13 +346,15 @@ mod tests {
             );
             display.free();
         }
-        let reply = KeyReply::decode(&sign(&request, &wallet, 0, &seed, false).unwrap()).unwrap();
+        let reply = KeyReply::decode(&sign(&request, &wallet, 0, &seed, false, false).unwrap()).unwrap();
         assert_eq!((reply.network, reply.start), (Network::Main, 3));
         assert_eq!(reply.public_keys.len(), 2);
-        assert!(sign(&request, &wallet, 0, &seed, true).is_err());
-        assert!(check(&request, &wallet, 0, false).is_ok());
-        assert!(check(&request, &wallet, 0, true).is_err());
-        assert!(check(&request, &wallet, 1, false).is_err());
+        assert!(sign(&request, &wallet, 0, &seed, true, false).is_err());
+        assert!(sign(&request, &wallet, 0, &seed, false, true).is_err());
+        assert!(check(&request, &wallet, 0, false, false).is_ok());
+        assert!(check(&request, &wallet, 0, true, false).is_err());
+        assert!(check(&request, &wallet, 0, false, true).is_err());
+        assert!(check(&request, &wallet, 1, false, false).is_err());
     }
 
     /// The seed and wallet fingerprint the payment fixtures were built for.
@@ -359,7 +378,7 @@ mod tests {
     }
 
     /// A payment shows its network, the amount it sends, the fee, the coin it spends and
-    /// each output. Its signature leaves in the reply.
+    /// each output. Its signature leaves in the reply, and a short seed can't sign it.
     #[test]
     fn shows_and_signs_a_payment() {
         let (seed, wallet) = payment_seed();
@@ -380,9 +399,10 @@ mod tests {
             assert_eq!((*transparent.to).size, 2);
             display.free();
         }
-        let reply = sign(&request, &wallet, 0, &seed, false).unwrap();
+        let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();
         assert!(reply.len() > envelope.len());
-        assert!(check(&request, &wallet, 1, false).is_err());
+        assert!(check(&request, &wallet, 1, false, false).is_err());
+        assert!(sign(&request, &wallet, 0, &seed, false, true).is_err());
     }
 
     /// The QR review keeps the two shielded pools separate, including Orchard change.
@@ -392,8 +412,8 @@ mod tests {
         let envelope =
             include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/orchard_to_ironwood.pczt");
         let request = payment(envelope, 0, wallet);
-        assert!(check(&request, &wallet, 0, true).is_err());
-        check(&request, &wallet, 0, false).unwrap();
+        assert!(check(&request, &wallet, 0, true, false).is_err());
+        check(&request, &wallet, 0, false, false).unwrap();
         let display = display(&request, &wallet, 0).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
@@ -414,7 +434,7 @@ mod tests {
             assert!(!output.is_change && !output.is_mine);
             display.free();
         }
-        let reply = sign(&request, &wallet, 0, &seed, false).unwrap();
+        let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();
         assert!(reply.len() > envelope.len());
     }
 

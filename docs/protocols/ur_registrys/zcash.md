@@ -149,10 +149,10 @@ A cypherpunk build made with `-DBONSAI=ON` gives a wallet the public keys of its
 post-quantum transparent receivers, derived under ZIP 333. Release builds leave this off.
 The request and reply travel as the `data` of a `zcash-pczt`, so they use the Zcash scan
 and review screens. A magic prefix tells them apart from a PCZT, and its last byte is the
-format version. Bonsai requests come by QR only, and the device refuses one over USB. A
-seed takes the same rule as the Zcash account: a BIP 39 mnemonic of any length, or Shamir
-shares with 256 bits of entropy. ZIP 32 asks for 256 bits. The device recommends 24 words
-when a shorter mnemonic is created or imported, and doesn't refuse it.
+format version. Bonsai requests come by QR only, and the device refuses one over USB. As
+ZIP 333 requires, it also refuses them for a seed with under 256 bits of entropy, checking
+again before it derives any key. So a 24-word mnemonic or 33-word Shamir shares get Bonsai
+keys, and a 12- or 18-word mnemonic gets only the Zcash account.
 
 The request `data` is `"ZBKQ" || 0x01 || postcard_body`, and the reply `data` is
 `"ZBKR" || 0x01 || postcard_body`.

@@ -17,7 +17,7 @@ use orchard::{
 };
 use pasta_curves::pallas;
 use primitives::transaction::pq::pczt::{self as section, SignerError};
-use protocol::memo::Memo;
+use protocol::{consensus::NetworkType, memo::Memo};
 use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use transparent::{address::TransparentAddress, pq::ParameterSet, util::hash160};
@@ -216,17 +216,8 @@ impl Request {
                 {
                     continue;
                 }
-                let address = match action.user_address {
-                    Some(address) => address.to_string(),
-                    None => unified::Address::try_from_items(
-                        Revision::R0,
-                        vec![Uitem::Data(Receiver::Orchard(action.recipient))],
-                    )
-                    .map_err(|_| Error::Output)?
-                    .encode(&network),
-                };
                 rows.outputs.push(ReviewedCoin {
-                    address,
+                    address: shown_address(action.user_address, action.recipient, network)?,
                     amount_zat: action.output_value.into_u64(),
                     memo,
                 });
@@ -486,6 +477,28 @@ impl Reviewed {
     }
 }
 
+/// What the screen shows for a shielded output's address: the address the wallet gave, or
+/// else a Unified Address of `recipient` alone. The receiver check parsed the wallet's
+/// address, which trims any whitespace around it, so the screen shows that parse's encoding
+/// rather than the string the wallet sent.
+fn shown_address(
+    user_address: Option<&str>,
+    recipient: [u8; 43],
+    network: NetworkType,
+) -> Result<String, Error> {
+    Ok(match user_address {
+        Some(address) => ZcashAddress::try_from_encoded(address)
+            .map_err(|_| Error::Output)?
+            .encode(),
+        None => unified::Address::try_from_items(
+            Revision::R0,
+            vec![Uitem::Data(Receiver::Orchard(recipient))],
+        )
+        .map_err(|_| Error::Output)?
+        .encode(&network),
+    })
+}
+
 /// What the screen shows for a memo, given its bytes without the trailing zeros: its text, or
 /// `None` when it's empty. Refuses a memo that isn't text, since the screen could only show
 /// its bytes, which would look like text, and text with a NUL, which the screen drops.
@@ -524,5 +537,17 @@ mod tests {
         assert_eq!(shown_memo(b"hi"), Ok(Some("hi".into())));
         assert_eq!(shown_memo(&[0xFF, 1, 2]), Err(Error::Output));
         assert_eq!(shown_memo(b"pay\0 Bob"), Err(Error::Output));
+    }
+
+    /// The wallet's address shows as the receiver check parsed it, without the whitespace
+    /// the parse trims.
+    #[test]
+    fn shows_the_parsed_address() {
+        let ua = shown_address(None, [7; 43], NetworkType::Main).unwrap();
+        let padded = format!(" \n{ua}\t\n");
+        assert_eq!(
+            shown_address(Some(&padded), [7; 43], NetworkType::Main),
+            Ok(ua)
+        );
     }
 }

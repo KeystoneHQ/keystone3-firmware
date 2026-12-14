@@ -171,33 +171,48 @@ fn review(data: &[u8], wallet: &[u8; 32], account: u32) -> Result<Reviewed, Zcas
 const MAX_HEIGHT: usize = 8191;
 /// The line height of the review font in the interface language with the tallest one.
 const LINE: usize = 30;
-/// The width that the review wraps an address or item value at.
+/// The width that the review wraps an address, memo or item value at.
 const ROW_WIDTH: usize = 360;
 
 /// An upper bound on the height of `review` in pixels, as `GuiZcashOverviewWithDataAndHeight`
 /// lays it out in any interface language. The network, amount and fee items are 62 px each,
-/// plus their value's lines when it wraps under the title, and 16 px apart. The
-/// transparent section follows.
+/// plus their value's lines when it wraps under the title, and 16 px apart. Each pool's
+/// section follows. An output's row wraps its address and then its memo, and a shielded
+/// input's shows `<shielded>` on one line.
 fn height(review: &Review) -> usize {
-    let sent = review.outputs.iter().map(|output| output.amount_zat).sum();
     let items: usize = [
         network_name(review.network).into(),
-        zec(sent),
+        zec(review.total_zat),
         zec(review.fee_zat),
     ]
     .iter()
     .map(|value| 16 + 62 + LINE * lines(value))
     .sum();
-    let rows = review.inputs.iter().chain(&review.outputs);
-    items + section(rows.map(|coin| lines(&coin.address)))
+    let output = |coin: &ReviewedCoin| {
+        let memo = coin.memo.as_ref();
+        lines(&coin.address) + memo.map_or(0, |memo| lines(&format!("Memo: {memo}")))
+    };
+    let transparent = review.inputs.iter().map(|coin| lines(&coin.address));
+    let shielded = |pool: &ReviewedPool| {
+        let inputs = pool.inputs.iter().map(|_| 1);
+        section(inputs.chain(pool.outputs.iter().map(output)))
+    };
+    items
+        + section(transparent.chain(review.outputs.iter().map(output)))
+        + shielded(&review.orchard)
+        + shielded(&review.ironwood)
 }
 
-/// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each. Its
-/// label sits 24 px below the item before it, then the From and To lists, each 24 px below
-/// with 16 px padding above and below and a 30 px title. A row is a 16 px margin and a 30 px
-/// line for its index and amount, above its wrapped text.
+/// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each, or
+/// 0 without rows, since the screen then leaves the pool out. Its label sits 24 px below the
+/// item before it, then the From and To lists, each 24 px below with 16 px padding above and
+/// below and a 30 px title. A row is a 16 px margin and a 30 px line for its index and
+/// amount, above its wrapped text.
 fn section(rows: impl Iterator<Item = usize>) -> usize {
     let rows: usize = rows.map(|lines| 16 + 30 + LINE * lines).sum();
+    if rows == 0 {
+        return 0;
+    }
     24 + LINE + 2 * (24 + 16 + 30 + 16) + rows
 }
 
@@ -404,29 +419,35 @@ mod tests {
     }
 
     /// The screen lays out a review of 33 Mainnet PQ coins, and refuses one more. A line
-    /// break in a label's text starts a line.
+    /// break in a label's text starts a line, so a memo of 300 of them is refused too.
     #[test]
     fn refuses_a_review_too_long_for_the_screen() {
         let address = "tu1pdfndpydh8ld7a4jvaezadqzuwp9ggculldx35d5acr6anp2jh9yd8v9e5hqweswa7mmzv5jllz55mx5gshj42wq";
-        let review = |coins: usize| Review {
+        let coin = |memo: Option<String>| ReviewedCoin {
+            address: address.into(),
+            amount_zat: 1,
+            memo,
+        };
+        let review = |outputs: Vec<ReviewedCoin>, ironwood: Vec<ReviewedCoin>| Review {
             network: Network::Main,
             account: 0,
             inputs: vec![],
-            outputs: (0..coins)
-                .map(|_| ReviewedCoin {
-                    address: address.into(),
-                    amount_zat: 1,
-                    memo: None,
-                })
-                .collect(),
+            total_zat: (outputs.len() + ironwood.len()) as u64,
+            outputs,
             orchard: ReviewedPool::default(),
-            ironwood: ReviewedPool::default(),
-            total_zat: coins as u64,
+            ironwood: ReviewedPool {
+                inputs: vec![],
+                outputs: ironwood,
+            },
             fee_zat: 10_000,
         };
-        assert!(height(&review(33)) <= MAX_HEIGHT);
-        assert!(height(&review(34)) > MAX_HEIGHT);
+        let coins = |count| (0..count).map(|_| coin(None)).collect();
+        assert!(height(&review(coins(33), vec![])) <= MAX_HEIGHT);
+        assert!(height(&review(coins(34), vec![])) > MAX_HEIGHT);
         assert_eq!(lines("a\n\rb\n"), 4);
+        let memo = |text: String| review(vec![], vec![coin(Some(text))]);
+        assert!(height(&memo("a ".repeat(256))) <= MAX_HEIGHT);
+        assert!(height(&memo("\n".repeat(300))) > MAX_HEIGHT);
     }
 
     #[test]

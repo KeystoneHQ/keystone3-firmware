@@ -66,6 +66,9 @@ static lv_timer_t *g_fpRecognizeTimer;
 static lv_obj_t *g_parseErrorHintBox = NULL;
 static bool g_needSign = true;
 static lv_obj_t *g_signSlider = NULL;
+// Set once this review sends its reply over USB. The send releases the request, and a
+// pullout during the send is only handled after it, so the request alone can't say to lock.
+static bool g_usbReplySent = false;
 
 typedef enum {
     TRANSACTION_MODE_QR_CODE = 0,
@@ -97,7 +100,7 @@ static TransactionMode GetCurrentTransactionMode(void)
 
 void GuiTransactionUsbPullout(void)
 {
-    if (GetCurrentTransactionMode() == TRANSACTION_MODE_USB) {
+    if (g_usbReplySent || GetCurrentTransactionMode() == TRANSACTION_MODE_USB) {
         GuiDeleteKeyboardWidget(g_keyboardWidget);
         ClearUSBRequestId();
         static uint16_t signal = SIG_LOCK_VIEW_VERIFY_PIN;
@@ -166,6 +169,7 @@ void GuiTransactionDetailInit(uint8_t viewType)
     g_chainType = ViewTypeToChainTypeSwitch(g_viewType);
     g_pageWidget = CreatePageWidget();
     g_needSign = true;
+    g_usbReplySent = false;
     GuiTransactionDetailNavBarInit();
     g_signSlider = GuiCreateConfirmSlider(g_pageWidget->contentZone, CheckSliderProcessHandler);
     // A transaction must never be signable before parsing completes.
@@ -291,12 +295,15 @@ void GuiTransactionDetailVerifyPasswordSuccess(void)
         }
         // A signed PCZT needs far more than the 48 packets the USB driver queues, and only the
         // USB task frees them, so send it from this task, as the Zcash batch path does.
+        // The send blocks this task for a few seconds, so draw a pending box before it starts.
         if (g_viewType == ZcashTx) {
-            if (urResult->error_code == 0) {
-                HandleURResultViaUSBFunc(urResult->data, strlen(urResult->data), GetCurrentUSParsingRequestID(), RSP_SUCCESS_CODE);
-            } else {
-                HandleURResultViaUSBFunc(urResult->error_message, strlen(urResult->error_message), GetCurrentUSParsingRequestID(), PRS_PARSING_ERROR);
-            }
+            bool isSigned = urResult->error_code == 0;
+            const char *data = isSigned ? urResult->data : urResult->error_message;
+            GuiPendingHintBoxOpen(_("Pending"), NULL);
+            lv_refr_now(NULL);
+            g_usbReplySent = true;
+            HandleURResultViaUSBUnlessPulled(data, strlen(data), GetCurrentUSParsingRequestID(), isSigned ? RSP_SUCCESS_CODE : PRS_PARSING_ERROR);
+            GuiPendingHintBoxRemove();
         } else if (urResult->error_code == 0) {
             HandleURResultViaUSBAsyncFunc(urResult->data, strlen(urResult->data), GetCurrentUSParsingRequestID(), RSP_SUCCESS_CODE);
         } else {

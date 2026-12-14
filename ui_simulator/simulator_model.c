@@ -214,6 +214,10 @@ void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requ
 {
 }
 
+void HandleURResultViaUSBUnlessPulled(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+{
+}
+
 void HandleURResultViaUSBAsyncFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
 {
     HandleURResultViaUSBFunc(data, data_len, requestID, status);

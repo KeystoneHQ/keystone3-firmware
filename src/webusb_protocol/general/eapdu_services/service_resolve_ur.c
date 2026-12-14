@@ -1,5 +1,6 @@
 #include "service_resolve_ur.h"
 
+#include "drv_usb.h"
 #include "general_msg.h"
 #include "gui_chain.h"
 #include "gui_framework.h"
@@ -96,7 +97,9 @@ cleanup:
     }
 };
 
-void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+/// Sends a UR result to the host, then opens the result page for statuses that have one. With
+/// `needsUsb`, the page opens only if USB stayed up through the send.
+static void HandleURResult(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status, bool needsUsb)
 {
     StatusEnum sendStatus = status;
     if (status == PRS_EXPORT_HARDWARE_CALL_SUCCESS) {
@@ -105,6 +108,9 @@ void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requ
 
     BasicHandlerFunc(data, data_len, requestID, sendStatus);
     if (status == PRS_PARSING_DISALLOWED || status == PRS_PARSING_REJECTED || status == PRS_PARSING_VERIFY_PASSWORD_ERROR || status == PRS_EXPORT_HARDWARE_CALL_SUCCESS) {
+        return;
+    }
+    if (needsUsb && !UsbInitState()) {
         return;
     }
     EAPDUResultPage_t *resultPage = (EAPDUResultPage_t *)SRAM_MALLOC(sizeof(EAPDUResultPage_t));
@@ -117,6 +123,20 @@ void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requ
     GotoResultPage(resultPage);
     SRAM_FREE(resultPage);
 };
+
+/// Sends a UR result to the host and opens its result page. See `HandleURResult`.
+void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+{
+    HandleURResult(data, data_len, requestID, status, false);
+}
+
+/// Like `HandleURResultViaUSBFunc`, but skips the result page if the cable was pulled during the
+/// send. The pullout handler then closes the review and locks, and a result page opened after
+/// that would cover the lock screen.
+void HandleURResultViaUSBUnlessPulled(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+{
+    HandleURResult(data, data_len, requestID, status, true);
+}
 
 void HandleURResultViaUSBAsyncFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
 {

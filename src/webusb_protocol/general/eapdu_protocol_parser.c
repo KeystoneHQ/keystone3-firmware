@@ -6,6 +6,7 @@
 #include "eapdu_protocol_parser.h"
 #include "keystore.h"
 #include "data_parser_task.h"
+#include "drv_usb.h"
 #include "user_msg.h"
 #include "user_memory.h"
 #include "gui_views.h"
@@ -96,6 +97,10 @@ void SendEApduResponse(EAPDUResponsePayload_t *payload)
     }
 
     do {
+        // Stop once the cable is pulled, rather than spending seconds on frames nobody reads.
+        if (!UsbInitState()) {
+            return;
+        }
         uint16_t packetDataSize = remaining > MAX_EAPDU_RESPONSE_DATA_SIZE ? MAX_EAPDU_RESPONSE_DATA_SIZE : (uint16_t)remaining;
 
         packet[OFFSET_CLA] = payload->cla;

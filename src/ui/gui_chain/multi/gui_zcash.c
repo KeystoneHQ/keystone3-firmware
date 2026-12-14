@@ -5,7 +5,6 @@
 #include "gui_chain.h"
 #include "keystore.h"
 #include "screen_manager.h"
-#include "general/eapdu_services/service_resolve_ur.h"
 #include "gui_chain.h"
 
 #define MAX_MEMO_LENGTH 1024
@@ -342,7 +341,8 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     return container;
 }
 
-PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
+/// Checks a Zcash request. `overUsb` says whether it came over USB, where Bonsai is refused.
+PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
 {
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
@@ -353,13 +353,13 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
 
     FreeCheckedPczt();
 #ifdef WEB3_VERSION
+    (void)overUsb;
     char *xpub = GetCurrentAccountPublicKey(XPUB_TYPE_ZEC_TRANSPARENT_LEGACY);
     return check_zcash_tx_multi_coins(data, xpub, sfp, zcash_account_index, mnemonicType == MNEMONIC_TYPE_SLIP39, &g_checkedPczt);
 #endif
 #ifdef CYPHERPUNK_VERSION
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
-    bool overUsb = GetCurrentUSParsingRequestID() != 0xFFFF;
     return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, &g_checkedPczt);
 #endif
 }

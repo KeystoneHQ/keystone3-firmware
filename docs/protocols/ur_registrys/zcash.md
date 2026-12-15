@@ -186,3 +186,44 @@ the seed is unlocked, the device checks the fingerprint, the account and the ran
 shows the network and the receivers it will share. It then derives each key with ZIP 32
 registered key derivation, context `Zcash PQ transparent keys` and ZIP number 333, at
 `coin_type' / account' / 0' / index'`, with the last element tagged `[1, 0]`.
+
+### Bonsai Payments
+
+The same build signs payments from Bonsai receivers. The request travels as the `data` of a
+`zcash-pczt` too, and is `"ZBRQ" || 0x01 || postcard_body`. The reply `data` is the signed
+ZIP 374 PCZT v3, which is still a draft.
+
+```rust
+struct Request {
+    envelope: Vec<u8>, // the ZIP 374 PCZT v3 to sign
+    network: Network,  // the PCZT names only a coin type, which Testnet and Regtest share
+    seed_fingerprint: [u8; 32],
+    account: u32,
+    legacy_keys: Vec<LegacyKey>, // one per legacy transparent input, in order
+    pq_keys: Vec<u32>,           // the receiver index of each PQ input, in order
+}
+
+struct LegacyKey {
+    internal: bool, // signs with m/44'/coin_type'/account'/internal/index
+    index: u32,
+}
+```
+
+Before the seed is unlocked, the device checks the fingerprint and the account and parses
+the PCZT for the network. It refuses a payment whose value doesn't balance, that carries a
+Sapling or Orchard bundle, that moves value through Ironwood, or that burns value under
+ZIP 233, since the screen shows none of these. It also refuses a payment that breaks the v7
+transaction rules, a PQ input that needs a key other than a single Bonsai key, a PQ
+signature or final script that doesn't verify, a legacy input that is already final, and a
+reply that wouldn't fit 64 KiB. The screen shows the network, the coins the payment spends,
+the amount, the fee and each output. ZIP 374 lets a signer show a Bonsai output as change
+only for a ZIP 333 change key, which ZIP 333 doesn't derive yet, so the wallet's change
+shows as an ordinary output. The screen tags an output "Mine" when it pays the same Bonsai
+receiver as a PQ input that waits for the device's signature, since signing checks that
+input's key against the seed.
+
+Once the seed is unlocked, the device checks the key of every PQ input that waits for a
+signature before it signs anything. It then signs each legacy input with its BIP 44 key and
+each waiting PQ input with its Bonsai key. A PQ input that already has a signature or a
+final script stays as it is, and a legacy input's signature comes out the same each time, so
+a retry of a signed request comes back unchanged.

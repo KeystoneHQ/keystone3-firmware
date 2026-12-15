@@ -4,14 +4,18 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-bonsai = { package = "zpq-blake2-160", version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
+address = { package = "zakura-address", version = "=7.0.0-alpha.8", default-features = false }
+bonsai = { package = "zpq-blake2-160", version = "=0.4.0-rc.3", default-features = false, features = ["sign"] }
 postcard = { version = "1.0.3", default-features = false, features = ["alloc"] }
+primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2"] }
+protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false }
 serde = { workspace = true }
+transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }
+wallet-pczt = { package = "zakura-pczt", version = "=0.2.0-alpha.1", default-features = false, features = ["v3-signer"] }
 zeroize = { workspace = true }
 zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 
 [dev-dependencies]
-address = { package = "zakura-address", version = "=7.0.0-alpha.8", default-features = false }
+bitcoin = { workspace = true, features = ["std"] }
 hex = { workspace = true }
-protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false }
-transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }
+zcash_script = { package = "zakura-zcash-script", version = "=0.0.4-alpha.8", default-features = false }

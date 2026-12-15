@@ -1659,7 +1659,6 @@ static void ModelVerifyPassSuccess(uint16_t *param)
         // The derivation takes seconds, so keep the device unlocked and restart the timeout after.
         bool lockState = IsPreviousLockScreenEnable();
         SetLockScreen(false);
-        GuiApiEmitSignal(SIG_VERIFY_PASSWORD_PASS, param, sizeof(*param));
         ret = SetupZcashBonsaiKey(GetCurrentAccountIndex(), SecretCacheGetPassword());
         ClearSecretCache();
         ClearLockScreenTime();
@@ -1705,6 +1704,14 @@ static void ModelVerifyPassFailed(uint16_t *param)
             UnlimitedVibrate(LONG);
         }
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD:
+        signal = SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL;
+        g_passwordVerifyResult.errorCount = GetCurrentPasswordErrorCount();
+        UnlimitedVibrate(g_passwordVerifyResult.errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX ?
+                         SUPER_LONG : LONG);
+        break;
+#endif
     case SIG_INIT_SD_CARD_OTA_COPY:
         signal = SIG_FIRMWARE_VERIFY_PASSWORD_FAIL;
     default:

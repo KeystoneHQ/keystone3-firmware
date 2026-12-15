@@ -1,6 +1,7 @@
 #include "gui_connect_wallet_widgets.h"
 #include "account_public_info.h"
 #include "version.h"
+#include "screen_manager.h"
 #include "gui.h"
 #include "gui_button.h"
 #include "gui_hintbox.h"
@@ -113,6 +114,7 @@ const static ChangeDerivationItem_t g_adaChangeDerivationList[] = {
 static uint32_t g_currentSelectedPathIndex[3] = {0};
 static lv_obj_t *g_coinListCont = NULL;
 static KeyboardWidget_t *g_keyboardWidget = NULL;
+static bool g_zcashBonsaiKeyPending = false;
 static bool g_isNeedCloseTimer = false;
 static lv_obj_t *g_privateModeHintBox = NULL;
 static bool g_isFirstOpenPrivateMode = true;
@@ -172,13 +174,22 @@ static void GuiInitWalletListArray()
     }
 }
 
-/// Opens the password box that unlocks the seed for the Zcash QR's Bonsai key.
-static void OpenZcashBonsaiKeyPasswordBox(void)
+/// Covers the screen from the password submit until the Bonsai key result, so the request can't
+/// be dismissed or overtaken, and keeps the device from locking meanwhile.
+static void ZcashBonsaiKeySubmitted(void)
 {
-    g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
-    SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
-    static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
-    SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+    g_zcashBonsaiKeyPending = true;
+    SetPageLockScreen(false);
+    GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
+}
+
+/// Ends the pending Bonsai key request and lets the device lock again.
+static void ZcashBonsaiKeyFinished(void)
+{
+    g_zcashBonsaiKeyPending = false;
+    GuiPendingHintBoxRemove();
+    ClearLockScreenTime();
+    SetPageLockScreen(true);
 }
 
 static void OpenQRCodeHandler(lv_event_t *e)
@@ -189,38 +200,48 @@ static void OpenQRCodeHandler(lv_event_t *e)
     // The Zcash QR carries a Bonsai key, which needs the seed. A short seed has none.
     if ((wallet->index == WALLET_LIST_ZODL || wallet->index == WALLET_LIST_VIZOR) &&
             GetCurrentAccountEntropyLen() >= 32 && GetZcashBonsaiKey(GetCurrentAccountIndex()) == NULL) {
-        OpenZcashBonsaiKeyPasswordBox();
+        g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
+        SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
+        static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
+        SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+        SetKeyboardWidgetSubmitCb(g_keyboardWidget, ZcashBonsaiKeySubmitted);
         return;
     }
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
-/// Swaps the password box for the pending box while the Zcash QR's key is derived.
-void GuiConnectWalletZcashBonsaiKeyDeriving(void)
+/// Shows the attempts left in the password box, which locks the device at the last one.
+void GuiConnectWalletZcashBonsaiKeyFailed(void *param)
 {
-    GuiDeleteKeyboardWidget(g_keyboardWidget);
-    GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
+    PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
+    if (!g_zcashBonsaiKeyPending) {
+        return;
+    }
+    ZcashBonsaiKeyFinished();
+    GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
 }
 
 /// Opens the Zcash QR once its key is derived, or shows the error over the wallet list.
 void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret)
 {
-    GuiPendingHintBoxRemove();
+    if (!g_zcashBonsaiKeyPending) {
+        return;
+    }
+    ZcashBonsaiKeyFinished();
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
     if (ret != SUCCESS_CODE) {
         GuiCreateErrorCodeWindow(ret, NULL, NULL);
         return;
     }
-    GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
+    // A USB request can open a view over this one. The key stays cached for the next tap.
+    if (GuiCheckIfTopView(&g_connectWalletView)) {
+        GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
+    }
 }
 
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    // The box can be closed while the password is checked. Reopen it, since it shows the
-    // attempts left and locks the device at the last one.
-    if (g_keyboardWidget == NULL) {
-        OpenZcashBonsaiKeyPasswordBox();
-    }
     GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
 }
 
@@ -932,6 +953,9 @@ void GuiConnectWalletRefresh(void)
 }
 void GuiConnectWalletDeInit(void)
 {
+    if (g_zcashBonsaiKeyPending) {
+        ZcashBonsaiKeyFinished();
+    }
     GuiDeleteKeyboardWidget(g_keyboardWidget);
     GUI_DEL_OBJ(g_openMoreHintBox)
     GUI_DEL_OBJ(g_coinCont)

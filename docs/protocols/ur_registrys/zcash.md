@@ -145,8 +145,8 @@ id so the application can correlate it with the outstanding batch.
 
 ### Bonsai Receiver Keys
 
-A cypherpunk build made with `-DBONSAI=ON` gives a wallet the public keys of its Bonsai
-post-quantum transparent receivers, derived under ZIP 333. Release builds leave this off.
+A cypherpunk build gives a wallet the public keys of its Bonsai post-quantum transparent
+receivers, derived under ZIP 333.
 The request and reply travel as the `data` of a `zcash-pczt`, so they use the Zcash scan
 and review screens. A magic prefix tells them apart from a PCZT, and its last byte is the
 format version. Bonsai requests come by QR only, and the device refuses one over USB. As
@@ -189,7 +189,7 @@ registered key derivation, context `Zcash PQ transparent keys` and ZIP number 33
 
 ### V7 payments
 
-A cypherpunk build with `-DBONSAI=ON` signs ZIP 248 v7 payments by QR only. A payment can
+A cypherpunk build signs ZIP 248 v7 payments by QR only. A payment can
 combine legacy transparent P2PKH and Bonsai inputs with Orchard and Ironwood actions.
 Either transparent key list can be empty. Even a fully shielded payment uses the same
 `zcash-pczt` request data, `"ZBRQ" || 0x01 || postcard_body`. The reply data is the signed

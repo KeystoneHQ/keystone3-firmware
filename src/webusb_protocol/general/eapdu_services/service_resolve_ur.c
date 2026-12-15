@@ -176,7 +176,7 @@ static void GotoFailPage(StatusEnum error_code, const char *error_message)
 
 static bool IsRequestAllowed(uint32_t requestID)
 {
-#ifdef BONSAI
+#ifdef CYPHERPUNK_VERSION
     // Bonsai signs only QR requests. The review picks its QR or USB signer from the request ID
     // and reads REQUEST_ID_IDLE as QR, so a USB request can't use it.
     if (requestID == REQUEST_ID_IDLE) {

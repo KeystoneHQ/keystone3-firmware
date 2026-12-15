@@ -172,6 +172,15 @@ static void GuiInitWalletListArray()
     }
 }
 
+/// Opens the password box that unlocks the seed for the Zcash QR's Bonsai key.
+static void OpenZcashBonsaiKeyPasswordBox(void)
+{
+    g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
+    SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
+    static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
+    SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+}
+
 static void OpenQRCodeHandler(lv_event_t *e)
 {
     WalletListItem_t *wallet = lv_event_get_user_data(e);
@@ -180,10 +189,7 @@ static void OpenQRCodeHandler(lv_event_t *e)
     // The Zcash QR carries a Bonsai key, which needs the seed. A short seed has none.
     if ((wallet->index == WALLET_LIST_ZODL || wallet->index == WALLET_LIST_VIZOR) &&
             GetCurrentAccountEntropyLen() >= 32 && GetZcashBonsaiKey(GetCurrentAccountIndex()) == NULL) {
-        g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
-        SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
-        static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
-        SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+        OpenZcashBonsaiKeyPasswordBox();
         return;
     }
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
@@ -210,10 +216,12 @@ void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret)
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    // The password box can be closed while the password is checked.
-    if (g_keyboardWidget != NULL) {
-        GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    // The box can be closed while the password is checked. Reopen it, since it shows the
+    // attempts left and locks the device at the last one.
+    if (g_keyboardWidget == NULL) {
+        OpenZcashBonsaiKeyPasswordBox();
     }
+    GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
 }
 
 void GuiConnectShowRsaSetupasswordHintbox(void)

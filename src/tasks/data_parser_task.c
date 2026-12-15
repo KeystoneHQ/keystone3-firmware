@@ -89,7 +89,12 @@ void CreateDataParserTask(void)
 {
     const osThreadAttr_t dataParserTask_attributes = {
         .name = "data_parser_task",
+#ifdef CYPHERPUNK_VERSION
+        // USB requests run the Zcash PCZT check here, which needs what SensitiveDataTask gives it over QR.
+        .stack_size = 1024 * 44,
+#else
         .stack_size = 1024 * 28,
+#endif
         .priority = (osPriority_t)osPriorityHigh,
     };
     g_dataParserHandle = osThreadNew(DataParserTask, NULL, &dataParserTask_attributes);

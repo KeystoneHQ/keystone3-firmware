@@ -800,7 +800,8 @@ impl_response!(URParseMultiResult);
 
 #[cfg(test)]
 mod tests {
-    /// Exercises both owners of a scanned PCZT payload under a leak checker.
+    /// Frees both owners of a scanned PCZT payload through the `free_ur` arm. Nothing here
+    /// counts allocations, so it catches a crash or double free there, not a leak.
     #[cfg(feature = "zcash")]
     #[test]
     fn zcash_pczt_scan_releases_its_payload() {

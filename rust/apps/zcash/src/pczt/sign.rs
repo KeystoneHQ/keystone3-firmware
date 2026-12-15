@@ -88,8 +88,8 @@ pub(crate) fn sign_pczt_with_encoding(
     seed: &[u8],
     encoding: super::PcztEncoding,
 ) -> crate::Result<Vec<u8>> {
-    super::validate_supported_pczt(&pczt)?;
     reject_unsupported_pczt(&pczt)?;
+    super::validate_supported_pczt(&pczt)?;
 
     let signer = low_level_signer::Signer::new(pczt);
 

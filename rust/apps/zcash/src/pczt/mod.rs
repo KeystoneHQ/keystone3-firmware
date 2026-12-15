@@ -7,7 +7,7 @@ use alloc::{format, string::ToString, vec::Vec};
 use zcash_vendor::{
     pczt::Pczt,
     transparent,
-    zcash_protocol::{constants, value::ZatBalance},
+    zcash_protocol::{consensus::BranchId, constants, value::ZatBalance},
     zip32,
 };
 
@@ -52,8 +52,13 @@ pub(crate) fn parse_pczt_with_encoding(bytes: &[u8]) -> Result<(Pczt, PcztEncodi
 }
 
 pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
+    if !pczt_has_supported_transaction_format(pczt) {
+        return Err(ZcashError::InvalidPczt(
+            "unsupported transaction format".to_string(),
+        ));
+    }
     validate_sapling_bundle_consistency(pczt)?;
-    validate_empty_orchard_protocol_bundle_balances(pczt)?;
+    validate_orchard_protocol_bundle_balances(pczt)?;
 
     {
         if pczt_has_ironwood_actions(pczt) && !pczt_is_v6(pczt) {
@@ -83,13 +88,30 @@ pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
     Ok(())
 }
 
-fn validate_empty_orchard_protocol_bundle_balances(pczt: &Pczt) -> Result<(), ZcashError> {
+/// Refuses an empty Orchard or Ironwood bundle with a nonzero balance, and a
+/// transaction that adds value to the Orchard pool from NU6.3 (ZIP 2006).
+/// Ironwood deposits stay allowed.
+fn validate_orchard_protocol_bundle_balances(pczt: &Pczt) -> Result<(), ZcashError> {
+    use zcash_vendor::zcash_protocol::consensus::OrchardProtocolRevision;
+
     for (pool, bundle) in [("Orchard", pczt.orchard()), ("Ironwood", pczt.ironwood())] {
         if bundle.actions().is_empty() && bundle.value_sum().0 != 0 {
             return Err(ZcashError::InvalidPczt(format!(
                 "{pool} value_sum must be zero when {pool} bundle is empty"
             )));
         }
+    }
+    let (magnitude, is_negative) = *pczt.orchard().value_sum();
+    if is_negative
+        && magnitude != 0
+        && BranchId::try_from(*pczt.global().consensus_branch_id())
+            .ok()
+            .and_then(|branch_id| branch_id.orchard_protocol_revision())
+            >= Some(OrchardProtocolRevision::V3)
+    {
+        return Err(ZcashError::InvalidPczt(
+            "transactions from NU6.3 can't add value to the Orchard pool".to_string(),
+        ));
     }
 
     Ok(())
@@ -131,6 +153,29 @@ pub(crate) fn pczt_is_v6(pczt: &Pczt) -> bool {
         && *pczt.global().version_group_id() == constants::V6_VERSION_GROUP_ID
 }
 
+/// Returns whether the transaction version and version group are a format the
+/// signer supports: v5 from NU5, or v6 from NU6.3. The sighash code treats any
+/// header that isn't exactly v6 as v5, so other formats must not be signed.
+fn pczt_has_supported_transaction_format(pczt: &Pczt) -> bool {
+    use zcash_vendor::zcash_protocol::{
+        consensus::OrchardProtocolRevision,
+        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    };
+
+    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
+        .ok()
+        .and_then(|branch_id| branch_id.orchard_protocol_revision());
+    match (
+        *pczt.global().tx_version(),
+        *pczt.global().version_group_id(),
+        orchard_revision,
+    ) {
+        (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
+        (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
+        _ => false,
+    }
+}
+
 #[cfg(feature = "cypherpunk")]
 pub(crate) fn pczt_should_process_ironwood(pczt: &Pczt) -> bool {
     pczt_is_v6(pczt) || pczt_has_ironwood_actions(pczt)
@@ -151,6 +196,31 @@ fn validate_sapling_bundle_consistency(pczt: &Pczt) -> Result<(), ZcashError> {
     if !has_sapling_bundle && sapling_value_sum != 0 {
         return Err(ZcashError::InvalidPczt(
             "sapling value_sum must be zero when Sapling bundle is empty".to_string(),
+        ));
+    }
+    // ZIP 219: from NU8, nodes reject a transaction that adds value to the Sapling pool.
+    // Naming the earlier branches keeps the rule for any branch after NU8.
+    if sapling_value_sum < 0
+        && BranchId::try_from(*pczt.global().consensus_branch_id()).is_ok_and(|branch| {
+            !matches!(
+                branch,
+                BranchId::Sprout
+                    | BranchId::Overwinter
+                    | BranchId::Sapling
+                    | BranchId::Blossom
+                    | BranchId::Heartwood
+                    | BranchId::Canopy
+                    | BranchId::Nu5
+                    | BranchId::Nu6
+                    | BranchId::Nu6_1
+                    | BranchId::Nu6_2
+                    | BranchId::Nu6_3
+                    | BranchId::Nu7
+            )
+        })
+    {
+        return Err(ZcashError::InvalidPczt(
+            "transactions from NU8 can't add value to the Sapling pool".to_string(),
         ));
     }
 
@@ -274,25 +344,7 @@ pub(crate) fn matching_seed_supported_orchard_account_parts(
 /// v6 is supported by the shared ZIP 244 sighash implementation.
 #[cfg(any(feature = "multi_coins", not(feature = "cypherpunk")))]
 pub(crate) fn pczt_is_unsupported_by_transparent_only(pczt: &zcash_vendor::pczt::Pczt) -> bool {
-    use zcash_vendor::zcash_protocol::{
-        consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
-    };
-
-    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
-        .ok()
-        .and_then(|branch_id| branch_id.orchard_protocol_revision());
-    let supported_transaction_format = match (
-        *pczt.global().tx_version(),
-        *pczt.global().version_group_id(),
-        orchard_revision,
-    ) {
-        (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
-        (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
-        _ => false,
-    };
-
-    !supported_transaction_format
+    !pczt_has_supported_transaction_format(pczt)
         || !pczt.sapling().spends().is_empty()
         || !pczt.sapling().outputs().is_empty()
         || !pczt.orchard().actions().is_empty()
@@ -305,9 +357,42 @@ mod consistency_tests {
 
     use ::pczt::roles::creator::Creator;
     use serde::{Deserialize, Serialize};
-    use zcash_vendor::zcash_protocol::consensus::{BranchId, MainNetwork, NetworkConstants};
+    use zcash_primitives::transaction::{builder::PcztParts, TxVersion};
+    use zcash_vendor::{
+        orchard::{
+            builder::{Builder, BundleType},
+            bundle::BundleVersion,
+            keys::{FullViewingKey, Scope, SpendingKey},
+            value::NoteValue,
+            Anchor,
+        },
+        zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork, NetworkConstants},
+    };
 
     use super::*;
+    use crate::rng::DeviceRng;
+
+    /// Builds a PCZT with the given transaction header and Orchard and Ironwood
+    /// bundles, and no transparent or Sapling bundle.
+    fn pczt_with_header(
+        version: TxVersion,
+        consensus_branch_id: BranchId,
+        orchard: Option<zcash_vendor::orchard::pczt::Bundle>,
+        ironwood: Option<zcash_vendor::orchard::pczt::Bundle>,
+    ) -> Pczt {
+        Creator::build_from_parts(PcztParts {
+            params: MainNetwork,
+            version,
+            consensus_branch_id,
+            lock_time: 0,
+            expiry_height: BlockHeight::from_u32(10),
+            transparent: None,
+            sapling: None,
+            orchard,
+            ironwood,
+        })
+        .unwrap()
+    }
 
     #[derive(Serialize, Deserialize)]
     struct EmptyPcztWire {
@@ -404,6 +489,83 @@ mod consistency_tests {
                     "{pool} value_sum must be zero when {pool} bundle is empty"
                 )))
             );
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_transaction_formats() {
+        for (version, branch_id) in [
+            (TxVersion::V4, BranchId::Nu8),
+            (TxVersion::V6, BranchId::Nu6_2),
+        ] {
+            assert_eq!(
+                validate_supported_pczt(&pczt_with_header(version, branch_id, None, None)),
+                Err(ZcashError::InvalidPczt(
+                    "unsupported transaction format".to_string()
+                ))
+            );
+        }
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_eq!(
+                validate_supported_pczt(&pczt_with_header(version, BranchId::Nu8, None, None)),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_orchard_deposits_from_nu6_3() {
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+        // A change output with no real spend moves 1 zatoshi into the pool.
+        let deposit = |bundle_version: BundleVersion| {
+            let mut builder = Builder::new(
+                BundleType::DEFAULT,
+                bundle_version,
+                bundle_version.default_flags(),
+                Anchor::empty_tree(),
+            )
+            .unwrap();
+            builder
+                .add_change_output(
+                    fvk.clone(),
+                    None,
+                    fvk.address_at(0u32, Scope::External),
+                    NoteValue::from_raw(1),
+                    [0; 512],
+                )
+                .unwrap();
+            Some(builder.build_for_pczt(&mut DeviceRng).unwrap().0)
+        };
+
+        for branch_id in [BranchId::Nu6_3, BranchId::Nu8] {
+            let pczt = pczt_with_header(
+                TxVersion::V6,
+                branch_id,
+                deposit(BundleVersion::orchard_v3()),
+                None,
+            );
+            assert_eq!(
+                validate_supported_pczt(&pczt),
+                Err(ZcashError::InvalidPczt(
+                    "transactions from NU6.3 can't add value to the Orchard pool".to_string()
+                ))
+            );
+        }
+        for pczt in [
+            pczt_with_header(
+                TxVersion::V5,
+                BranchId::Nu6_2,
+                deposit(BundleVersion::orchard_v2()),
+                None,
+            ),
+            pczt_with_header(
+                TxVersion::V6,
+                BranchId::Nu8,
+                None,
+                deposit(BundleVersion::ironwood_v3()),
+            ),
+        ] {
+            assert_eq!(validate_supported_pczt(&pczt), Ok(()));
         }
     }
 }

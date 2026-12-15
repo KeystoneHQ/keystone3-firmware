@@ -1,6 +1,6 @@
 pub mod structs;
 
-#[cfg(all(feature = "bonsai", feature = "cypherpunk"))]
+#[cfg(feature = "cypherpunk")]
 mod bonsai;
 
 use crate::common::{
@@ -96,7 +96,6 @@ pub unsafe extern "C" fn generate_zcash_default_address(
 
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
-#[cfg_attr(not(feature = "bonsai"), allow(unused_variables))]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     tx: PtrUR,
     ufvk: PtrString,
@@ -119,7 +118,6 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
-    #[cfg(feature = "bonsai")]
     if bonsai::handles(&data) {
         return match bonsai::check(&data, seed_fingerprint, account_index, over_usb, short_seed) {
             Ok(()) => {
@@ -202,7 +200,6 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
-    #[cfg(feature = "bonsai")]
     if bonsai::handles(bytes) {
         return match bonsai::display(bytes, seed_fingerprint, 0) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
@@ -785,7 +782,6 @@ unsafe fn sign_zcash_tx_dynamic(
 }
 
 #[cfg(feature = "cypherpunk")]
-#[cfg_attr(not(feature = "bonsai"), allow(unused_variables))]
 unsafe fn sign_zcash_tx_cypherpunk_dynamic(
     checked_pczt: Ptr<ZcashCheckedPczt>,
     seed_fingerprint: PtrBytes,
@@ -822,7 +818,6 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
                 let signed = 'sign: {
-                    #[cfg(feature = "bonsai")]
                     if bonsai::handles(pczt_bytes) {
                         break 'sign bonsai::sign(
                             pczt_bytes,

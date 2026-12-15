@@ -58,6 +58,3 @@ jobs:
 
       - name: Run rust_c zcash tests
         run: cd rust && cargo +$RUST_TOOLCHAIN test -p rust_c --no-default-features --features simulator-cypherpunk --lib -- zcash common::ur
-
-      - name: Run rust_c zcash tests with Bonsai
-        run: cd rust && cargo +$RUST_TOOLCHAIN test -p rust_c --no-default-features --features simulator-cypherpunk,bonsai --lib -- zcash

@@ -199,7 +199,10 @@ impl Request {
         let mut ironwood = ReviewedPool::default();
         let mut pending = Vec::new();
         let mut spend_fvk = None;
+        // Deriving the keys takes four Sinsemilla commitments, which a payment without
+        // shielded actions doesn't need.
         let own = ufvk
+            .filter(|_| !shielded.orchard.is_empty() || !shielded.ironwood.is_empty())
             .and_then(|ufvk| orchard_key(ufvk, network))
             .map(|fvk| (fvk.to_ivk(Scope::External), fvk.to_ivk(Scope::Internal)));
         for (pool, actions, rows) in [

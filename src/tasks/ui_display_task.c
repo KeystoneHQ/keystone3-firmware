@@ -54,7 +54,12 @@ void CreateUiDisplayTask(void)
 {
     const osThreadAttr_t testtTask_attributes = {
         .name = "UiDisplayTask",
+#ifdef CYPHERPUNK_VERSION
+        // Approving a USB request signs the Zcash PCZT here, which needs what SensitiveDataTask gives it over QR.
+        .stack_size = 1024 * 44,
+#else
         .stack_size = 1024 * 26,
+#endif
         .priority = (osPriority_t) osPriorityHigh,
     };
     g_uiDisplayTaskHandle = osThreadNew(UiDisplayTask, NULL, &testtTask_attributes);

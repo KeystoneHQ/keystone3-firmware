@@ -897,6 +897,30 @@ mod legacy_tests {
             ))
         );
     }
+
+    #[test]
+    fn legacy_checks_parses_and_signs_nu8_payments() {
+        for sample in [
+            pczt::legacy_test_support::legacy_transparent_sample(),
+            pczt::legacy_test_support::legacy_transparent_v6_sample(),
+        ] {
+            let bytes = pczt_with_consensus_branch_id(&sample.bytes, BranchId::Nu8);
+            let checked = check_pczt_multi_coins(
+                &MainNetwork,
+                &bytes,
+                &sample.xpub,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should pass the check");
+            parse_pczt_multi_coins(&MainNetwork, &checked, &sample.seed_fingerprint)
+                .expect("an NU8 payment should parse");
+            let signed = sign_pczt(&checked, &sample.seed).expect("an NU8 payment should sign");
+            ::pczt::roles::spend_finalizer::SpendFinalizer::new(Pczt::parse(&signed).unwrap())
+                .finalize_spends()
+                .expect("the transparent input should be signed");
+        }
+    }
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -2545,6 +2569,105 @@ mod tests {
             .filter(|action| action.spend().spend_auth_sig().is_some())
             .count();
         assert_eq!(signed_actions, 2);
+    }
+
+    #[test]
+    fn test_nu8_refuses_sapling_deposits() {
+        let sample = pczt_with_sapling_output();
+        let restamp = |branch: consensus::BranchId, value_sum: i128| {
+            let (mut prefix, rest) =
+                postcard::take_from_bytes::<PcztWirePrefix>(&sample.bytes[8..]).unwrap();
+            prefix.global.consensus_branch_id = branch.into();
+            prefix.sapling.as_mut().unwrap().value_sum = value_sum;
+            let mut bytes = sample.bytes[..8].to_vec();
+            bytes = postcard::to_extend(&prefix, bytes).unwrap();
+            bytes.extend_from_slice(rest);
+            Pczt::parse(&bytes).unwrap()
+        };
+        let deposit_error = || {
+            ZcashError::InvalidPczt("transactions from NU8 can't add value to the Sapling pool".into())
+        };
+
+        assert_eq!(
+            pczt::validate_supported_pczt(&restamp(consensus::BranchId::Nu8, -1)),
+            Err(deposit_error())
+        );
+        for (branch, value_sum) in [
+            (consensus::BranchId::Nu6_3, -1),
+            (consensus::BranchId::Nu8, 0),
+            (consensus::BranchId::Nu8, 1),
+        ] {
+            assert_eq!(
+                pczt::validate_supported_pczt(&restamp(branch, value_sum)),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn test_check_and_sign_nu8_orchard_and_ironwood_payments() {
+        use zcash_vendor::{
+            orchard::primitives::redpallas, pczt::roles::signer::Signer as RoleSigner,
+        };
+
+        let network = pczt::test_support::Nu6_3Network;
+        // Each fixture's expected signatures: [Orchard, Ironwood].
+        for (sample, expected) in [
+            (pczt::test_support::sample_orchard_change_pczt(), [2, 0]),
+            (pczt::test_support::sample_ironwood_pczt(), [0, 1]),
+        ] {
+            let (mut prefix, rest) =
+                postcard::take_from_bytes::<PcztWirePrefix>(&sample.bytes[8..]).unwrap();
+            prefix.global.consensus_branch_id = consensus::BranchId::Nu8.into();
+            let mut bytes = sample.bytes[..8].to_vec();
+            bytes = postcard::to_extend(&prefix, bytes).unwrap();
+            bytes.extend_from_slice(rest);
+
+            let checked = check_pczt_cypherpunk(
+                &network,
+                &bytes,
+                &sample.ufvk_text,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should pass the check");
+            let signed = sign_checked_pczt(
+                &network,
+                &checked,
+                &sample.seed,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should sign");
+            let signed = Pczt::parse(&signed).unwrap();
+            assert_eq!(
+                *signed.global().consensus_branch_id(),
+                u32::from(consensus::BranchId::Nu8)
+            );
+            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap())
+                .expect("an NU8 payment should have a sighash")
+                .shielded_sighash();
+            let mut signatures = [0; 2];
+            for (pool, actions) in [signed.orchard().actions(), signed.ironwood().actions()]
+                .into_iter()
+                .enumerate()
+            {
+                for action in actions {
+                    let Some(sig) = action.spend().spend_auth_sig() else {
+                        continue;
+                    };
+                    let rk = redpallas::VerificationKey::<redpallas::SpendAuth>::try_from(
+                        *action.spend().rk(),
+                    )
+                    .expect("randomized validating key must parse");
+                    let sig: redpallas::Signature<redpallas::SpendAuth> = (*sig).into();
+                    rk.verify(&sighash, &sig)
+                        .expect("each signature must verify against the NU8 sighash");
+                    signatures[pool] += 1;
+                }
+            }
+            assert_eq!(signatures, expected);
+        }
     }
 
     #[test]

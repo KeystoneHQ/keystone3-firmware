@@ -150,7 +150,7 @@ pub(super) fn sign(
         .map_err(refused)
 }
 
-/// Derives the key the Vizor connect QR carries, receiver 0 of the device's account 0 on
+/// Derives the key the Zcash connect QR carries, receiver 0 of the device's account 0 on
 /// Mainnet, and returns the hex of its `ZBKR` key reply. Like [`sign`], it refuses a short
 /// seed.
 #[no_mangle]

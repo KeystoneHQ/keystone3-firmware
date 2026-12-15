@@ -177,9 +177,9 @@ static void OpenQRCodeHandler(lv_event_t *e)
     WalletListItem_t *wallet = lv_event_get_user_data(e);
     g_connectWalletTileView.walletIndex = wallet->index;
     g_isCoinReselected = false;
-    // Vizor's QR carries a Bonsai key, which needs the seed. A short seed has none.
-    if (wallet->index == WALLET_LIST_VIZOR && GetCurrentAccountEntropyLen() >= 32 &&
-            GetZcashBonsaiKey(GetCurrentAccountIndex()) == NULL) {
+    // The Zcash QR carries a Bonsai key, which needs the seed. A short seed has none.
+    if ((wallet->index == WALLET_LIST_ZODL || wallet->index == WALLET_LIST_VIZOR) &&
+            GetCurrentAccountEntropyLen() >= 32 && GetZcashBonsaiKey(GetCurrentAccountIndex()) == NULL) {
         g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
         SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
         static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
@@ -189,14 +189,14 @@ static void OpenQRCodeHandler(lv_event_t *e)
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
-/// Swaps the password box for the pending box while the Vizor key is derived.
+/// Swaps the password box for the pending box while the Zcash QR's key is derived.
 void GuiConnectWalletZcashBonsaiKeyDeriving(void)
 {
     GuiDeleteKeyboardWidget(g_keyboardWidget);
     GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
 }
 
-/// Opens the Vizor QR once its key is derived, or shows the error over the wallet list.
+/// Opens the Zcash QR once its key is derived, or shows the error over the wallet list.
 void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret)
 {
     GuiPendingHintBoxRemove();
@@ -210,7 +210,10 @@ void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret)
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    // The password box can be closed while the password is checked.
+    if (g_keyboardWidget != NULL) {
+        GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    }
 }
 
 void GuiConnectShowRsaSetupasswordHintbox(void)
@@ -397,9 +400,8 @@ UREncodeResult *GuiGetZecData(void)
     char firmwareVersion[32];
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
-    const char *bonsaiKey = g_connectWalletTileView.walletIndex == WALLET_LIST_VIZOR
-                            ? GetZcashBonsaiKey(GetCurrentAccountIndex()) : NULL;
-    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion, (char *)bonsaiKey);
+    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion,
+                                           (char *)GetZcashBonsaiKey(GetCurrentAccountIndex()));
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));

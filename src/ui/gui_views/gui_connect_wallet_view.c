@@ -4,6 +4,7 @@
 #include "gui_connect_wallet_widgets.h"
 #include "gui_pending_hintbox.h"
 #include "gui_lock_widgets.h"
+#include "gui_model.h"
 #ifdef WEB3_VERSION
 #include "rsa.h"
 #endif

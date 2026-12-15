@@ -1058,7 +1058,7 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
     return ret;
 }
 
-/// Derives the key the Vizor connect QR carries from the seed `password` unlocks, and
+/// Derives the key the Zcash connect QR carries from the seed `password` unlocks, and
 /// caches it with the account's UFVK until the next unlock. Fails for a short seed.
 int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password)
 {
@@ -1086,7 +1086,7 @@ int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password)
     return ret;
 }
 
-/// The cached Vizor connect key of `accountIndex`, or NULL before SetupZcashBonsaiKey.
+/// The cached Zcash connect QR key of `accountIndex`, or NULL before SetupZcashBonsaiKey.
 const char *GetZcashBonsaiKey(uint8_t accountIndex)
 {
     if (g_zcashUFVKcache.accountIndex != accountIndex || g_zcashUFVKcache.bonsaiKey[0] == '\0') {

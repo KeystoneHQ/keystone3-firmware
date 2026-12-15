@@ -17,8 +17,7 @@ impl_public_struct!(UFVKInfo {
 });
 
 /// Builds the connect export for `key_infos`. `bonsai_key` is the account's `ZBKR` key
-/// reply. Zcash wallets that shipped before the device version skip only one unknown key at
-/// the end of the map, so an export carries the device version or the key, not both.
+/// reply.
 pub fn generate_sync_ur(
     key_infos: Vec<UFVKInfo>,
     seed_fingerprint: [u8; 32],
@@ -38,7 +37,8 @@ pub fn generate_sync_ur(
     let mut accounts = ZcashAccounts::new(seed_fingerprint.to_vec(), keys);
     if let Some(key) = bonsai_key {
         accounts.set_bonsai_keys(vec![key]);
-    } else if let Some(version) = device_version {
+    }
+    if let Some(version) = device_version {
         accounts.set_device_version(version.to_string());
     }
     Ok(accounts)
@@ -86,6 +86,6 @@ mod tests {
         let decoded = ZcashAccounts::try_from(cbor).unwrap();
 
         assert_eq!(decoded.get_bonsai_keys(), vec![vec![7; 82]]);
-        assert_eq!(decoded.get_device_version(), None);
+        assert_eq!(decoded.get_device_version(), Some("1.2.3".to_string()));
     }
 }

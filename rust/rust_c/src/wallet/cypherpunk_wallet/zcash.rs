@@ -14,7 +14,7 @@ use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_accounts::ZcashAccounts;
 
 /// Encodes the Zodl/Vizor connect QR. `bonsai_key`, when not null, is the hex of the
-/// account's `ZBKR` key reply, which takes the device version's place.
+/// account's `ZBKR` key reply, sent next to the device version.
 #[no_mangle]
 pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     seed_fingerprint: PtrBytes,

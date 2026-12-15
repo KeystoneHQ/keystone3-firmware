@@ -1727,6 +1727,13 @@ static void ModelVerifyPassFailed(uint16_t *param)
     }
     g_passwordVerifyResult.signal = *param;
     GuiApiEmitSignal(signal, (void *)&g_passwordVerifyResult, sizeof(g_passwordVerifyResult));
+#ifdef CYPHERPUNK_VERSION
+    // The lock view locks the device, since the connect view and its password box may be gone.
+    if (signal == SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL &&
+            g_passwordVerifyResult.errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        GuiApiEmitSignal(SIG_ZCASH_BONSAI_KEY_LOCKOUT, NULL, 0);
+    }
+#endif
 }
 
 // verify wallet password

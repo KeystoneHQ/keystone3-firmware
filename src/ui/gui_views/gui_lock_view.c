@@ -16,6 +16,7 @@
 #include "drv_aw32001.h"
 #include "lv_i18n_api.h"
 #include "gui_model.h"
+#include "gui_keyboard_hintbox.h"
 
 int32_t GuiLockViewEventProcess(void *self, uint16_t usEvent, void *param, uint16_t usLen)
 {
@@ -116,6 +117,12 @@ int32_t GuiLockViewEventProcess(void *self, uint16_t usEvent, void *param, uint1
     case SIG_SET_NUM_KEYBOARD_MAP_DEFAULT:
         GuiLockScreenSetNumKeyBoardMapDefault();
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_BONSAI_KEY_LOCKOUT:
+        CloseUsb();
+        GuiHintBoxToLockSreen();
+        break;
+#endif
     default:
         return ERR_GUI_UNHANDLED;
     }

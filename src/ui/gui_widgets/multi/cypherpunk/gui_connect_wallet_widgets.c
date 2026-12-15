@@ -210,7 +210,8 @@ static void OpenQRCodeHandler(lv_event_t *e)
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
-/// Shows the attempts left in the password box, which locks the device at the last one.
+/// Shows the attempts left in the password box. At the limit the lock view locks the device,
+/// so this only closes the box.
 void GuiConnectWalletZcashBonsaiKeyFailed(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
@@ -218,6 +219,10 @@ void GuiConnectWalletZcashBonsaiKeyFailed(void *param)
         return;
     }
     ZcashBonsaiKeyFinished();
+    if (passwordVerifyResult->errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        GuiDeleteKeyboardWidget(g_keyboardWidget);
+        return;
+    }
     GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
 }
 

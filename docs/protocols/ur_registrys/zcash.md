@@ -33,6 +33,8 @@ The specification uses CDDL;
 zcash-accounts = {
     seed-fingerprint: bytes.32, ; the seed fingerprint specified by ZIP-32 to identify the wallet
     accounts: [+ zcash-ufvk],
+    ? device-version: text, ; key 3, the firmware version
+    ? bonsai-keys: [+ bytes], ; key 4, one Bonsai ZBKR key reply per account, in account order
 }
 
 zcash-ufvk = {
@@ -44,6 +46,8 @@ zcash-ufvk = {
 ```
 
 `zcash-ufvk` describes the UFVK of a Zcash account. Each seed has multiple accounts with different indexes. For index 0, `zcash-ufvk` should contain a BIP32 extended public key with path `M/44'/133'/0'` (transparent) and an Orchard FVK with path `M_orchard/32'/133'/0'` (Orchard).
+
+Wallets that shipped before `device-version` skip one unknown key only at the end of the map, so an export carries `device-version` or `bonsai-keys`, not both. The Vizor export carries `bonsai-keys` with the Mainnet key of receiver 0, so Vizor needs no key request before it shows a Quantum-Safe address.
 
 #### CDDL for Zcash PCZT
 

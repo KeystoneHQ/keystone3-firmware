@@ -4,7 +4,8 @@
 //! which decode it again at each step.
 
 use super::structs::DisplayPczt;
-use crate::common::utils::convert_c_char;
+use crate::common::{structs::SimpleResponse, types::PtrBytes, utils::convert_c_char};
+use crate::extract_array;
 use alloc::{
     format,
     string::{String, ToString},
@@ -20,7 +21,11 @@ use app_zcash_bonsai::{
     REPLY_CAPACITY,
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
-use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
+use cty::c_char;
+use keystore::algorithms::{
+    secp256k1::{get_private_key_by_seed, get_public_key_by_seed},
+    zcash::calculate_seed_fingerprint,
+};
 
 /// Whether a `zcash-pczt` payload is a Bonsai request rather than a PCZT.
 pub(super) fn handles(data: &[u8]) -> bool {
@@ -143,6 +148,33 @@ pub(super) fn sign(
     review(data, wallet, account)?
         .sign(seed, &mut SeedKeys(seed), &mut app_zcash::DeviceRng)
         .map_err(refused)
+}
+
+/// Derives the key the Vizor connect QR carries, receiver 0 of the device's account 0 on
+/// Mainnet, and returns the hex of its `ZBKR` key reply. Like [`sign`], it refuses a short
+/// seed.
+#[no_mangle]
+pub unsafe extern "C" fn derive_zcash_bonsai_connect_key(
+    seed: PtrBytes,
+    seed_len: u32,
+    short_seed: bool,
+) -> *mut SimpleResponse<c_char> {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    let reply = full_seed(short_seed).and_then(|()| {
+        let request = KeyRequest {
+            seed_fingerprint: calculate_seed_fingerprint(seed)
+                .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?,
+            network: Network::Main,
+            account: 0,
+            start: 0,
+            count: 1,
+        };
+        request.derive(seed).map_err(refused)
+    });
+    match reply {
+        Ok(reply) => SimpleResponse::success(convert_c_char(hex::encode(reply))).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
 }
 
 /// Refuses a Bonsai request over USB. See [`check`] for why.
@@ -321,11 +353,35 @@ mod tests {
     use super::*;
     use crate::common::{free::Free, utils::recover_c_char};
     use app_zcash_bonsai::KeyReply;
-    use keystore::algorithms::zcash::calculate_seed_fingerprint;
 
     /// A key request for the device's account shows its network and range, and is answered
     /// with that many keys. One for another account, over USB or from a short seed is
     /// refused.
+    /// The connect key is receiver 0 of account 0 on Mainnet, for the seed's own wallet. A
+    /// short seed gets none.
+    #[test]
+    fn derives_the_connect_key() {
+        let seed = [42; 32];
+        let response = unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, false) };
+        let reply = unsafe { recover_c_char((*response).data) };
+        let reply = KeyReply::decode(&hex::decode(reply).unwrap()).unwrap();
+        assert_eq!(
+            reply.seed_fingerprint,
+            calculate_seed_fingerprint(&seed).unwrap()
+        );
+        assert_eq!(
+            (
+                reply.network,
+                reply.account,
+                reply.start,
+                reply.public_keys.len()
+            ),
+            (Network::Main, 0, 0, 1)
+        );
+        let refused = unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, true) };
+        assert!(unsafe { (*refused).data.is_null() });
+    }
+
     #[test]
     fn answers_a_key_request_for_the_device_account() {
         let seed = [42; 32];

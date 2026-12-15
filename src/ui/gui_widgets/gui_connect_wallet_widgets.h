@@ -153,6 +153,8 @@ void GuiConnectShowRsaSetupasswordHintbox(void);
 void GuiConnectShowArSetupNotice(int32_t status);
 #else
 void GuiConnectShowRsaSetupasswordHintbox(void);
+void GuiConnectWalletZcashBonsaiKeyDeriving(void);
+void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret);
 #endif
 UREncodeResult *GuiGetNaboxData(void);
 #endif

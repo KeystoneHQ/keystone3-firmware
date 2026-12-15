@@ -13,12 +13,15 @@ use ur_registry::error::URError;
 use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_accounts::ZcashAccounts;
 
+/// Encodes the Zodl/Vizor connect QR. `bonsai_key`, when not null, is the hex of the
+/// account's `ZBKR` key reply, which takes the device version's place.
 #[no_mangle]
 pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     seed_fingerprint: PtrBytes,
     seed_fingerprint_len: u32,
     zcash_keys: Ptr<CSliceFFI<ZcashKey>>,
     device_version: PtrString,
+    bonsai_key: PtrString,
 ) -> *mut UREncodeResult {
     if seed_fingerprint_len != 32 {
         return UREncodeResult::from(URError::UrEncodeError(format!(
@@ -47,7 +50,15 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     } else {
         Some(recover_c_char(device_version))
     };
-    let result = generate_sync_ur(ufvks, seed_fingerprint, version.as_deref());
+    let bonsai_key = if bonsai_key.is_null() {
+        None
+    } else {
+        match hex::decode(recover_c_char(bonsai_key)) {
+            Ok(key) => Some(key),
+            Err(e) => return UREncodeResult::from(URError::UrEncodeError(e.to_string())).c_ptr(),
+        }
+    };
+    let result = generate_sync_ur(ufvks, seed_fingerprint, version.as_deref(), bonsai_key);
     match result.map(|v| v.try_into()) {
         Ok(v) => match v {
             Ok(data) => UREncodeResult::encode(

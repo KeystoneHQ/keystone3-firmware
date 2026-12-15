@@ -177,6 +177,33 @@ static void OpenQRCodeHandler(lv_event_t *e)
     WalletListItem_t *wallet = lv_event_get_user_data(e);
     g_connectWalletTileView.walletIndex = wallet->index;
     g_isCoinReselected = false;
+    // Vizor's QR carries a Bonsai key, which needs the seed. A short seed has none.
+    if (wallet->index == WALLET_LIST_VIZOR && GetCurrentAccountEntropyLen() >= 32 &&
+            GetZcashBonsaiKey(GetCurrentAccountIndex()) == NULL) {
+        g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
+        SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
+        static uint16_t sig = SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD;
+        SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+        return;
+    }
+    GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
+}
+
+/// Swaps the password box for the pending box while the Vizor key is derived.
+void GuiConnectWalletZcashBonsaiKeyDeriving(void)
+{
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
+    GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
+}
+
+/// Opens the Vizor QR once its key is derived, or shows the error over the wallet list.
+void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret)
+{
+    GuiPendingHintBoxRemove();
+    if (ret != SUCCESS_CODE) {
+        GuiCreateErrorCodeWindow(ret, NULL, NULL);
+        return;
+    }
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
@@ -370,7 +397,9 @@ UREncodeResult *GuiGetZecData(void)
     char firmwareVersion[32];
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
-    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion);
+    const char *bonsaiKey = g_connectWalletTileView.walletIndex == WALLET_LIST_VIZOR
+                            ? GetZcashBonsaiKey(GetCurrentAccountIndex()) : NULL;
+    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion, (char *)bonsaiKey);
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
@@ -893,6 +922,7 @@ void GuiConnectWalletRefresh(void)
 }
 void GuiConnectWalletDeInit(void)
 {
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
     GUI_DEL_OBJ(g_openMoreHintBox)
     GUI_DEL_OBJ(g_coinCont)
     GUI_DEL_OBJ(g_derivationPathCont)

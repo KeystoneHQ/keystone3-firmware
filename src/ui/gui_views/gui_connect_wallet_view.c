@@ -79,6 +79,31 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         GuiUpdatePendingHintBoxSubtitle(_("GeneratingRsaAddress"));
         break;
 #endif
+#ifdef CYPHERPUNK_VERSION
+    case SIG_VERIFY_PASSWORD_PASS:
+        if (param != NULL && *(uint16_t *)param == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            GuiLockScreenToHome();
+            return SUCCESS_CODE;
+        }
+        if (param == NULL || *(uint16_t *)param != SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD) {
+            return ERR_GUI_UNHANDLED;
+        }
+        GuiConnectWalletZcashBonsaiKeyDeriving();
+        break;
+    case SIG_VERIFY_PASSWORD_FAIL:
+        GuiLockScreenPassCode(false);
+        if (param != NULL && ((PasswordVerifyResult_t *)param)->signal == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            GuiLockScreenErrorCount(param);
+            return SUCCESS_CODE;
+        }
+        GuiConnectWalletPasswordErrorCount(param);
+        break;
+    case SIG_ZCASH_BONSAI_KEY_RESULT:
+        if (param != NULL && usLen == sizeof(int32_t)) {
+            GuiConnectWalletZcashBonsaiKeyResult(*(int32_t *)param);
+        }
+        break;
+#endif
     default:
         return ERR_GUI_UNHANDLED;
     }

@@ -10,6 +10,8 @@
 #define ZCASH_UFVK_MAX_LEN                  384
 #define ZCASH_UFVK_BUFFER_SIZE              (ZCASH_UFVK_MAX_LEN + 1)
 #define ZCASH_SFP_LEN                       32
+// Hex of the 82-byte ZBKR reply with the key of one Bonsai receiver.
+#define ZCASH_BONSAI_KEY_BUFFER_SIZE        (82 * 2 + 1)
 
 typedef enum {
     PASSCODE_TYPE_PIN,
@@ -52,6 +54,7 @@ typedef struct {
     uint8_t accountIndex;
     char ufvkCache[ZCASH_UFVK_BUFFER_SIZE];
     uint8_t seedFingerprint[ZCASH_SFP_LEN];
+    char bonsaiKey[ZCASH_BONSAI_KEY_BUFFER_SIZE];
 } ZcashUFVKCache_t;
 
 int32_t AccountManagerInit(void);
@@ -116,6 +119,8 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password);
 #ifdef CYPHERPUNK_VERSION
 int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
                         const uint8_t *prederivedCacheKey);
+int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password);
+const char *GetZcashBonsaiKey(uint8_t accountIndex);
 #endif
 #endif
 #endif

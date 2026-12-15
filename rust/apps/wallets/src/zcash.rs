@@ -1,6 +1,6 @@
 use alloc::string::{String, ToString};
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use app_utils::impl_public_struct;
 use ur_registry::{
@@ -16,10 +16,14 @@ impl_public_struct!(UFVKInfo {
     index: u32
 });
 
+/// Builds the connect export for `key_infos`. `bonsai_key` is the account's `ZBKR` key
+/// reply. Zcash wallets that shipped before the device version skip only one unknown key at
+/// the end of the map, so an export carries the device version or the key, not both.
 pub fn generate_sync_ur(
     key_infos: Vec<UFVKInfo>,
     seed_fingerprint: [u8; 32],
     device_version: Option<&str>,
+    bonsai_key: Option<Vec<u8>>,
 ) -> URResult<ZcashAccounts> {
     let keys = key_infos
         .iter()
@@ -32,7 +36,9 @@ pub fn generate_sync_ur(
         })
         .collect::<URResult<Vec<ZcashUnifiedFullViewingKey>>>()?;
     let mut accounts = ZcashAccounts::new(seed_fingerprint.to_vec(), keys);
-    if let Some(version) = device_version {
+    if let Some(key) = bonsai_key {
+        accounts.set_bonsai_keys(vec![key]);
+    } else if let Some(version) = device_version {
         accounts.set_device_version(version.to_string());
     }
     Ok(accounts)
@@ -60,7 +66,7 @@ mod tests {
             },
         ];
 
-        let result = generate_sync_ur(key_infos, seed_fingerprint, Some("1.2.3"));
+        let result = generate_sync_ur(key_infos.clone(), seed_fingerprint, Some("1.2.3"), None);
         assert!(result.is_ok());
 
         let accounts = result.unwrap();
@@ -68,5 +74,18 @@ mod tests {
         let decoded = ZcashAccounts::try_from(cbor).unwrap();
 
         assert_eq!(decoded.get_device_version(), Some("1.2.3".to_string()));
+
+        let accounts = generate_sync_ur(
+            key_infos,
+            seed_fingerprint,
+            Some("1.2.3"),
+            Some(vec![7; 82]),
+        )
+        .unwrap();
+        let cbor: Vec<u8> = accounts.try_into().unwrap();
+        let decoded = ZcashAccounts::try_from(cbor).unwrap();
+
+        assert_eq!(decoded.get_bonsai_keys(), vec![vec![7; 82]]);
+        assert_eq!(decoded.get_device_version(), None);
     }
 }

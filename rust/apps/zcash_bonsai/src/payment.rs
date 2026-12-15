@@ -1,6 +1,8 @@
 use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network};
 use address::{
-    unified::{self, pq_lookup, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem},
+    unified::{
+        self, pq_lookup, Container, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem,
+    },
     ToAddress, ZcashAddress,
 };
 use alloc::{
@@ -12,8 +14,8 @@ use alloc::{
 use core::convert::Infallible;
 use ff::PrimeField;
 use orchard::{
-    keys::{FullViewingKey, SpendAuthorizingKey, SpendingKey},
-    ValuePool,
+    keys::{FullViewingKey, IncomingViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
+    Address, ValuePool,
 };
 use pasta_curves::pallas;
 use primitives::transaction::pq::pczt::{self as section, SignerError};
@@ -68,11 +70,15 @@ pub struct ReviewedCoin {
     pub address: String,
     pub amount_zat: u64,
     pub memo: Option<String>,
-    /// Whether this output pays the same Bonsai receiver as a PQ input that the device
-    /// signs. Signing checks each such input's key against the seed before it signs
-    /// anything, so a payment that shows this wrongly can't be signed. Always false for an
-    /// input or a shielded output.
+    /// Whether this output is the user's own. A PQ output is when it pays the same Bonsai
+    /// receiver as a PQ input that the device signs. Signing checks each such input's key
+    /// against the seed before it signs anything, so a payment that shows this wrongly
+    /// can't be signed. A shielded output is when it pays an address of the account's
+    /// viewing key. Always false for an input.
     pub mine: bool,
+    /// Whether this shielded output pays an internal address of the account's viewing key,
+    /// which only the wallet's change uses. [`Review::total_zat`] leaves it out.
+    pub change: bool,
 }
 
 /// The funded spends and visible outputs of one shielded pool.
@@ -92,8 +98,8 @@ struct PendingSpend {
 
 /// What the device screen shows. Amounts and addresses come from the parsed coins. ZIP 374
 /// lets a signer show a Bonsai output as change only for a ZIP 333 change key, which
-/// ZIP 333 doesn't derive yet, so the wallet's change shows as an ordinary output, marked
-/// as the user's own when [`ReviewedCoin::mine`] holds.
+/// ZIP 333 doesn't derive yet, so the wallet's PQ change shows as an ordinary output,
+/// marked as the user's own when [`ReviewedCoin::mine`] holds.
 pub struct Review {
     pub network: Network,
     pub account: u32,
@@ -101,6 +107,7 @@ pub struct Review {
     pub outputs: Vec<ReviewedCoin>,
     pub orchard: ReviewedPool,
     pub ironwood: ReviewedPool,
+    /// The value of the outputs, less shielded change.
     pub total_zat: u64,
     pub fee_zat: u64,
 }
@@ -142,7 +149,14 @@ impl Request {
     /// Ownership of the inputs is checked when signing.
     /// Shielded spends must disclose their viewing key and note data. The device checks
     /// commitments and signatures offline. It cannot check chain membership.
-    pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
+    /// `ufvk` is the account's unified full viewing key, which the device stores. Only the
+    /// screen needs it, to mark shielded outputs to its Orchard addresses.
+    pub fn review(
+        self,
+        wallet: &[u8; 32],
+        ufvk: Option<&str>,
+        transport_capacity: usize,
+    ) -> Result<Reviewed, Error> {
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
@@ -184,6 +198,9 @@ impl Request {
         let mut ironwood = ReviewedPool::default();
         let mut pending = Vec::new();
         let mut spend_fvk = None;
+        let own = ufvk
+            .and_then(orchard_key)
+            .map(|fvk| (fvk.to_ivk(Scope::External), fvk.to_ivk(Scope::Internal)));
         for (pool, actions, rows) in [
             (ValuePool::Orchard, shielded.orchard, &mut orchard),
             (ValuePool::Ironwood, shielded.ironwood, &mut ironwood),
@@ -222,11 +239,20 @@ impl Request {
                 {
                     continue;
                 }
+                let owns = |ivk: &IncomingViewingKey| {
+                    Option::from(Address::from_raw_address_bytes(&action.recipient))
+                        .is_some_and(|address| ivk.diversifier_index(&address).is_some())
+                };
+                let (external, change) =
+                    own.as_ref().map_or((false, false), |(external, internal)| {
+                        (owns(external), owns(internal))
+                    });
                 rows.outputs.push(ReviewedCoin {
                     address: shown_address(action.user_address, action.recipient, network)?,
                     amount_zat: action.output_value.into_u64(),
                     memo,
-                    mine: false,
+                    mine: external || change,
+                    change,
                 });
             }
         }
@@ -303,6 +329,7 @@ impl Request {
                 ),
                 amount_zat: input.value().into_u64(),
                 mine: false,
+                change: false,
             });
         }
         for input in pq.inputs() {
@@ -311,6 +338,7 @@ impl Request {
                 address: pq_address(input.coin().commitment()),
                 amount_zat: input.coin().value().into_u64(),
                 mine: false,
+                change: false,
             });
         }
         let signed_receivers: Vec<&[u8; 32]> = pq
@@ -329,6 +357,7 @@ impl Request {
                 ),
                 amount_zat: out.value().into_u64(),
                 mine: false,
+                change: false,
             });
         }
         for output in pq.outputs() {
@@ -341,12 +370,14 @@ impl Request {
                 address: pq_address(coin.commitment()),
                 amount_zat: coin.value().into_u64(),
                 mine: signed_receivers.contains(&coin.commitment()),
+                change: false,
             });
         }
         let total_zat = outputs
             .iter()
             .chain(&orchard.outputs)
             .chain(&ironwood.outputs)
+            .filter(|coin| !coin.change)
             .try_fold(0u64, |sum, coin| sum.checked_add(coin.amount_zat))
             .ok_or(Error::Output)?;
         let review = Review {
@@ -492,6 +523,15 @@ impl Reviewed {
         }
         Ok(reply)
     }
+}
+
+/// The Orchard key of a unified full viewing key, which also views Ironwood.
+fn orchard_key(ufvk: &str) -> Option<FullViewingKey> {
+    let (_, _, ufvk) = unified::Ufvk::decode(ufvk).ok()?;
+    ufvk.items().into_iter().find_map(|item| match item {
+        unified::Fvk::Orchard(bytes) => FullViewingKey::from_bytes(&bytes),
+        _ => None,
+    })
 }
 
 /// What the screen shows for a shielded output's address: the address the wallet gave, or

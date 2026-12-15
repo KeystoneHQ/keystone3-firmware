@@ -173,8 +173,10 @@ fn spend_op_true(envelope: &[u8], index: usize) -> Vec<u8> {
 }
 
 /// The device shows the coins the payment spends, its outputs and its fee, and signs it.
-/// The wallet's change to key 0 shows as an ordinary output. The signature verifies when
-/// the reply comes back as a retry, which is then returned unchanged.
+/// The wallet's change to key 0 shows as an ordinary output, marked as the user's own
+/// because it pays the coin the device signs. The signature verifies when the reply comes
+/// back as a retry, which is then returned unchanged and no longer marks the change, since
+/// the device doesn't sign that coin again.
 #[test]
 fn signs_the_displayed_payment() {
     let reviewed = payment().review(&wallet(), 16384).unwrap();
@@ -188,6 +190,7 @@ fn signs_the_displayed_payment() {
         "tmLPctKo9j49rtCSKpwEBpLBeykiTGomGQs"
     );
     assert_eq!(review.outputs[0].amount_zat, 100_000);
+    assert!(!review.outputs[0].mine);
     let key = derive_regular_key(&seed(), Network::Test, 0, 0).unwrap();
     let commitment = single_key::commitment(ParameterSet::Bonsai, &key.public_key()).unwrap();
     let receiver = address::unified::pq_lookup::encode(
@@ -196,6 +199,7 @@ fn signs_the_displayed_payment() {
     );
     assert_eq!(review.outputs[1].address, receiver);
     assert_eq!(review.outputs[1].amount_zat, 3_850_000);
+    assert!(review.outputs[1].mine);
     assert_eq!(review.inputs.len(), 1);
     assert_eq!(review.inputs[0].address, receiver);
     assert_eq!(review.inputs[0].amount_zat, 4_000_000);
@@ -204,7 +208,34 @@ fn signs_the_displayed_payment() {
         envelope: signed.clone(),
         ..payment()
     };
+    let retried = retry.clone().review(&wallet(), signed.len()).unwrap();
+    assert!(!retried.review().outputs[1].mine);
     assert_eq!(sign(&retry, signed.len()), Ok(signed));
+}
+
+/// A PQ output to another receiver isn't marked as the user's own, even beside a coin the
+/// device signs, and a payment whose coins are already final marks nothing.
+#[test]
+fn marks_only_outputs_to_a_coin_the_device_signs() {
+    let commitment = *parse(ONE_COIN).pq_transparent().outputs()[0]
+        .txout()
+        .commitment();
+    let at = ONE_COIN
+        .windows(commitment.len())
+        .rposition(|bytes| bytes == commitment)
+        .unwrap();
+    let mut to_another = ONE_COIN.to_vec();
+    to_another[at] ^= 1;
+    let reviewed = request(&to_another, 1, false)
+        .review(&wallet(), REPLY_CAPACITY)
+        .unwrap();
+    let review = reviewed.review();
+    assert_ne!(review.outputs[1].address, review.inputs[0].address);
+    assert!(!review.outputs[1].mine);
+    let finalized = request(TWO_COINS_FINAL, 2, false)
+        .review(&wallet(), REPLY_CAPACITY)
+        .unwrap();
+    assert!(!finalized.review().outputs[0].mine);
 }
 
 /// The device signs a legacy coin through the firmware's keys beside a PQ coin, and

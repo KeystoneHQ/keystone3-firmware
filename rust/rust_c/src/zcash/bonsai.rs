@@ -97,7 +97,7 @@ pub(super) fn display(
                 false,
                 false,
                 None,
-                false,
+                output.mine,
             )
         })
         .collect();
@@ -358,7 +358,8 @@ mod tests {
     }
 
     /// A payment shows its network, the amount it sends, the fee, the coin it spends and
-    /// each output. Its signature leaves in the reply, and a short seed can't sign it.
+    /// each output, with the change to the spent coin's receiver marked as the user's own.
+    /// Its signature leaves in the reply, and a short seed can't sign it.
     #[test]
     fn shows_and_signs_a_payment() {
         let (seed, wallet) = payment_seed();
@@ -377,6 +378,9 @@ mod tests {
                 "0.04 ZEC"
             );
             assert_eq!((*transparent.to).size, 2);
+            assert!(!(*(*transparent.to).data).is_mine);
+            assert!((*(*transparent.to).data.add(1)).is_mine);
+            assert!(!(*(*transparent.to).data.add(1)).is_change);
             display.free();
         }
         let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();
@@ -398,6 +402,7 @@ mod tests {
                 .map(|_| app_zcash_bonsai::ReviewedCoin {
                     address: address.into(),
                     amount_zat: 1,
+                    mine: false,
                 })
                 .collect(),
             fee_zat: 10_000,

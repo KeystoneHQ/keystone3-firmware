@@ -59,11 +59,17 @@ pub struct Request {
 pub struct ReviewedCoin {
     pub address: String,
     pub amount_zat: u64,
+    /// Whether this output pays the same Bonsai receiver as a PQ input that the device
+    /// signs. Signing checks each such input's key against the seed before it signs
+    /// anything, so a payment that shows this wrongly can't be signed. Always false for an
+    /// input.
+    pub mine: bool,
 }
 
 /// What the device screen shows. Amounts and addresses come from the parsed coins. ZIP 374
 /// lets a signer show a Bonsai output as change only for a ZIP 333 change key, which
-/// ZIP 333 doesn't derive yet, so the wallet's change shows as an ordinary output.
+/// ZIP 333 doesn't derive yet, so the wallet's change shows as an ordinary output, marked
+/// as the user's own when [`ReviewedCoin::mine`] holds.
 pub struct Review {
     pub network: Network,
     pub account: u32,
@@ -221,14 +227,22 @@ impl Request {
                         .ok_or(Error::Key)?,
                 ),
                 amount_zat: input.value().into_u64(),
+                mine: false,
             });
         }
         for input in pq.inputs() {
             inputs.push(ReviewedCoin {
                 address: pq_address(input.coin().commitment()),
                 amount_zat: input.coin().value().into_u64(),
+                mine: false,
             });
         }
+        let signed_receivers: Vec<&[u8; 32]> = pq
+            .inputs()
+            .iter()
+            .filter(|input| waits(input))
+            .map(|input| input.coin().commitment())
+            .collect();
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
             outputs.push(ReviewedCoin {
@@ -237,6 +251,7 @@ impl Request {
                         .ok_or(Error::Output)?,
                 ),
                 amount_zat: out.value().into_u64(),
+                mine: false,
             });
         }
         for output in pq.outputs() {
@@ -247,6 +262,7 @@ impl Request {
             outputs.push(ReviewedCoin {
                 address: pq_address(coin.commitment()),
                 amount_zat: coin.value().into_u64(),
+                mine: signed_receivers.contains(&coin.commitment()),
             });
         }
         let review = Review {

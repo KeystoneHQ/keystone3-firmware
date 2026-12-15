@@ -218,7 +218,9 @@ signature or final script that doesn't verify, a legacy input that is already fi
 reply that wouldn't fit 64 KiB. The screen shows the network, the coins the payment spends,
 the amount, the fee and each output. ZIP 374 lets a signer show a Bonsai output as change
 only for a ZIP 333 change key, which ZIP 333 doesn't derive yet, so the wallet's change
-shows as an ordinary output.
+shows as an ordinary output. The screen tags an output "Mine" when it pays the same Bonsai
+receiver as a PQ input that waits for the device's signature, since signing checks that
+input's key against the seed.
 
 Once the seed is unlocked, the device checks the key of every PQ input that waits for a
 signature before it signs anything. It then signs each legacy input with its BIP 44 key and

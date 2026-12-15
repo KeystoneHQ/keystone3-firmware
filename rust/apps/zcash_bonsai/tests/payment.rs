@@ -316,8 +316,8 @@ const MIGRATION: &[u8] = include_bytes!("fixtures/orchard_to_ironwood.pczt");
 const LEGACY_IRONWOOD: &[u8] = include_bytes!("fixtures/legacy_ironwood.pczt");
 
 /// Review both halves of the payment, then verify every shielded signature on the reply.
-/// Outputs to the account's viewing key show as the user's own, and change stays out of
-/// the total.
+/// Outputs to the account's viewing key for the payment's network show as the user's own,
+/// and change stays out of the total.
 #[test]
 fn signs_shielded_and_mixed_payments() {
     use address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
@@ -329,8 +329,9 @@ fn signs_shielded_and_mixed_payments() {
         Revision::R0,
         vec![Uitem::Data(Fvk::Orchard(fvk.to_bytes()))],
     )
-    .unwrap()
-    .encode(&NetworkType::Test);
+    .unwrap();
+    let mainnet = ufvk.encode(&NetworkType::Main);
+    let ufvk = ufvk.encode(&NetworkType::Test);
     for (payment, spent, fee, shielded, transparent) in [
         (request(IRONWOOD, 0, false), 700_000, 10_000, 690_000, 0),
         (request(MIGRATION, 0, false), 0, 20_000, 580_000, 0),
@@ -419,6 +420,14 @@ fn signs_shielded_and_mixed_payments() {
             );
         }
     }
+    // Raw Orchard addresses don't name a network, so a Mainnet key of the same bytes marks
+    // nothing on a Testnet payment.
+    let reviewed = request(MIGRATION, 0, false)
+        .review(&wallet(), Some(&mainnet), REPLY_CAPACITY)
+        .unwrap();
+    let change = &reviewed.review().orchard.outputs[0];
+    assert!(!change.mine && !change.change);
+    assert_eq!(reviewed.review().total_zat, 680_000);
 }
 
 /// A migration signs the funded spend and a zero spend for Orchard change.

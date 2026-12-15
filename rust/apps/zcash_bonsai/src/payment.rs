@@ -150,7 +150,8 @@ impl Request {
     /// Shielded spends must disclose their viewing key and note data. The device checks
     /// commitments and signatures offline. It cannot check chain membership.
     /// `ufvk` is the account's unified full viewing key, which the device stores. Only the
-    /// screen needs it, to mark shielded outputs to its Orchard addresses.
+    /// screen needs it, to mark shielded outputs to its Orchard addresses. A key for another
+    /// network marks nothing.
     pub fn review(
         self,
         wallet: &[u8; 32],
@@ -199,7 +200,7 @@ impl Request {
         let mut pending = Vec::new();
         let mut spend_fvk = None;
         let own = ufvk
-            .and_then(orchard_key)
+            .and_then(|ufvk| orchard_key(ufvk, network))
             .map(|fvk| (fvk.to_ivk(Scope::External), fvk.to_ivk(Scope::Internal)));
         for (pool, actions, rows) in [
             (ValuePool::Orchard, shielded.orchard, &mut orchard),
@@ -525,9 +526,13 @@ impl Reviewed {
     }
 }
 
-/// The Orchard key of a unified full viewing key, which also views Ironwood.
-fn orchard_key(ufvk: &str) -> Option<FullViewingKey> {
-    let (_, _, ufvk) = unified::Ufvk::decode(ufvk).ok()?;
+/// The Orchard key of a unified full viewing key for `network`, which also views
+/// Ironwood. Raw Orchard addresses don't name a network, so the key must.
+fn orchard_key(ufvk: &str, network: NetworkType) -> Option<FullViewingKey> {
+    let (on, _, ufvk) = unified::Ufvk::decode(ufvk).ok()?;
+    if on != network {
+        return None;
+    }
     ufvk.items().into_iter().find_map(|item| match item {
         unified::Fvk::Orchard(bytes) => FullViewingKey::from_bytes(&bytes),
         _ => None,

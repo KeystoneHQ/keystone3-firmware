@@ -34,6 +34,7 @@ static void ForgetHandler(lv_event_t *e);
 static void CloseKeyBoardWidgetHandler(lv_event_t *e);
 static void GuiShowPasswordErrorHintBox(KeyboardWidget_t *keyboardWidget);
 static void LockDeviceHandler(lv_event_t *e);
+static void GuiHintBoxToLockSreen(void);
 static void CountDownHandler(lv_timer_t *timer);
 static void GuiCountDownTimerDestruct(KeyboardWidget_t *keyboardWidget);
 
@@ -559,8 +560,7 @@ static void LockDeviceHandler(lv_event_t *e)
     GuiHintBoxToLockSreen();
 }
 
-/// Locks the device after the password limit. Unlocking it returns to the home view.
-void GuiHintBoxToLockSreen(void)
+static void GuiHintBoxToLockSreen(void)
 {
     static uint16_t sig = SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS;
     GuiLockScreenUpdatePurpose(LOCK_SCREEN_PURPOSE_UNLOCK);

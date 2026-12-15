@@ -81,20 +81,6 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         break;
 #endif
 #ifdef CYPHERPUNK_VERSION
-    // The lock screen after a Bonsai key lockout unlocks to the home view.
-    case SIG_VERIFY_PASSWORD_PASS:
-        if (param != NULL && *(uint16_t *)param == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
-            GuiLockScreenToHome();
-            return SUCCESS_CODE;
-        }
-        return ERR_GUI_UNHANDLED;
-    case SIG_VERIFY_PASSWORD_FAIL:
-        if (param != NULL && ((PasswordVerifyResult_t *)param)->signal == SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
-            GuiLockScreenPassCode(false);
-            GuiLockScreenErrorCount(param);
-            return SUCCESS_CODE;
-        }
-        return ERR_GUI_UNHANDLED;
     case SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL:
         if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
             GuiConnectWalletZcashBonsaiKeyFailed(param);

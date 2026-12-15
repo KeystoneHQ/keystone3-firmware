@@ -16,7 +16,6 @@
 #include "drv_aw32001.h"
 #include "lv_i18n_api.h"
 #include "gui_model.h"
-#include "gui_keyboard_hintbox.h"
 
 int32_t GuiLockViewEventProcess(void *self, uint16_t usEvent, void *param, uint16_t usLen)
 {
@@ -118,10 +117,17 @@ int32_t GuiLockViewEventProcess(void *self, uint16_t usEvent, void *param, uint1
         GuiLockScreenSetNumKeyBoardMapDefault();
         break;
 #ifdef CYPHERPUNK_VERSION
-    case SIG_ZCASH_BONSAI_KEY_LOCKOUT:
+    case SIG_ZCASH_BONSAI_KEY_LOCKOUT: {
+        // The normal lock screen mode, so unlocking runs the usual unlock path.
+        static uint16_t sig = SIG_LOCK_VIEW_VERIFY_PIN;
         CloseUsb();
-        GuiHintBoxToLockSreen();
+        GuiLockScreenUpdatePurpose(LOCK_SCREEN_PURPOSE_UNLOCK);
+        GuiEmitSignal(SIG_LOCK_VIEW_SCREEN_ON_VERIFY, &sig, sizeof(sig));
+        if (GuiNeedFpRecognize()) {
+            FpRecognize(RECOGNIZE_UNLOCK);
+        }
         break;
+    }
 #endif
     default:
         return ERR_GUI_UNHANDLED;

@@ -18,6 +18,7 @@ members = [
     "apps/wallets",
     "apps/xrp",
     "apps/zcash",
+    "apps/zcash_bonsai",
     "apps/avalanche",
     "apps/iota",
     "apps/babylon",
@@ -51,6 +52,7 @@ app_utils = { path = "apps/utils" }
 app_wallets = { path = "apps/wallets" }
 app_xrp = { path = "apps/xrp" }
 app_zcash = { path = "apps/zcash", default-features = false}
+app_zcash_bonsai = { path = "apps/zcash_bonsai" }
 app_monero = { path = "apps/monero" }
 app_iota = { path = "apps/iota" }
 app_babylon = { path = "apps/babylon" }

@@ -2,6 +2,7 @@ on:
   pull_request:
     paths:
       - rust/apps/zcash/**
+      - rust/apps/zcash_bonsai/**
       - rust/zcash_vendor/**
       - rust/rust_c/src/zcash/**
       - rust/rust_c/src/common/ur.rs
@@ -33,6 +34,9 @@ jobs:
       - name: Run rust/apps/zcash
         run: cd rust/apps/zcash && cargo +$RUST_TOOLCHAIN llvm-cov  --fail-under-regions 69 --fail-under-functions 71 --fail-under-lines 76 --ignore-filename-regex 'keystore/*|utils/*|zcash_vendor/*'
 
+      - name: Run rust/apps/zcash_bonsai
+        run: cd rust/apps/zcash_bonsai && cargo +$RUST_TOOLCHAIN test
+
   # The rust_c Zcash FFI tests (batch validation, compact signatures-only
   # response) only build under the simulator feature set (the device feature
   # set has no host panic handler), and the simulator's screen-capture
@@ -54,3 +58,6 @@ jobs:
 
       - name: Run rust_c zcash tests
         run: cd rust && cargo +$RUST_TOOLCHAIN test -p rust_c --no-default-features --features simulator-cypherpunk --lib -- zcash common::ur
+
+      - name: Run rust_c zcash tests with Bonsai
+        run: cd rust && cargo +$RUST_TOOLCHAIN test -p rust_c --no-default-features --features simulator-cypherpunk,bonsai --lib -- zcash

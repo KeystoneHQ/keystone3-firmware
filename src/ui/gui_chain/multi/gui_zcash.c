@@ -95,6 +95,14 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->bonsai_network != NULL) {
+        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+    }
+    if (data->bonsai_keys != NULL) {
+        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        return;
+    }
+
     if (data->has_sapling) {
         last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
@@ -333,7 +341,8 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     return container;
 }
 
-PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
+/// Checks a Zcash request. `overUsb` says whether it came over USB, where Bonsai is refused.
+PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
 {
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
@@ -344,13 +353,15 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
 
     FreeCheckedPczt();
 #ifdef WEB3_VERSION
+    (void)overUsb;
     char *xpub = GetCurrentAccountPublicKey(XPUB_TYPE_ZEC_TRANSPARENT_LEGACY);
     return check_zcash_tx_multi_coins(data, xpub, sfp, zcash_account_index, mnemonicType == MNEMONIC_TYPE_SLIP39, &g_checkedPczt);
 #endif
 #ifdef CYPHERPUNK_VERSION
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), &g_checkedPczt);
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
+    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
 #endif
 }
 
@@ -367,12 +378,13 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
     uint8_t sfp[32] = {0};
     uint32_t zcashAccountIndex = 0;
     bool disabled = !IsZcashSupportedForCurrentMnemonic();
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     int ret = 0;
 
     do {
         ZcashCypherpunkSignFunc selectedSignFunc = unlimited ? unlimitedSignFunc : signFunc;
         if (disabled) {
-            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, seed, 0);
+            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed, seed, 0);
             CHECK_CHAIN_BREAK(encodeResult);
             break;
         }
@@ -387,7 +399,7 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
         }
 
         int len = GetMnemonicType() == MNEMONIC_TYPE_BIP39 ? sizeof(seed) : GetCurrentAccountEntropyLen();
-        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, seed, len);
+        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, seed, len);
         CHECK_CHAIN_BREAK(encodeResult);
     } while (0);
 

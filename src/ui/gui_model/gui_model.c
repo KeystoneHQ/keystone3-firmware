@@ -1958,7 +1958,7 @@ static int32_t ModelCheckTransaction(const void *inData, uint32_t inDataLen)
         UserDelay(100);
     }
 #endif
-    g_checkResult = CheckUrResult(viewType);
+    g_checkResult = CheckUrResult(viewType, false);
     if (g_checkResult != NULL && g_checkResult->error_code == 0) {
         GuiApiEmitSignal(SIG_TRANSACTION_CHECK_PASS, NULL, 0);
     } else {

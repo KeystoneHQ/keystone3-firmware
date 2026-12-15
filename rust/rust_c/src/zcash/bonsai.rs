@@ -261,8 +261,10 @@ impl LegacyKeys for SeedKeys<'_> {
     }
 
     fn sign(&mut self, path: &str, digest: [u8; 32]) -> Option<Vec<u8>> {
-        let key = get_private_key_by_seed(self.0, &path.to_string()).ok()?;
+        let mut key = get_private_key_by_seed(self.0, &path.to_string()).ok()?;
         let signature = Secp256k1::signing_only().sign_ecdsa(&Message::from_digest(digest), &key);
+        // secp256k1's `SecretKey` has no `Zeroize`, so wipe this copy by hand.
+        key.non_secure_erase();
         Some(signature.serialize_der().to_vec())
     }
 }

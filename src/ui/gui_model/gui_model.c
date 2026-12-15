@@ -1706,6 +1706,7 @@ static void ModelVerifyPassFailed(uint16_t *param)
         break;
 #ifdef CYPHERPUNK_VERSION
     case SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD:
+        ClearSecretCache();
         signal = SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL;
         g_passwordVerifyResult.errorCount = GetCurrentPasswordErrorCount();
         UnlimitedVibrate(g_passwordVerifyResult.errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX ?

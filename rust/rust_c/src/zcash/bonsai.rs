@@ -13,10 +13,11 @@ use alloc::{
 };
 use app_zcash::{
     errors::ZcashError,
-    pczt::structs::{ParsedFrom, ParsedPczt, ParsedTo, ParsedTransparent},
+    pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
 use app_zcash_bonsai::{
-    Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed, REPLY_CAPACITY,
+    Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed, ReviewedCoin, ReviewedPool,
+    REPLY_CAPACITY,
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
 use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
@@ -86,27 +87,34 @@ pub(super) fn display(
             )
         })
         .collect();
-    let to = review
-        .outputs
-        .iter()
-        .map(|output| {
-            ParsedTo::new(
-                output.address.clone(),
-                zec(output.amount_zat),
-                output.amount_zat,
-                false,
-                false,
-                None,
-                output.mine,
-            )
+    let to = |output: &ReviewedCoin| {
+        ParsedTo::new(
+            output.address.clone(),
+            zec(output.amount_zat),
+            output.amount_zat,
+            false,
+            false,
+            output.memo.clone(),
+            output.mine,
+        )
+    };
+    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty())
+        .then(|| ParsedTransparent::new(from, review.outputs.iter().map(to).collect()));
+    let shielded = |pool: &ReviewedPool| {
+        (!pool.inputs.is_empty() || !pool.outputs.is_empty()).then(|| {
+            let from = pool
+                .inputs
+                .iter()
+                .map(|&value| ParsedFrom::new(None, zec(value), value, false))
+                .collect();
+            ParsedOrchard::new(from, pool.outputs.iter().map(to).collect())
         })
-        .collect();
-    let sent = review.outputs.iter().map(|output| output.amount_zat).sum();
+    };
     let mut display = DisplayPczt::from(&ParsedPczt::new(
-        Some(ParsedTransparent::new(from, to)),
-        None,
-        None,
-        zec(sent),
+        transparent,
+        shielded(&review.orchard),
+        shielded(&review.ironwood),
+        zec(review.total_zat),
         zec(review.fee_zat),
         false,
     ));
@@ -133,7 +141,7 @@ pub(super) fn sign(
             .map_err(refused);
     }
     review(data, wallet, account)?
-        .sign(seed, &mut SeedKeys(seed))
+        .sign(seed, &mut SeedKeys(seed), &mut app_zcash::DeviceRng)
         .map_err(refused)
 }
 
@@ -179,33 +187,48 @@ fn review(data: &[u8], wallet: &[u8; 32], account: u32) -> Result<Reviewed, Zcas
 const MAX_HEIGHT: usize = 8191;
 /// The line height of the review font in the interface language with the tallest one.
 const LINE: usize = 30;
-/// The width that the review wraps an address or item value at.
+/// The width that the review wraps an address, memo or item value at.
 const ROW_WIDTH: usize = 360;
 
 /// An upper bound on the height of `review` in pixels, as `GuiZcashOverviewWithDataAndHeight`
 /// lays it out in any interface language. The network, amount and fee items are 62 px each,
-/// plus their value's lines when it wraps under the title, and 16 px apart. The
-/// transparent section follows.
+/// plus their value's lines when it wraps under the title, and 16 px apart. Each pool's
+/// section follows. An output's row wraps its address and then its memo, and a shielded
+/// input's shows `<shielded>` on one line.
 fn height(review: &Review) -> usize {
-    let sent = review.outputs.iter().map(|output| output.amount_zat).sum();
     let items: usize = [
         network_name(review.network).into(),
-        zec(sent),
+        zec(review.total_zat),
         zec(review.fee_zat),
     ]
     .iter()
     .map(|value| 16 + 62 + LINE * lines(value))
     .sum();
-    let rows = review.inputs.iter().chain(&review.outputs);
-    items + section(rows.map(|coin| lines(&coin.address)))
+    let output = |coin: &ReviewedCoin| {
+        let memo = coin.memo.as_ref();
+        lines(&coin.address) + memo.map_or(0, |memo| lines(&format!("Memo: {memo}")))
+    };
+    let transparent = review.inputs.iter().map(|coin| lines(&coin.address));
+    let shielded = |pool: &ReviewedPool| {
+        let inputs = pool.inputs.iter().map(|_| 1);
+        section(inputs.chain(pool.outputs.iter().map(output)))
+    };
+    items
+        + section(transparent.chain(review.outputs.iter().map(output)))
+        + shielded(&review.orchard)
+        + shielded(&review.ironwood)
 }
 
-/// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each. Its
-/// label sits 24 px below the item before it, then the From and To lists, each 24 px below
-/// with 16 px padding above and below and a 30 px title. A row is a 16 px margin and a 30 px
-/// line for its index and amount, above its wrapped text.
+/// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each, or
+/// 0 without rows, since the screen then leaves the pool out. Its label sits 24 px below the
+/// item before it, then the From and To lists, each 24 px below with 16 px padding above and
+/// below and a 30 px title. A row is a 16 px margin and a 30 px line for its index and
+/// amount, above its wrapped text.
 fn section(rows: impl Iterator<Item = usize>) -> usize {
     let rows: usize = rows.map(|lines| 16 + 30 + LINE * lines).sum();
+    if rows == 0 {
+        return 0;
+    }
     24 + LINE + 2 * (24 + 16 + 30 + 16) + rows
 }
 
@@ -389,27 +412,70 @@ mod tests {
         assert!(sign(&request, &wallet, 0, &seed, false, true).is_err());
     }
 
+    /// The QR review keeps the two shielded pools separate, including Orchard change.
+    #[test]
+    fn shows_and_signs_a_migration() {
+        let (seed, wallet) = payment_seed();
+        let envelope =
+            include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/orchard_to_ironwood.pczt");
+        let request = payment(envelope, 0, wallet);
+        assert!(check(&request, &wallet, 0, true, false).is_err());
+        check(&request, &wallet, 0, false, false).unwrap();
+        let display = display(&request, &wallet, 0).unwrap();
+        unsafe {
+            assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
+            assert_eq!(recover_c_char(display.total_transfer_value), "0.0068 ZEC");
+            assert_eq!(recover_c_char(display.fee_value), "0.0002 ZEC");
+            assert!(display.transparent.is_null());
+            let orchard = &*display.orchard;
+            assert_eq!((*orchard.from).size, 1);
+            assert_eq!(recover_c_char((*(*orchard.from).data).value), "0.007 ZEC");
+            assert_eq!((*orchard.to).size, 1);
+            assert_eq!(recover_c_char((*(*orchard.to).data).value), "0.001 ZEC");
+            let ironwood = &*display.ironwood;
+            assert_eq!((*ironwood.from).size, 0);
+            assert_eq!((*ironwood.to).size, 1);
+            let output = &*(*ironwood.to).data;
+            assert_eq!(recover_c_char(output.value), "0.0058 ZEC");
+            assert_eq!(recover_c_char(output.memo), "v7 payment");
+            assert!(!output.is_change && !output.is_mine);
+            display.free();
+        }
+        let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();
+        assert!(reply.len() > envelope.len());
+    }
+
     /// The screen lays out a review of 33 Mainnet PQ coins, and refuses one more. A line
-    /// break in a label's text starts a line.
+    /// break in a label's text starts a line, so a memo of 300 of them is refused too.
     #[test]
     fn refuses_a_review_too_long_for_the_screen() {
         let address = "tu1pdfndpydh8ld7a4jvaezadqzuwp9ggculldx35d5acr6anp2jh9yd8v9e5hqweswa7mmzv5jllz55mx5gshj42wq";
-        let review = |coins: usize| Review {
+        let coin = |memo: Option<String>| ReviewedCoin {
+            address: address.into(),
+            amount_zat: 1,
+            memo,
+            mine: false,
+        };
+        let review = |outputs: Vec<ReviewedCoin>, ironwood: Vec<ReviewedCoin>| Review {
             network: Network::Main,
             account: 0,
             inputs: vec![],
-            outputs: (0..coins)
-                .map(|_| app_zcash_bonsai::ReviewedCoin {
-                    address: address.into(),
-                    amount_zat: 1,
-                    mine: false,
-                })
-                .collect(),
+            total_zat: (outputs.len() + ironwood.len()) as u64,
+            outputs,
+            orchard: ReviewedPool::default(),
+            ironwood: ReviewedPool {
+                inputs: vec![],
+                outputs: ironwood,
+            },
             fee_zat: 10_000,
         };
-        assert!(height(&review(33)) <= MAX_HEIGHT);
-        assert!(height(&review(34)) > MAX_HEIGHT);
+        let coins = |count| (0..count).map(|_| coin(None)).collect();
+        assert!(height(&review(coins(33), vec![])) <= MAX_HEIGHT);
+        assert!(height(&review(coins(34), vec![])) > MAX_HEIGHT);
         assert_eq!(lines("a\n\rb\n"), 4);
+        let memo = |text: String| review(vec![], vec![coin(Some(text))]);
+        assert!(height(&memo("a ".repeat(256))) <= MAX_HEIGHT);
+        assert!(height(&memo("\n".repeat(300))) > MAX_HEIGHT);
     }
 
     #[test]

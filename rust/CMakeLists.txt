@@ -67,7 +67,7 @@ set(COPY_BINDINGS_TARGET
 # compile rust lib
 set(CARGO_FLAG --release -p rust_c --no-default-features)
 set(CARGO_FEATURES ${FEATURE})
-# -DBONSAI=ON adds Bonsai key export to a cypherpunk build. Release builds leave it off.
+# -DBONSAI=ON adds Bonsai key export and v7 payments to a cypherpunk build. Release builds leave it off.
 if(BONSAI)
     if(NOT FEATURE_VARIANT STREQUAL "cypherpunk")
         message(FATAL_ERROR "BONSAI needs a cypherpunk build")

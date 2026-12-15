@@ -1,7 +1,6 @@
-//! Bonsai keys and payments for Zcash post-quantum transparent receivers. A wallet asks the
-//! device for the public keys of its receivers, or to sign a payment, in a `zcash-pczt` UR.
-//! The device derives its keys from its seed as the wallet does under ZIP 333, and signs a
-//! ZIP 374 PCZT v3. Both ZIPs are still drafts.
+//! Bonsai receiver keys and v7 payments over the Zcash QR flow. Keys use ZIP 333.
+//! Payments use ZIP 374 PCZT v3 and can include legacy transparent, Bonsai,
+//! Orchard and Ironwood inputs and outputs.
 #![no_std]
 
 extern crate alloc;
@@ -10,7 +9,9 @@ mod keys;
 mod payment;
 
 pub use keys::{KeyReply, KeyRequest};
-pub use payment::{LegacyKey, LegacyKeys, Request, Review, Reviewed, ReviewedCoin, REPLY_CAPACITY};
+pub use payment::{
+    LegacyKey, LegacyKeys, Request, Review, Reviewed, ReviewedCoin, ReviewedPool, REPLY_CAPACITY,
+};
 
 use alloc::vec::Vec;
 use bonsai::{params::N, KeyMode, SigningKey};

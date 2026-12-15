@@ -6,9 +6,13 @@ edition = "2021"
 [dependencies]
 address = { package = "zakura-address", version = "=7.0.0-alpha.8", default-features = false }
 bonsai = { package = "zpq-blake2-160", version = "=0.4.0-rc.3", default-features = false, features = ["sign"] }
+ff = { version = "0.14", default-features = false }
+orchard = { version = "0.16", default-features = false, features = ["zeroize"] }
+pasta_curves = { version = "0.6", default-features = false }
 postcard = { version = "1.0.3", default-features = false, features = ["alloc"] }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2"] }
 protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false }
+rand_core = { version = "0.10", default-features = false }
 serde = { workspace = true }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }
 wallet-pczt = { package = "zakura-pczt", version = "=0.2.0-alpha.1", default-features = false, features = ["v3-signer"] }
@@ -18,4 +22,5 @@ zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 [dev-dependencies]
 bitcoin = { workspace = true, features = ["std"] }
 hex = { workspace = true }
+rand_chacha = { version = "0.10", default-features = false }
 zcash_script = { package = "zakura-zcash-script", version = "=0.0.4-alpha.8", default-features = false }

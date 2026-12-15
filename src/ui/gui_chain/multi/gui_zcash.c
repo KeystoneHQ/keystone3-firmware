@@ -316,8 +316,11 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         if (to->data[i].memo != NULL && strnlen(to->data[i].memo, MAX_MEMO_LENGTH) > 0) {
             char *memo = (char *)SRAM_MALLOC(MAX_MEMO_LENGTH);
             snprintf_s(memo, MAX_MEMO_LENGTH, "Memo: %s", to->data[i].memo);
-            lv_obj_t *memoLabel = GuiCreateIllustrateLabel(innerContainer, memo);
+            lv_obj_t *memoLabel = GuiCreateLabelWithFont(innerContainer, memo,
+                                  GetTransactionValueFont(memo, g_defIllustrateFont, &openSansEnIllustrate));
             SRAM_FREE(memo);
+            lv_obj_set_width(memoLabel, 360);
+            lv_label_set_long_mode(memoLabel, LV_LABEL_LONG_WRAP);
             lv_obj_align(memoLabel, LV_ALIGN_TOP_LEFT, 0, innerHeight);
             lv_obj_set_style_text_color(memoLabel, WHITE_COLOR, LV_PART_MAIN);
             lv_obj_set_style_text_opa(memoLabel, LV_OPA_56, LV_PART_MAIN);

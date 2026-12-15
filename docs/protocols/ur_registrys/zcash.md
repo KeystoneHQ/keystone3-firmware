@@ -232,8 +232,10 @@ the wallet. It groups spends and outputs by pool. Shielded outputs show the chec
 address or a unified address for the receiver, and any recovered memo. The device
 refuses a memo unless it's text of printable ASCII and line feeds, since the review
 fonts can't draw other characters. Zero outputs without a memo or user address are
-hidden. The device doesn't infer change from wallet labels. Offline review doesn't
-verify proofs or chain membership.
+hidden. The device doesn't infer change from wallet labels. It tags a PQ output "Mine"
+when it pays the same Bonsai receiver as a PQ input that waits for the device's
+signature, since signing checks that input's key against the seed. Offline review
+doesn't verify proofs or chain membership.
 
 After unlock the device matches the shielded viewing key and each waiting PQ key to
 the seed and account. It signs each missing Orchard and Ironwood spend authorization

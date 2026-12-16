@@ -1012,8 +1012,9 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
         memcpy_s(g_zcashTestnetSfp[accountIndex], ZCASH_SFP_LEN,
                  g_zcashUFVKcache.seedFingerprint, ZCASH_SFP_LEN);
         // The Testnet QR carries a Testnet Bonsai key, so derive it while the seed is here.
+        // A passphrase wallet gets none, as on Mainnet.
         memset_s(g_zcashTestnetBonsaiKey[accountIndex], ZCASH_BONSAI_KEY_BUFFER_SIZE, '\0', ZCASH_BONSAI_KEY_BUFFER_SIZE);
-        if (GetCurrentAccountEntropyLen() >= 32) {
+        if (GetCurrentAccountEntropyLen() >= 32 && !GetIsTempAccount()) {
             SimpleResponse_c_char *keyResponse = derive_zcash_bonsai_connect_key(
                     seed, GetCurrentAccountSeedLen(), true);
             if (keyResponse != NULL) {

@@ -121,6 +121,7 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
                         const uint8_t *prederivedCacheKey);
 int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password);
 const char *GetZcashBonsaiKey(uint8_t accountIndex);
+const char *GetZcashTestnetBonsaiKey(uint8_t accountIndex);
 int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password);
 int32_t GetZcashTestnetUFVK(uint8_t accountIndex, char* outUFVK);
 #endif

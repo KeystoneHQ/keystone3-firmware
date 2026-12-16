@@ -470,7 +470,8 @@ UREncodeResult *GuiGetZecData(void)
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
     urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion,
-                                           (char *)GetZcashBonsaiKey(GetCurrentAccountIndex()));
+                                           (char *)(g_zcashTestnet ? GetZcashTestnetBonsaiKey(accountIndex)
+                                                   : GetZcashBonsaiKey(accountIndex)));
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));

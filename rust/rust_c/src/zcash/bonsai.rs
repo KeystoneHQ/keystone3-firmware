@@ -151,20 +151,25 @@ pub(super) fn sign(
 }
 
 /// Derives the key the Zcash connect QR carries, receiver 0 of the device's account 0 on
-/// Mainnet, and returns the hex of its `ZBKR` key reply. Like [`sign`], it refuses a short
-/// seed.
+/// Mainnet, or on Testnet when `testnet` is set, and returns the hex of its `ZBKR` key
+/// reply. Like [`sign`], it refuses a short seed.
 #[no_mangle]
 pub unsafe extern "C" fn derive_zcash_bonsai_connect_key(
     seed: PtrBytes,
     seed_len: u32,
     short_seed: bool,
+    testnet: bool,
 ) -> *mut SimpleResponse<c_char> {
     let seed = extract_array!(seed, u8, seed_len as usize);
     let reply = full_seed(short_seed).and_then(|()| {
         let request = KeyRequest {
             seed_fingerprint: calculate_seed_fingerprint(seed)
                 .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?,
-            network: Network::Main,
+            network: if testnet {
+                Network::Test
+            } else {
+                Network::Main
+            },
             account: 0,
             start: 0,
             count: 1,
@@ -362,7 +367,8 @@ mod tests {
     #[test]
     fn derives_the_connect_key() {
         let seed = [42; 32];
-        let response = unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, false) };
+        let response =
+            unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, false, false) };
         let reply = unsafe { recover_c_char((*response).data) };
         let reply = KeyReply::decode(&hex::decode(reply).unwrap()).unwrap();
         assert_eq!(
@@ -378,7 +384,8 @@ mod tests {
             ),
             (Network::Main, 0, 0, 1)
         );
-        let refused = unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, true) };
+        let refused =
+            unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, true, false) };
         assert!(unsafe { (*refused).data.is_null() });
     }
 

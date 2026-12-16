@@ -79,10 +79,9 @@ pub struct ReviewedCoin {
     /// Whether this output is the wallet's change, which [`Review::total_zat`] leaves out. A
     /// shielded output is when it pays an internal address of the account's viewing key. A
     /// PQ output is when it pays the same Bonsai receiver as a PQ input at external key 0
-    /// that the device signs. ZIP 333's initial restrictions have a wallet pay PQ change to
-    /// an issued external key of the account it spends from, and recommend issuing only key
-    /// 0, so that's the only key the device recognizes change at. As with
-    /// [`ReviewedCoin::mine`], signing checks that input's key against the seed first.
+    /// that the device signs, since ZIP 333's initial restrictions send PQ change to key 0
+    /// of an account the payment spends from. As with [`ReviewedCoin::mine`], signing checks
+    /// that input's key against the seed first.
     pub change: bool,
 }
 

@@ -223,8 +223,9 @@ fn signs_the_displayed_payment() {
 
 /// A PQ output to another receiver isn't marked as the user's own or as change, even beside
 /// a coin the device signs, and a payment whose coins are already final marks nothing.
-/// The device recognizes change at key 0 only, so an output to a coin the wallet says is
-/// at another key shows as the user's own, not as change, and counts in the total.
+/// ZIP 333's initial restrictions send PQ change to key 0 only, so an output to a coin the
+/// wallet says is at another key shows as the user's own, not as change, and counts in the
+/// total.
 #[test]
 fn marks_only_outputs_to_a_coin_the_device_signs() {
     let commitment = *parse(ONE_COIN).pq_transparent().outputs()[0]

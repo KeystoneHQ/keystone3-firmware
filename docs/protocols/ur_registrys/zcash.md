@@ -237,9 +237,10 @@ It checks each shielded output's receiver against the account's stored viewing k
 shows one to an internal address as change and one to any of its addresses as the
 user's own. It tags a PQ output "Mine" when it pays the same Bonsai receiver as a PQ
 input that waits for the device's signature, since signing checks that input's key
-against the seed. When that input is at external key 0, where ZIP 333's initial
-restrictions send PQ change, the output shows as change with its address. Offline review
-doesn't verify proofs or chain membership.
+against the seed. When that input is at external key 0, the only key ZIP 333's initial
+restrictions recommend a wallet issue, the output is tagged change instead, keeps its
+address and stays out of the total. Offline review doesn't verify proofs or chain
+membership.
 
 After unlock the device matches the shielded viewing key and each waiting PQ key to
 the seed and account. It signs each missing Orchard and Ironwood spend authorization

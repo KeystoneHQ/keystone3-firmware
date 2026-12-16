@@ -1,5 +1,5 @@
-
-pub(crate) struct DeviceRng;
+/// Supplies Keystone randomness to the Orchard signers.
+pub struct DeviceRng;
 
 impl rand_core_010::TryRng for DeviceRng {
     type Error = core::convert::Infallible;

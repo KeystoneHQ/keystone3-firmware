@@ -42,7 +42,9 @@ typedef struct {
     lv_obj_t *next;
 } GuiPagedMessageState_t;
 
-static const lv_font_t *GetTransactionValueFont(const char *value, const lv_font_t *localized, const lv_font_t *latin)
+// Picks `latin` for ASCII text, since the localized fonts lack some ASCII glyphs such as '"',
+// and `localized` otherwise.
+const lv_font_t *GetTransactionValueFont(const char *value, const lv_font_t *localized, const lv_font_t *latin)
 {
     for (const unsigned char *p = (const unsigned char *)value; *p != '\0'; p++) {
         if (*p >= 0x80) return localized;

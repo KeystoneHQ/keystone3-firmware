@@ -25,6 +25,7 @@ lv_obj_t *CreateTransactionContentContainer(lv_obj_t *parent, uint16_t w, uint16
 lv_obj_t* CreateRelativeTransactionContentContainer(lv_obj_t *parent, uint16_t w, uint16_t h, lv_obj_t *last_view);
 lv_obj_t *CreateTransactionItemView(lv_obj_t *parent, const char* title, const char* value, lv_obj_t *lastView);
 lv_obj_t *CreateTransactionItemViewWithWidth(lv_obj_t *parent, const char* title, const char* value, lv_obj_t *lastView, uint16_t width);
+const lv_font_t *GetTransactionValueFont(const char *value, const lv_font_t *localized, const lv_font_t *latin);
 const lv_font_t *GetOverviewAmountFont(const char *value);
 lv_obj_t *CreateTransactionItemViewWithHint(lv_obj_t *parent, const char* title, const char* value, lv_obj_t *lastView, const char* hint);
 lv_obj_t *CreateTransactionItemViewWithHintAndWidth(lv_obj_t *parent, const char* title, const char* value, lv_obj_t *lastView, const char* hint, uint16_t width);

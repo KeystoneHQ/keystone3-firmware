@@ -271,18 +271,22 @@ static void GotoFailPage(StatusEnum error_code, const char *error_message)
 
 static bool IsRequestAllowed(uint32_t requestID)
 {
+#ifdef CYPHERPUNK_VERSION
+    // Bonsai signs only QR requests. The review picks its QR or USB signer from the request ID
+    // and reads REQUEST_ID_IDLE as QR, so a USB request can't use it.
+    if (requestID == REQUEST_ID_IDLE) {
+        const char *data = "Request ID 0xFFFF is reserved";
+        BasicHandlerFunc(data, strlen(data), requestID, PRS_PARSING_DISALLOWED);
+        return false;
+    }
+#endif
     if (g_requestID != REQUEST_ID_IDLE) {
         const char *data = "Previous request is not finished";
         StatusEnum status = PRS_PARSING_DISALLOWED;
         if (GuiCheckIfViewOpened(&g_keyDerivationRequestView)) {
             data = "Waiting for user approval";
         }
-        // Keep a Zcash reply's request held while it sends. See `StartURResultSend`.
-        if (g_urResultSend.active) {
-            BasicHandlerFunc(data, strlen(data), requestID, status);
-        } else {
-            HandleURResultViaUSBFunc(data, strlen(data), requestID, status);
-        }
+        BasicHandlerFunc(data, strlen(data), requestID, status);
         return false;
     }
 
@@ -406,7 +410,7 @@ void ProcessURService(EAPDURequestPayload_t *payload)
         }
 
         HandleDefaultViewType(urResult, NULL, urViewType, false);
-        checkResult = CheckUrResult(urViewType.viewType);
+        checkResult = CheckUrResult(urViewType.viewType, true);
         HandleCheckResult(checkResult, urViewType);
     } while (0);
 

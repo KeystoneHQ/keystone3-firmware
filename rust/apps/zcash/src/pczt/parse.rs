@@ -390,8 +390,8 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     pczt: &Pczt,
 ) -> Result<ParsedPczt, ZcashError> {
-    super::validate_supported_pczt(pczt)?;
     reject_unsupported_pczt(pczt)?;
+    super::validate_supported_pczt(pczt)?;
 
     let mut parsed_transparent = None;
 

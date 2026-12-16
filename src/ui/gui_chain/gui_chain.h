@@ -193,7 +193,7 @@ typedef UREncodeResult *(*SignFn)(void *data, PtrBytes seed, uint32_t seed_len);
 
 GuiRemapViewType ViewTypeReMap(uint8_t viewType);
 GuiChainCoinType ViewTypeToChainTypeSwitch(uint8_t viewType);
-PtrT_TransactionCheckResult CheckUrResult(uint8_t viewType);
+PtrT_TransactionCheckResult CheckUrResult(uint8_t viewType, bool overUsb);
 GenerateUR GetUrGenerator(ViewType viewType);
 GenerateUR GetSingleUrGenerator(ViewType viewType);
 bool CheckViewTypeIsAllow(uint8_t viewType);

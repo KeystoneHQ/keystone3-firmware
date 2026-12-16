@@ -159,12 +159,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
             Err(e) => TransactionCheckResult::from(e).c_ptr(),
         };
     }
-    match app_zcash::check_pczt_for_account(
-        &data,
-        &ufvks,
-        seed_fingerprint,
-        account_index,
-    ) {
+    match app_zcash::check_pczt_for_account(&data, &ufvks, seed_fingerprint, account_index) {
         Ok((normalized, network)) => {
             *checked_pczt = ZcashCheckedPczt::new(normalized)
                 .with_network(network)

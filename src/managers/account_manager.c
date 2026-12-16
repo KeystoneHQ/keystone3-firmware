@@ -43,7 +43,9 @@ static ZcashUFVKCache_t g_zcashUFVKcache = {.accountIndex = ACCOUNT_INDEX_LOGOUT
 // wallet is deleted.
 static uint8_t g_zcashTestnetSfp[3][ZCASH_SFP_LEN] = {0};
 static char g_zcashTestnetUFVK[3][ZCASH_UFVK_BUFFER_SIZE] = {0};
-// Each wallet's Testnet Bonsai connect key (ZBKR hex), derived with its Testnet UFVK.
+// Hex of a 40-byte Bonsai public key, plus the NUL.
+#define ZCASH_BONSAI_KEY_BUFFER_SIZE 81
+// Each wallet's Testnet Bonsai connect key, derived with its Testnet UFVK.
 static char g_zcashTestnetBonsaiKey[3][ZCASH_BONSAI_KEY_BUFFER_SIZE] = {0};
 static void ClearZcashTestnetUFVK(uint8_t accountIndex);
 #endif
@@ -905,8 +907,6 @@ static void ClearZcashUFVK()
     memset_s(g_zcashUFVKcache.ufvkCache, sizeof(g_zcashUFVKcache.ufvkCache), '\0', sizeof(g_zcashUFVKcache.ufvkCache));
     memset_s(g_zcashUFVKcache.seedFingerprint, sizeof(g_zcashUFVKcache.seedFingerprint),
              0, sizeof(g_zcashUFVKcache.seedFingerprint));
-    memset_s(g_zcashUFVKcache.bonsaiKey, sizeof(g_zcashUFVKcache.bonsaiKey),
-             '\0', sizeof(g_zcashUFVKcache.bonsaiKey));
 }
 
 #ifdef CYPHERPUNK_VERSION
@@ -1015,7 +1015,7 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
         memset_s(g_zcashTestnetBonsaiKey[accountIndex], ZCASH_BONSAI_KEY_BUFFER_SIZE, '\0', ZCASH_BONSAI_KEY_BUFFER_SIZE);
         if (GetCurrentAccountEntropyLen() >= 32) {
             SimpleResponse_c_char *keyResponse = derive_zcash_bonsai_connect_key(
-                    seed, GetCurrentAccountSeedLen(), false, true);
+                    seed, GetCurrentAccountSeedLen(), true);
             if (keyResponse != NULL) {
                 if (keyResponse->error_code == SUCCESS_CODE && keyResponse->data != NULL) {
                     strcpy_s(g_zcashTestnetBonsaiKey[accountIndex], ZCASH_BONSAI_KEY_BUFFER_SIZE, keyResponse->data);
@@ -1136,6 +1136,10 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 
         SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
+        // Without the key the connect QR only leaves it out, so a failure doesn't stop the unlock.
+        if (BackfillCurrentZcashBonsaiKey(accountIndex, password) != SUCCESS_CODE) {
+            printf("zcash bonsai key backfill failed\r\n");
+        }
         ret = SUCCESS_CODE;
     } while (0);
 
@@ -1151,43 +1155,6 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
     }
 
     return ret;
-}
-
-/// Derives the key the Zcash connect QR carries from the seed `password` unlocks, and
-/// caches it with the account's UFVK until the next unlock. Fails for a short seed.
-int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password)
-{
-    ASSERT(accountIndex <= 2);
-    if (g_zcashUFVKcache.accountIndex != accountIndex) {
-        return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
-    }
-    uint8_t seed[SEED_LEN] = {0};
-    int32_t ret = GetAccountSeed(accountIndex, seed, password);
-    if (ret != SUCCESS_CODE) {
-        CLEAR_ARRAY(seed);
-        return ret;
-    }
-    SimpleResponse_c_char *response = derive_zcash_bonsai_connect_key(
-                                          seed, GetCurrentAccountSeedLen(), GetCurrentAccountEntropyLen() < 32, false);
-    CLEAR_ARRAY(seed);
-    if (response == NULL) {
-        return ERR_GENERAL_FAIL;
-    }
-    ret = response->error_code;
-    if (ret == SUCCESS_CODE) {
-        strcpy_s(g_zcashUFVKcache.bonsaiKey, sizeof(g_zcashUFVKcache.bonsaiKey), response->data);
-    }
-    free_simple_response_c_char(response);
-    return ret;
-}
-
-/// The cached Zcash connect QR key of `accountIndex`, or NULL before SetupZcashBonsaiKey.
-const char *GetZcashBonsaiKey(uint8_t accountIndex)
-{
-    if (g_zcashUFVKcache.accountIndex != accountIndex || g_zcashUFVKcache.bonsaiKey[0] == '\0') {
-        return NULL;
-    }
-    return g_zcashUFVKcache.bonsaiKey;
 }
 
 /// The Testnet Bonsai connect key of `accountIndex`, or NULL when Testnet is off, the seed

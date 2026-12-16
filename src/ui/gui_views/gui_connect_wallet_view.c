@@ -5,7 +5,6 @@
 #include "gui_connect_wallet_widgets.h"
 #include "gui_pending_hintbox.h"
 #include "gui_lock_widgets.h"
-#include "gui_model.h"
 #ifdef WEB3_VERSION
 #include "rsa.h"
 #endif
@@ -82,15 +81,20 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         break;
 #endif
 #ifdef CYPHERPUNK_VERSION
-    case SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL:
-        if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
-            GuiConnectWalletZcashBonsaiKeyFailed(param);
+    // From the lock screen the Testnet attempt limit opens. Unlocking goes home.
+    case SIG_VERIFY_PASSWORD_FAIL:
+        if (param == NULL || usLen != sizeof(PasswordVerifyResult_t) ||
+                ((PasswordVerifyResult_t *)param)->signal != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            return ERR_GUI_UNHANDLED;
         }
+        GuiLockScreenPassCode(false);
+        GuiLockScreenErrorCount(param);
         break;
-    case SIG_ZCASH_BONSAI_KEY_RESULT:
-        if (param != NULL && usLen == sizeof(int32_t)) {
-            GuiConnectWalletZcashBonsaiKeyResult(*(int32_t *)param);
+    case SIG_VERIFY_PASSWORD_PASS:
+        if (param == NULL || usLen < sizeof(uint16_t) || *(uint16_t *)param != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            return ERR_GUI_UNHANDLED;
         }
+        GuiLockScreenToHome();
         break;
     case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL:
         if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {

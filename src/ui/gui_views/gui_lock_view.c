@@ -116,19 +116,6 @@ int32_t GuiLockViewEventProcess(void *self, uint16_t usEvent, void *param, uint1
     case SIG_SET_NUM_KEYBOARD_MAP_DEFAULT:
         GuiLockScreenSetNumKeyBoardMapDefault();
         break;
-#ifdef CYPHERPUNK_VERSION
-    case SIG_ZCASH_BONSAI_KEY_LOCKOUT: {
-        // The normal lock screen mode, so unlocking runs the usual unlock path.
-        static uint16_t sig = SIG_LOCK_VIEW_VERIFY_PIN;
-        CloseUsb();
-        GuiLockScreenUpdatePurpose(LOCK_SCREEN_PURPOSE_UNLOCK);
-        GuiEmitSignal(SIG_LOCK_VIEW_SCREEN_ON_VERIFY, &sig, sizeof(sig));
-        if (GuiNeedFpRecognize()) {
-            FpRecognize(RECOGNIZE_UNLOCK);
-        }
-        break;
-    }
-#endif
     default:
         return ERR_GUI_UNHANDLED;
     }

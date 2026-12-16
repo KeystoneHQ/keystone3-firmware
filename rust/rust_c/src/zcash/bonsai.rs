@@ -17,15 +17,12 @@ use app_zcash::{
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
 use app_zcash_bonsai::{
-    Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed, ReviewedCoin, ReviewedPool,
-    REPLY_CAPACITY,
+    derive_regular_key, Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed,
+    ReviewedCoin, ReviewedPool, REPLY_CAPACITY,
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
 use cty::c_char;
-use keystore::algorithms::{
-    secp256k1::{get_private_key_by_seed, get_public_key_by_seed},
-    zcash::calculate_seed_fingerprint,
-};
+use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
 
 /// Whether a `zcash-pczt` payload is a Bonsai request rather than a PCZT.
 pub(super) fn handles(data: &[u8]) -> bool {
@@ -150,34 +147,32 @@ pub(super) fn sign(
         .map_err(refused)
 }
 
-/// Derives the key the Zcash connect QR carries, receiver 0 of the device's account 0 on
-/// Mainnet, or on Testnet when `testnet` is set, and returns the hex of its `ZBKR` key
-/// reply. Like [`sign`], it refuses a short seed.
+/// Derives the public key of Bonsai receiver 0 of account 0, on Testnet when `testnet` is
+/// set and on Mainnet otherwise, and returns its hex for the Zodl and Vizor connect QRs. The
+/// device stores the Mainnet key with the account's public info and derives the Testnet key
+/// when Testnet is turned on, only for a seed with 256 bits of entropy. A wiped (all-zero)
+/// seed is refused.
 #[no_mangle]
 pub unsafe extern "C" fn derive_zcash_bonsai_connect_key(
     seed: PtrBytes,
     seed_len: u32,
-    short_seed: bool,
     testnet: bool,
 ) -> *mut SimpleResponse<c_char> {
     let seed = extract_array!(seed, u8, seed_len as usize);
-    let reply = full_seed(short_seed).and_then(|()| {
-        let request = KeyRequest {
-            seed_fingerprint: calculate_seed_fingerprint(seed)
-                .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?,
-            network: if testnet {
-                Network::Test
-            } else {
-                Network::Main
-            },
-            account: 0,
-            start: 0,
-            count: 1,
-        };
-        request.derive(seed).map_err(refused)
-    });
-    match reply {
-        Ok(reply) => SimpleResponse::success(convert_c_char(hex::encode(reply))).simple_c_ptr(),
+    let network = if testnet {
+        Network::Test
+    } else {
+        Network::Main
+    };
+    let key = if seed.iter().all(|b| *b == 0) {
+        Err(ZcashError::InvalidDataError("the seed was wiped".into()))
+    } else {
+        derive_regular_key(seed, network, 0, 0).map_err(refused)
+    };
+    match key {
+        Ok(key) => {
+            SimpleResponse::success(convert_c_char(hex::encode(key.public_key()))).simple_c_ptr()
+        }
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
     }
 }
@@ -358,37 +353,35 @@ mod tests {
     use super::*;
     use crate::common::{free::Free, utils::recover_c_char};
     use app_zcash_bonsai::KeyReply;
+    use keystore::algorithms::zcash::calculate_seed_fingerprint;
+
+    /// The connect key is the key a key request gets for receiver 0 of account 0 on the same
+    /// network, so the key in the QR matches what the device signs for. A wiped seed gets none.
+    #[test]
+    fn derives_the_connect_key() {
+        let seed = [42; 32];
+        for (network, testnet) in [(Network::Main, false), (Network::Test, true)] {
+            let response =
+                unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, testnet) };
+            let key = hex::decode(unsafe { recover_c_char((*response).data) }).unwrap();
+            let request = KeyRequest {
+                seed_fingerprint: calculate_seed_fingerprint(&seed).unwrap(),
+                network,
+                account: 0,
+                start: 0,
+                count: 1,
+            };
+            let reply = KeyReply::decode(&request.derive(&seed).unwrap()).unwrap();
+            assert_eq!(reply.public_keys, vec![key]);
+        }
+        let wiped = [0u8; 64];
+        let refused = unsafe { derive_zcash_bonsai_connect_key(wiped.as_ptr() as _, 64, false) };
+        assert!(unsafe { (*refused).data.is_null() });
+    }
 
     /// A key request for the device's account shows its network and range, and is answered
     /// with that many keys. One for another account, over USB or from a short seed is
     /// refused.
-    /// The connect key is receiver 0 of account 0 on Mainnet, for the seed's own wallet. A
-    /// short seed gets none.
-    #[test]
-    fn derives_the_connect_key() {
-        let seed = [42; 32];
-        let response =
-            unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, false, false) };
-        let reply = unsafe { recover_c_char((*response).data) };
-        let reply = KeyReply::decode(&hex::decode(reply).unwrap()).unwrap();
-        assert_eq!(
-            reply.seed_fingerprint,
-            calculate_seed_fingerprint(&seed).unwrap()
-        );
-        assert_eq!(
-            (
-                reply.network,
-                reply.account,
-                reply.start,
-                reply.public_keys.len()
-            ),
-            (Network::Main, 0, 0, 1)
-        );
-        let refused =
-            unsafe { derive_zcash_bonsai_connect_key(seed.as_ptr() as _, 32, true, false) };
-        assert!(unsafe { (*refused).data.is_null() });
-    }
-
     #[test]
     fn answers_a_key_request_for_the_device_account() {
         let seed = [42; 32];

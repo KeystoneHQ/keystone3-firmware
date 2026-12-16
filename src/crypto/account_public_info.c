@@ -33,6 +33,10 @@
 #define ZCASH_SFP_HEX_LEN                   (ZCASH_SFP_LEN * 2)
 #define ZCASH_SFP_JSON_KEY                  "zcash_seed_fingerprint"
 #endif
+#ifdef CYPHERPUNK_VERSION
+#define ZCASH_BONSAI_KEY_HEX_LEN            80
+#define ZCASH_BONSAI_KEY_JSON_KEY           "zcash_bonsai_main_key"
+#endif
 
 typedef struct {
     char *value;
@@ -71,6 +75,10 @@ static void SetIsTempAccount(bool isTemp);
 static int32_t SaveCurrentPublicInfoToFlash(uint8_t accountIndex, uint32_t addr);
 #ifndef BTC_ONLY
 static int32_t CalculateAndStoreZcashSFP(uint8_t *seed, int seedLen);
+#ifdef CYPHERPUNK_VERSION
+static bool IsZcashBonsaiSupportedForCurrentMnemonic(void);
+static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen);
+#endif
 #endif
 #ifdef CYPHERPUNK_VERSION
 static bool IsValidZcashUfvkBlob(const char *value);
@@ -318,6 +326,10 @@ static bool g_isTempAccount = false;
 #ifndef BTC_ONLY
 static uint8_t g_zcashSeedFingerprint[ZCASH_SFP_LEN] = {0};
 static bool g_zcashSeedFingerprintValid = false;
+#endif
+#ifdef CYPHERPUNK_VERSION
+// Hex of the public key of Bonsai receiver 0 of Zcash account 0 on Mainnet, or empty.
+static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
 #endif
 
 // 1.0.1 support slip39 for ada
@@ -1005,6 +1017,12 @@ int32_t AccountPublicSavePublicInfo(uint8_t accountIndex, const char *password, 
             CHECK_ERRCODE_BREAK("calculate zcash sfp", ret);
         }
 #endif
+#ifdef CYPHERPUNK_VERSION
+        if (IsZcashBonsaiSupportedForCurrentMnemonic()) {
+            ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
+            CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
+        }
+#endif
         ret = SaveCurrentPublicInfoToFlash(accountIndex, addr);
         CHECK_ERRCODE_BREAK("save account public info", ret);
     } while (0);
@@ -1321,6 +1339,37 @@ int32_t RegenerateAndStoreCurrentZcashSFP(uint8_t accountIndex, uint8_t *seed, i
     }
     uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
     return SaveCurrentPublicInfoToFlash(accountIndex, addr);
+}
+#endif
+
+#ifdef CYPHERPUNK_VERSION
+/// Derives and saves the Bonsai key of a wallet set up before the device stored one. Does
+/// nothing for a passphrase wallet, a short seed or a wallet that has the key.
+int32_t BackfillCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password)
+{
+    ASSERT(accountIndex <= 2);
+    if (GetIsTempAccount() || !IsZcashBonsaiSupportedForCurrentMnemonic() ||
+            g_zcashBonsaiKey[0] != '\0') {
+        return SUCCESS_CODE;
+    }
+
+    uint8_t seed[SEED_LEN] = {0};
+    int seedLen = GetCurrentAccountSeedLen();
+    int32_t ret;
+    GuiApiEmitSignal(SIG_START_GENERATE_XPUB, NULL, 0);
+    do {
+        ret = GetAccountSeed(accountIndex, seed, password);
+        CHECK_ERRCODE_BREAK("load seed for zcash bonsai key", ret);
+        ret = VerifySeedMasterFingerprint(seed, seedLen);
+        CHECK_ERRCODE_BREAK("verify seed fingerprint", ret);
+        ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
+        CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
+        uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
+        ret = SaveCurrentPublicInfoToFlash(accountIndex, addr);
+    } while (0);
+    CLEAR_ARRAY(seed);
+    GuiApiEmitSignal(SIG_END_GENERATE_XPUB, NULL, 0);
+    return ret;
 }
 #endif
 
@@ -1731,6 +1780,9 @@ static bool GetPublicKeyFromJsonString(const char *string)
     CLEAR_ARRAY(g_zcashSeedFingerprint);
     g_zcashSeedFingerprintValid = false;
 #endif
+#ifdef CYPHERPUNK_VERSION
+    CLEAR_ARRAY(g_zcashBonsaiKey);
+#endif
     do {
         rootJson = cJSON_Parse(string);
         if (rootJson == NULL) {
@@ -1750,6 +1802,14 @@ static bool GetPublicKeyFromJsonString(const char *string)
                 IsHexStringWithLen(zcashSfpJson->valuestring, ZCASH_SFP_HEX_LEN)) {
             StrToHex(g_zcashSeedFingerprint, zcashSfpJson->valuestring);
             g_zcashSeedFingerprintValid = true;
+        }
+#endif
+#ifdef CYPHERPUNK_VERSION
+        // A missing or malformed key is derived again at the next unlock.
+        cJSON *bonsaiKeyJson = cJSON_GetObjectItem(rootJson, ZCASH_BONSAI_KEY_JSON_KEY);
+        if (cJSON_IsString(bonsaiKeyJson) &&
+                IsHexStringWithLen(bonsaiKeyJson->valuestring, ZCASH_BONSAI_KEY_HEX_LEN)) {
+            strcpy_s(g_zcashBonsaiKey, sizeof(g_zcashBonsaiKey), bonsaiKeyJson->valuestring);
         }
 #endif
         keyJson = cJSON_GetObjectItem(rootJson, "key");
@@ -1816,6 +1876,11 @@ static char *GetJsonStringFromPublicKey(void)
         cJSON_AddItemToObject(rootJson, ZCASH_SFP_JSON_KEY, cJSON_CreateString(sfpHex));
     }
 #endif
+#ifdef CYPHERPUNK_VERSION
+    if (g_zcashBonsaiKey[0] != '\0') {
+        cJSON_AddItemToObject(rootJson, ZCASH_BONSAI_KEY_JSON_KEY, cJSON_CreateString(g_zcashBonsaiKey));
+    }
+#endif
     cJSON_AddItemToObject(rootJson, "key", chainsJson);
     retStr = cJSON_PrintBuffered(rootJson, SPI_FLASH_SIZE_USER1_DATA - 4, 0);
     RemoveFormatChar(retStr);
@@ -1829,6 +1894,9 @@ static void FreePublicKeyRam(void)
 #ifndef BTC_ONLY
     CLEAR_ARRAY(g_zcashSeedFingerprint);
     g_zcashSeedFingerprintValid = false;
+#endif
+#ifdef CYPHERPUNK_VERSION
+    CLEAR_ARRAY(g_zcashBonsaiKey);
 #endif
     for (uint32_t i = 0; i < XPUB_TYPE_NUM; i++) {
         if (g_accountPublicInfo[i].value != NULL) {
@@ -1868,6 +1936,40 @@ bool GetCurrentAccountZcashSFP(uint8_t *outSfp)
     }
     memcpy_s(outSfp, ZCASH_SFP_LEN, g_zcashSeedFingerprint, sizeof(g_zcashSeedFingerprint));
     return true;
+}
+#endif
+
+#ifdef CYPHERPUNK_VERSION
+/// Bonsai needs a seed with 256 bits of entropy, as signing does.
+static bool IsZcashBonsaiSupportedForCurrentMnemonic(void)
+{
+    return IsZcashSupportedForCurrentMnemonic() && GetCurrentAccountEntropyLen() >= 32;
+}
+
+/// Derives the Bonsai key the Zodl and Vizor connect QRs carry from `seed` and keeps it with
+/// the public info, to be saved with it.
+static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen)
+{
+    SimpleResponse_c_char *response = derive_zcash_bonsai_connect_key(seed, seedLen);
+    if (response == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    int32_t ret = response->error_code;
+    if (ret == SUCCESS_CODE && IsHexStringWithLen(response->data, ZCASH_BONSAI_KEY_HEX_LEN)) {
+        strcpy_s(g_zcashBonsaiKey, sizeof(g_zcashBonsaiKey), response->data);
+    } else if (ret == SUCCESS_CODE) {
+        ret = ERR_GENERAL_FAIL;
+    }
+    free_simple_response_c_char(response);
+    return ret;
+}
+
+/// The hex public key of Bonsai receiver 0 of Zcash account 0 on Mainnet, which the account's
+/// public info keeps for the Zodl and Vizor connect QRs, or NULL. A seed with less than 256
+/// bits of entropy and a passphrase wallet have none.
+const char *GetCurrentAccountZcashBonsaiKey(void)
+{
+    return g_zcashBonsaiKey[0] == '\0' ? NULL : g_zcashBonsaiKey;
 }
 #endif
 

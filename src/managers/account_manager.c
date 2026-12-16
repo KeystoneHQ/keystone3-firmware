@@ -891,8 +891,6 @@ static void ClearZcashUFVK()
     memset_s(g_zcashUFVKcache.ufvkCache, sizeof(g_zcashUFVKcache.ufvkCache), '\0', sizeof(g_zcashUFVKcache.ufvkCache));
     memset_s(g_zcashUFVKcache.seedFingerprint, sizeof(g_zcashUFVKcache.seedFingerprint),
              0, sizeof(g_zcashUFVKcache.seedFingerprint));
-    memset_s(g_zcashUFVKcache.bonsaiKey, sizeof(g_zcashUFVKcache.bonsaiKey),
-             '\0', sizeof(g_zcashUFVKcache.bonsaiKey));
 }
 
 int32_t GetZcashUFVK(uint8_t accountIndex, char* outUFVK)
@@ -1041,6 +1039,10 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 
         SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
+        // Without the key the connect QR only leaves it out, so a failure doesn't stop the unlock.
+        if (BackfillCurrentZcashBonsaiKey(accountIndex, password) != SUCCESS_CODE) {
+            printf("zcash bonsai key backfill failed\r\n");
+        }
         ret = SUCCESS_CODE;
     } while (0);
 
@@ -1056,43 +1058,6 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
     }
 
     return ret;
-}
-
-/// Derives the key the Zcash connect QR carries from the seed `password` unlocks, and
-/// caches it with the account's UFVK until the next unlock. Fails for a short seed.
-int32_t SetupZcashBonsaiKey(uint8_t accountIndex, const char *password)
-{
-    ASSERT(accountIndex <= 2);
-    if (g_zcashUFVKcache.accountIndex != accountIndex) {
-        return ERR_ZCASH_INVALID_ACCOUNT_INDEX;
-    }
-    uint8_t seed[SEED_LEN] = {0};
-    int32_t ret = GetAccountSeed(accountIndex, seed, password);
-    if (ret != SUCCESS_CODE) {
-        CLEAR_ARRAY(seed);
-        return ret;
-    }
-    SimpleResponse_c_char *response = derive_zcash_bonsai_connect_key(
-                                          seed, GetCurrentAccountSeedLen(), GetCurrentAccountEntropyLen() < 32);
-    CLEAR_ARRAY(seed);
-    if (response == NULL) {
-        return ERR_GENERAL_FAIL;
-    }
-    ret = response->error_code;
-    if (ret == SUCCESS_CODE) {
-        strcpy_s(g_zcashUFVKcache.bonsaiKey, sizeof(g_zcashUFVKcache.bonsaiKey), response->data);
-    }
-    free_simple_response_c_char(response);
-    return ret;
-}
-
-/// The cached Zcash connect QR key of `accountIndex`, or NULL before SetupZcashBonsaiKey.
-const char *GetZcashBonsaiKey(uint8_t accountIndex)
-{
-    if (g_zcashUFVKcache.accountIndex != accountIndex || g_zcashUFVKcache.bonsaiKey[0] == '\0') {
-        return NULL;
-    }
-    return g_zcashUFVKcache.bonsaiKey;
 }
 #endif
 #endif

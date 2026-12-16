@@ -6,15 +6,16 @@ use crate::common::utils::{recover_c_array, recover_c_char};
 use crate::extract_array;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-use alloc::{format, slice};
+use alloc::{format, slice, vec};
 use app_wallets::zcash::{generate_sync_ur, UFVKInfo};
+use app_zcash_bonsai::{KeyReply, Network, PUBLIC_KEY_BYTES};
 use ur_registry::bytes::Bytes;
 use ur_registry::error::URError;
 use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_accounts::ZcashAccounts;
 
 /// Encodes the Zodl/Vizor connect QR. `bonsai_key`, when not null, is the hex of the
-/// account's `ZBKR` key reply, sent next to the device version.
+/// account's stored Bonsai key, sent in a `ZBKR` key reply next to the device version.
 #[no_mangle]
 pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     seed_fingerprint: PtrBytes,
@@ -53,9 +54,9 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     let bonsai_key = if bonsai_key.is_null() {
         None
     } else {
-        match hex::decode(recover_c_char(bonsai_key)) {
-            Ok(key) => Some(key),
-            Err(e) => return UREncodeResult::from(URError::UrEncodeError(e.to_string())).c_ptr(),
+        match bonsai_connect_reply(seed_fingerprint, &recover_c_char(bonsai_key)) {
+            Ok(reply) => Some(reply),
+            Err(e) => return UREncodeResult::from(e).c_ptr(),
         }
     };
     let result = generate_sync_ur(ufvks, seed_fingerprint, version.as_deref(), bonsai_key);
@@ -70,5 +71,46 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
             Err(e) => UREncodeResult::from(e).c_ptr(),
         },
         Err(e) => UREncodeResult::from(e).c_ptr(),
+    }
+}
+
+/// The `ZBKR` key reply for `key_hex`, the public key of Bonsai receiver 0 of account 0 on
+/// Mainnet that the device stores for this seed.
+fn bonsai_connect_reply(seed_fingerprint: [u8; 32], key_hex: &str) -> Result<Vec<u8>, URError> {
+    match hex::decode(key_hex) {
+        Ok(key) if key.len() == PUBLIC_KEY_BYTES => Ok(KeyReply {
+            seed_fingerprint,
+            network: Network::Main,
+            account: 0,
+            start: 0,
+            public_keys: vec![key],
+        }
+        .encode()),
+        _ => Err(URError::UrEncodeError("invalid Bonsai key".to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reply names the seed, Mainnet, account 0 and receiver 0 with the stored key. A key
+    /// of the wrong length is refused.
+    #[test]
+    fn wraps_the_stored_key_in_a_key_reply() {
+        let key = [7u8; PUBLIC_KEY_BYTES];
+        let reply =
+            KeyReply::decode(&bonsai_connect_reply([1; 32], &hex::encode(key)).unwrap()).unwrap();
+        assert_eq!(
+            (
+                reply.seed_fingerprint,
+                reply.network,
+                reply.account,
+                reply.start
+            ),
+            ([1; 32], Network::Main, 0, 0)
+        );
+        assert_eq!(reply.public_keys, vec![key.to_vec()]);
+        assert!(bonsai_connect_reply([1; 32], &hex::encode(&key[1..])).is_err());
     }
 }

@@ -4,7 +4,6 @@
 #include "gui_connect_wallet_widgets.h"
 #include "gui_pending_hintbox.h"
 #include "gui_lock_widgets.h"
-#include "gui_model.h"
 #ifdef WEB3_VERSION
 #include "rsa.h"
 #endif
@@ -78,18 +77,6 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         break;
     case SIG_SETUP_RSA_PRIVATE_KEY_GENERATE_ADDRESS:
         GuiUpdatePendingHintBoxSubtitle(_("GeneratingRsaAddress"));
-        break;
-#endif
-#ifdef CYPHERPUNK_VERSION
-    case SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL:
-        if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
-            GuiConnectWalletZcashBonsaiKeyFailed(param);
-        }
-        break;
-    case SIG_ZCASH_BONSAI_KEY_RESULT:
-        if (param != NULL && usLen == sizeof(int32_t)) {
-            GuiConnectWalletZcashBonsaiKeyResult(*(int32_t *)param);
-        }
         break;
 #endif
     default:

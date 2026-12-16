@@ -156,8 +156,4 @@ void GuiConnectShowRsaSetupasswordHintbox(void);
 #endif
 UREncodeResult *GuiGetNaboxData(void);
 #endif
-#ifdef CYPHERPUNK_VERSION
-void GuiConnectWalletZcashBonsaiKeyFailed(void *param);
-void GuiConnectWalletZcashBonsaiKeyResult(int32_t ret);
-#endif
 #endif /* _GUI_CONNECT_WALLET_WIDGETS_H */

@@ -8,6 +8,7 @@ extern crate alloc;
 mod keys;
 mod payment;
 
+pub use bonsai::PUBLIC_KEY_BYTES;
 pub use keys::{KeyReply, KeyRequest};
 pub use payment::{
     LegacyKey, LegacyKeys, Request, Review, Reviewed, ReviewedCoin, ReviewedPool, REPLY_CAPACITY,

@@ -61,6 +61,7 @@ app_arweave = { workspace = true, optional = true }
 app_stellar = { workspace = true, optional = true }
 app_ton = { workspace = true, optional = true }
 app_zcash = { workspace = true, optional = true }
+app_zcash_bonsai = { workspace = true, optional = true }
 app_monero = { workspace = true, optional = true }
 app_avalanche = { workspace = true, optional = true }
 app_iota = { workspace = true, optional = true }
@@ -90,7 +91,7 @@ tron = ["dep:app_tron"]
 xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
-zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk"]
+zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk", "dep:app_zcash_bonsai"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]

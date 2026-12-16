@@ -33,6 +33,8 @@ The specification uses CDDL;
 zcash-accounts = {
     seed-fingerprint: bytes.32, ; the seed fingerprint specified by ZIP-32 to identify the wallet
     accounts: [+ zcash-ufvk],
+    ? device-version: text, ; key 3, the firmware version
+    ? bonsai-keys: [+ bytes], ; key 4, one Bonsai ZBKR key reply per account, in account order
 }
 
 zcash-ufvk = {
@@ -44,6 +46,8 @@ zcash-ufvk = {
 ```
 
 `zcash-ufvk` describes the UFVK of a Zcash account. Each seed has multiple accounts with different indexes. For index 0, `zcash-ufvk` should contain a BIP32 extended public key with path `M/44'/133'/0'` (transparent) and an Orchard FVK with path `M_orchard/32'/133'/0'` (Orchard).
+
+Decoders before ur-registry `sdk-0.2.6` (Keystone SDK 0.9.0) skip only one unknown key at the end of the map, so they reject an export with both `device-version` and `bonsai-keys`. For a seed with 256 bits of entropy, the Zodl and Vizor exports carry `bonsai-keys` with the Mainnet key of receiver 0, so a wallet needs no key request before it shows a Quantum-Safe address.
 
 #### CDDL for Zcash PCZT
 
@@ -142,3 +146,103 @@ signatures for request PCZT `i`. Each signature selects an action by value pool
 and action index, so the client can apply it to the corresponding unsigned PCZT
 without transporting another full PCZT. The outer response echoes the request
 id so the application can correlate it with the outstanding batch.
+
+### Bonsai Receiver Keys
+
+A cypherpunk build gives a wallet the public keys of its Bonsai post-quantum transparent
+receivers, derived under ZIP 333.
+The request and reply travel as the `data` of a `zcash-pczt`, so they use the Zcash scan
+and review screens. A magic prefix tells them apart from a PCZT, and its last byte is the
+format version. Bonsai requests come by QR only, and the device refuses one over USB. As
+ZIP 333 requires, it also refuses them for a seed with under 256 bits of entropy, checking
+again before it derives any key. So a 24-word mnemonic or 33-word Shamir shares get Bonsai
+keys, and a 12- or 18-word mnemonic gets only the Zcash account.
+
+The request `data` is `"ZBKQ" || 0x01 || postcard_body`, and the reply `data` is
+`"ZBKR" || 0x01 || postcard_body`.
+
+```rust
+struct KeyRequest {
+    seed_fingerprint: [u8; 32], // ZIP 32 seed fingerprint the wallet expects
+    network: Network,
+    account: u32,
+    start: u32, // first receiver index
+    count: u32, // 1 to 10 receivers
+}
+
+struct KeyReply {
+    seed_fingerprint: [u8; 32],
+    network: Network,
+    account: u32,
+    start: u32,
+    public_keys: Vec<Vec<u8>>, // one 40-byte Bonsai public key per receiver, in order
+}
+
+enum Network {
+    Main,
+    Test,
+}
+```
+
+Postcard encodes the integers as varints and `Network` by its index, Main = 0 and
+Test = 1. Testnet and Regtest share keys, and the device refuses any other network. Before
+the seed is unlocked, the device checks the fingerprint, the account and the range, and
+shows the network and the receivers it will share. It then derives each key with ZIP 32
+registered key derivation, context `Zcash PQ transparent keys` and ZIP number 333, at
+`coin_type' / account' / 0' / index'`, with the last element tagged `[1, 0]`.
+
+### V7 payments
+
+A cypherpunk build signs ZIP 248 v7 payments by QR only. A payment can
+combine legacy transparent P2PKH and Bonsai inputs with Orchard and Ironwood actions.
+Either transparent key list can be empty. Even a fully shielded payment uses the same
+`zcash-pczt` request data, `"ZBRQ" || 0x01 || postcard_body`. The reply data is the signed
+ZIP 374 PCZT v3, with Orchard and Ironwood actions in the ZIP 374 encoding. Both ZIPs are
+drafts.
+
+```rust
+struct Request {
+    envelope: Vec<u8>, // the ZIP 374 PCZT v3 to sign
+    network: Network,  // the PCZT names only a coin type, which Testnet and Regtest share
+    seed_fingerprint: [u8; 32],
+    account: u32,
+    legacy_keys: Vec<LegacyKey>, // one per legacy transparent input, in order
+    pq_keys: Vec<u32>,           // the receiver index of each PQ input, in order
+}
+
+struct LegacyKey {
+    internal: bool, // signs with m/44'/coin_type'/account'/internal/index
+    index: u32,
+}
+```
+
+The wallet must finalize the inputs and outputs before sending the PCZT. Sign dummy
+spends and remove dummy spending keys. Keep the data needed to check each action's net
+value commitment and output note, even for zero values. Include the spend note, full
+viewing key and randomizer for each funded or unsigned spend, including any zero spend
+the account must authorize for Orchard change. Any ZIP 32 spend hint for that account
+must match the fingerprint and `m/32'/coin_type'/account'`.
+
+Before unlock the device checks the network, fingerprint, account, v7 transaction rules,
+fee, pool balances, commitments, recipient addresses and existing shielded signatures.
+It checks that funded notes decrypt to the disclosed outputs. A fabricated zero output
+need not decrypt. It refuses Sapling bundles, ZIP 233 value removal, leftover dummy
+keys, finalized legacy inputs, invalid PQ signatures or final scripts, and unfinished PQ
+inputs that require more than a single Bonsai key. The signed reply must fit 64 KiB,
+including 64 bytes for each missing shielded signature.
+
+The screen shows the network, fee and total of all outputs, including payments back to
+the wallet. It groups spends and outputs by pool. Shielded outputs show the checked user
+address or a unified address for the receiver, and any recovered memo. The device
+refuses a memo unless it's text of printable ASCII and line feeds, since the review
+fonts can't draw other characters. Zero outputs without a memo or user address are
+hidden. The device doesn't infer change from wallet labels. It tags a PQ output "Mine"
+when it pays the same Bonsai receiver as a PQ input that waits for the device's
+signature, since signing checks that input's key against the seed. Offline review
+doesn't verify proofs or chain membership.
+
+After unlock the device matches the shielded viewing key and each waiting PQ key to
+the seed and account. It signs each missing Orchard and Ironwood spend authorization
+over its pool and action digest, each legacy input with its BIP 44 key and each waiting
+PQ input with its Bonsai key. A retry preserves existing shielded and PQ signatures
+and PQ final scripts. Legacy signatures are deterministic.

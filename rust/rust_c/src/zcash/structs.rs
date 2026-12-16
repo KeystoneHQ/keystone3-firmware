@@ -26,6 +26,10 @@ pub struct DisplayPczt {
     pub total_transfer_value: PtrString,
     pub fee_value: PtrString,
     pub has_sapling: bool,
+    /// The network of a Bonsai request, which the screen names. Null for a PCZT.
+    pub bonsai_network: PtrString,
+    /// Set, in place of a payment, for a Bonsai key request.
+    pub bonsai_keys: PtrString,
     /// The transaction is for Testnet. Set by the cypherpunk parse FFIs.
     pub testnet: bool,
 }
@@ -48,6 +52,8 @@ impl From<&ParsedPczt> for DisplayPczt {
             total_transfer_value: convert_c_char(pczt.get_total_transfer_value()),
             fee_value: convert_c_char(pczt.get_fee_value()),
             has_sapling: pczt.get_has_sapling(),
+            bonsai_network: null_mut(),
+            bonsai_keys: null_mut(),
             testnet: false,
         }
     }
@@ -57,6 +63,8 @@ impl Free for DisplayPczt {
     unsafe fn free(&self) {
         free_str_ptr!(self.total_transfer_value);
         free_str_ptr!(self.fee_value);
+        free_str_ptr!(self.bonsai_network);
+        free_str_ptr!(self.bonsai_keys);
         free_display_ptr(self.transparent);
         free_display_ptr(self.orchard);
         free_display_ptr(self.ironwood);

@@ -27,6 +27,7 @@ typedef struct KeyboardWidget {
     lv_obj_t *errHintBox;
     lv_obj_t *errHintBoxBtn;
     struct KeyboardWidget **self;
+    void (*onSubmit)(void);
 } KeyboardWidget_t;
 
 KeyboardWidget_t *GuiCreateKeyboardWidget(lv_obj_t *parent);
@@ -34,6 +35,7 @@ KeyboardWidget_t *GuiCreateKeyboardWidgetView(lv_obj_t *parent, lv_event_cb_t bu
 void SetKeyboardWidgetSig(KeyboardWidget_t *keyboardWidget, uint16_t *sig);
 void SetKeyboardWidgetTitle(KeyboardWidget_t *keyboardWidget, const char *title, const char *desc);
 void SetKeyboardWidgetSelf(KeyboardWidget_t *keyboardWidget, KeyboardWidget_t **self);
+void SetKeyboardWidgetSubmitCb(KeyboardWidget_t *keyboardWidget, void (*onSubmit)(void));
 void SetKeyboardWidgetMode(uint8_t mode);
 uint8_t GetKeyboardWidgetMode(void);
 void PassWordPinHintRefresh(KeyboardWidget_t *keyboardWidget);

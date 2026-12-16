@@ -97,6 +97,13 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->bonsai_network != NULL) {
+        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+    }
+    if (data->bonsai_keys != NULL) {
+        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        return;
+    }
     if (data->testnet) {
         last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
     }
@@ -314,8 +321,11 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         if (to->data[i].memo != NULL && strnlen(to->data[i].memo, MAX_MEMO_LENGTH) > 0) {
             char *memo = (char *)SRAM_MALLOC(MAX_MEMO_LENGTH);
             snprintf_s(memo, MAX_MEMO_LENGTH, "Memo: %s", to->data[i].memo);
-            lv_obj_t *memoLabel = GuiCreateIllustrateLabel(innerContainer, memo);
+            lv_obj_t *memoLabel = GuiCreateLabelWithFont(innerContainer, memo,
+                                  GetTransactionValueFont(memo, g_defIllustrateFont, &openSansEnIllustrate));
             SRAM_FREE(memo);
+            lv_obj_set_width(memoLabel, 360);
+            lv_label_set_long_mode(memoLabel, LV_LABEL_LONG_WRAP);
             lv_obj_align(memoLabel, LV_ALIGN_TOP_LEFT, 0, innerHeight);
             lv_obj_set_style_text_color(memoLabel, WHITE_COLOR, LV_PART_MAIN);
             lv_obj_set_style_text_opa(memoLabel, LV_OPA_56, LV_PART_MAIN);
@@ -339,7 +349,8 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     return container;
 }
 
-PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
+/// Checks a Zcash request. `overUsb` says whether it came over USB, where Bonsai is refused.
+PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
 {
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
@@ -350,6 +361,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
 
     FreeCheckedPczt();
 #ifdef WEB3_VERSION
+    (void)overUsb;
     char *xpub = GetCurrentAccountPublicKey(XPUB_TYPE_ZEC_TRANSPARENT_LEGACY);
     return check_zcash_tx_multi_coins(data, xpub, sfp, zcash_account_index, mnemonicType == MNEMONIC_TYPE_SLIP39, &g_checkedPczt);
 #endif
@@ -357,8 +369,9 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(void)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     char testnetUfvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
-    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), &g_checkedPczt);
+    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
 #endif
 }
 
@@ -375,12 +388,13 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
     uint8_t sfp[32] = {0};
     uint32_t zcashAccountIndex = 0;
     bool disabled = !IsZcashSupportedForCurrentMnemonic();
+    bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     int ret = 0;
 
     do {
         ZcashCypherpunkSignFunc selectedSignFunc = unlimited ? unlimitedSignFunc : signFunc;
         if (disabled) {
-            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, seed, 0);
+            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed, seed, 0);
             CHECK_CHAIN_BREAK(encodeResult);
             break;
         }
@@ -395,7 +409,7 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
         }
 
         int len = GetMnemonicType() == MNEMONIC_TYPE_BIP39 ? sizeof(seed) : GetCurrentAccountEntropyLen();
-        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, seed, len);
+        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, seed, len);
         CHECK_CHAIN_BREAK(encodeResult);
     } while (0);
 

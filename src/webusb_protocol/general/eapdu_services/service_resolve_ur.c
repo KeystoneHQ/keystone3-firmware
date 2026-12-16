@@ -46,6 +46,7 @@ static void SetResultPageErrorMessage(EAPDUResultPage_t *resultPage, const void 
     resultPage->error_message[copyLen] = '\0';
 }
 
+/// Sends a UR result to the host as a JSON EAPDU response. It doesn't release the active request.
 static void BasicHandlerFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
 {
     EAPDUResponsePayload_t *payload = NULL;
@@ -83,7 +84,6 @@ cleanup:
     if (json_str != NULL) {
         EXT_FREE(json_str);
     }
-    g_requestID = REQUEST_ID_IDLE;
     if (payload != NULL) {
         SRAM_FREE(payload);
     }
@@ -97,6 +97,7 @@ void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requ
     }
 
     BasicHandlerFunc(data, data_len, requestID, sendStatus);
+    g_requestID = REQUEST_ID_IDLE;
     if (status == PRS_PARSING_DISALLOWED || status == PRS_PARSING_REJECTED || status == PRS_PARSING_VERIFY_PASSWORD_ERROR || status == PRS_EXPORT_HARDWARE_CALL_SUCCESS) {
         return;
     }
@@ -175,13 +176,22 @@ static void GotoFailPage(StatusEnum error_code, const char *error_message)
 
 static bool IsRequestAllowed(uint32_t requestID)
 {
+#ifdef CYPHERPUNK_VERSION
+    // Bonsai signs only QR requests. The review picks its QR or USB signer from the request ID
+    // and reads REQUEST_ID_IDLE as QR, so a USB request can't use it.
+    if (requestID == REQUEST_ID_IDLE) {
+        const char *data = "Request ID 0xFFFF is reserved";
+        BasicHandlerFunc(data, strlen(data), requestID, PRS_PARSING_DISALLOWED);
+        return false;
+    }
+#endif
     if (g_requestID != REQUEST_ID_IDLE) {
         const char *data = "Previous request is not finished";
         StatusEnum status = PRS_PARSING_DISALLOWED;
         if (GuiCheckIfViewOpened(&g_keyDerivationRequestView)) {
             data = "Waiting for user approval";
         }
-        HandleURResultViaUSBFunc(data, strlen(data), requestID, status);
+        BasicHandlerFunc(data, strlen(data), requestID, status);
         return false;
     }
 
@@ -305,7 +315,7 @@ void ProcessURService(EAPDURequestPayload_t *payload)
         }
 
         HandleDefaultViewType(urResult, NULL, urViewType, false);
-        checkResult = CheckUrResult(urViewType.viewType);
+        checkResult = CheckUrResult(urViewType.viewType, true);
         HandleCheckResult(checkResult, urViewType);
     } while (0);
 

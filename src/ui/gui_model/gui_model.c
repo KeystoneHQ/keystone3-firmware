@@ -1654,6 +1654,19 @@ static void ModelVerifyPassSuccess(uint16_t *param)
     case SIG_SETUP_RSA_PRIVATE_KEY_WITH_PASSWORD:
         GuiApiEmitSignal(SIG_SETUP_RSA_PRIVATE_KEY_RSA_VERIFY_PASSWORD_PASS, param, sizeof(*param));
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD: {
+        // The derivation takes seconds, so keep the device unlocked and restart the timeout after.
+        bool lockState = IsPreviousLockScreenEnable();
+        SetLockScreen(false);
+        ret = SetupZcashBonsaiKey(GetCurrentAccountIndex(), SecretCacheGetPassword());
+        ClearSecretCache();
+        ClearLockScreenTime();
+        SetLockScreen(lockState);
+        GuiApiEmitSignal(SIG_ZCASH_BONSAI_KEY_RESULT, &ret, sizeof(ret));
+        break;
+    }
+#endif
     case SIG_FORGET_PASSWORD_PROVE_OWNERSHIP:
         // advance the forget-pass flow to set the new PIN.
         GuiApiEmitSignal(SIG_FORGET_PASSWORD_PROVE_OWNERSHIP_PASS, param, sizeof(*param));
@@ -1711,6 +1724,15 @@ static void ModelVerifyPassFailed(uint16_t *param)
             UnlimitedVibrate(LONG);
         }
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD:
+        ClearSecretCache();
+        signal = SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL;
+        g_passwordVerifyResult.errorCount = GetCurrentPasswordErrorCount();
+        UnlimitedVibrate(g_passwordVerifyResult.errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX ?
+                         SUPER_LONG : LONG);
+        break;
+#endif
     case SIG_INIT_SD_CARD_OTA_COPY:
         signal = SIG_FIRMWARE_VERIFY_PASSWORD_FAIL;
     default:
@@ -1734,6 +1756,13 @@ static void ModelVerifyPassFailed(uint16_t *param)
     }
     g_passwordVerifyResult.signal = *param;
     GuiApiEmitSignal(signal, (void *)&g_passwordVerifyResult, sizeof(g_passwordVerifyResult));
+#ifdef CYPHERPUNK_VERSION
+    // The lock view locks the device, since the connect view and its password box may be gone.
+    if (signal == SIG_ZCASH_BONSAI_KEY_VERIFY_FAIL &&
+            g_passwordVerifyResult.errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        GuiApiEmitSignal(SIG_ZCASH_BONSAI_KEY_LOCKOUT, NULL, 0);
+    }
+#endif
 }
 
 // verify wallet password
@@ -1824,6 +1853,7 @@ static int32_t ModelVerifyAccountPass(const void *inData, uint32_t inDataLen)
             *param != SIG_MULTISIG_WALLET_IMPORT_VERIFY_PASSWORD &&
             *param != SIG_MULTISIG_WALLET_DELETE_VERIFY_PASSWORD &&
             *param != SIG_HARDWARE_CALL_DERIVE_PUBKEY &&
+            *param != SIG_ZCASH_BONSAI_KEY_WITH_PASSWORD &&
             *param != SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD &&
             *param != SIG_INIT_CONNECT_USB &&
             // forget-pass prove-ownership: the user already entered the seed; clearing it here would blank the
@@ -2002,7 +2032,7 @@ static int32_t ModelCheckTransaction(const void *inData, uint32_t inDataLen)
         UserDelay(100);
     }
 #endif
-    g_checkResult = CheckUrResult(viewType);
+    g_checkResult = CheckUrResult(viewType, false);
     if (g_checkResult != NULL && g_checkResult->error_code == 0) {
         GuiApiEmitSignal(SIG_TRANSACTION_CHECK_PASS, NULL, 0);
     } else {

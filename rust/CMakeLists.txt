@@ -66,7 +66,8 @@ set(COPY_BINDINGS_TARGET
 
 # compile rust lib
 set(CARGO_FLAG --release -p rust_c --no-default-features)
-set(CARGO_FLAG ${CARGO_FLAG} --features ${FEATURE})
+set(CARGO_FEATURES ${FEATURE})
+set(CARGO_FLAG ${CARGO_FLAG} --features ${CARGO_FEATURES})
 if(CARGO_ARM_TARGET)
     set(CARGO_FLAG ${CARGO_FLAG} --target ${CARGO_ARM_TARGET})
     set(COPY_BUILD_TARGET

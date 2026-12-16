@@ -60,6 +60,9 @@ static void KeyboardConfirmHandler(lv_event_t *e)
         if (strnlen_s(currText, PASSWORD_MAX_LEN) > 0) {
             SecretCacheSetPassword((char *)currText);
             GuiClearKeyboardInput(keyboardWidget);
+            if (keyboardWidget->onSubmit != NULL) {
+                keyboardWidget->onSubmit();
+            }
             GuiModelVerifyAccountPassWord(keyboardWidget->sig);
         }
     } else if (code == LV_EVENT_VALUE_CHANGED) {
@@ -100,12 +103,19 @@ static KeyboardWidget_t *CreateKeyboardWidget()
     keyboardWidget->errHintBox = NULL;
     keyboardWidget->errHintBoxBtn = NULL;
     keyboardWidget->self = NULL;
+    keyboardWidget->onSubmit = NULL;
     return keyboardWidget;
 }
 
 void SetKeyboardWidgetSig(KeyboardWidget_t *keyboardWidget, uint16_t *sig)
 {
     keyboardWidget->sig = sig;
+}
+
+/// Sets a callback that runs when a password is submitted, before it is checked.
+void SetKeyboardWidgetSubmitCb(KeyboardWidget_t *keyboardWidget, void (*onSubmit)(void))
+{
+    keyboardWidget->onSubmit = onSubmit;
 }
 
 void SetKeyboardWidgetSelf(KeyboardWidget_t *keyboardWidget, KeyboardWidget_t **self)
@@ -193,6 +203,9 @@ static void SetPinEventHandler(lv_event_t *e)
                 memset_s(g_pinBuf, sizeof(g_pinBuf), 0, sizeof(g_pinBuf));
                 keyboardWidget->currentNum = 0;
                 GuiClearKeyboardInput(keyboardWidget);
+                if (keyboardWidget->onSubmit != NULL) {
+                    keyboardWidget->onSubmit();
+                }
                 GuiModelVerifyAccountPassWord(keyboardWidget->sig);
             }
 

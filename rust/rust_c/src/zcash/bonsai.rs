@@ -89,9 +89,11 @@ pub(super) fn display(
             )
         })
         .collect();
-    let to = |output: &ReviewedCoin| {
+    // PQ change pays the receiver of a coin the payment spends, so it keeps its address.
+    // A shielded internal address means nothing to the user.
+    let to = |output: &ReviewedCoin, shielded: bool| {
         ParsedTo::new(
-            if output.change {
+            if shielded && output.change {
                 "<internal-address>".into()
             } else {
                 output.address.clone()
@@ -104,8 +106,16 @@ pub(super) fn display(
             output.mine,
         )
     };
-    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty())
-        .then(|| ParsedTransparent::new(from, review.outputs.iter().map(to).collect()));
+    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty()).then(|| {
+        ParsedTransparent::new(
+            from,
+            review
+                .outputs
+                .iter()
+                .map(|output| to(output, false))
+                .collect(),
+        )
+    });
     let shielded = |pool: &ReviewedPool| {
         (!pool.inputs.is_empty() || !pool.outputs.is_empty()).then(|| {
             let from = pool
@@ -113,7 +123,10 @@ pub(super) fn display(
                 .iter()
                 .map(|&value| ParsedFrom::new(None, zec(value), value, false))
                 .collect();
-            ParsedOrchard::new(from, pool.outputs.iter().map(to).collect())
+            ParsedOrchard::new(
+                from,
+                pool.outputs.iter().map(|output| to(output, true)).collect(),
+            )
         })
     };
     let mut display = DisplayPczt::from(&ParsedPczt::new(
@@ -407,7 +420,8 @@ mod tests {
     }
 
     /// A payment shows its network, the amount it sends, the fee, the coin it spends and
-    /// each output, with the change to the spent coin's receiver marked as the user's own.
+    /// each output. The change to the spent coin's receiver shows as change, with its
+    /// address, and stays out of the amount.
     /// Its signature leaves in the reply, and a short seed can't sign it.
     #[test]
     fn shows_and_signs_a_payment() {
@@ -418,7 +432,7 @@ mod tests {
         let display = display(&request, &wallet, 0, &ufvk(&seed)).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
-            assert_eq!(recover_c_char(display.total_transfer_value), "0.0395 ZEC");
+            assert_eq!(recover_c_char(display.total_transfer_value), "0.001 ZEC");
             assert_eq!(recover_c_char(display.fee_value), "0.0005 ZEC");
             let transparent = &*display.transparent;
             assert_eq!((*transparent.from).size, 1);
@@ -428,8 +442,12 @@ mod tests {
             );
             assert_eq!((*transparent.to).size, 2);
             assert!(!(*(*transparent.to).data).is_mine);
-            assert!((*(*transparent.to).data.add(1)).is_mine);
-            assert!(!(*(*transparent.to).data.add(1)).is_change);
+            let change = &*(*transparent.to).data.add(1);
+            assert!(change.is_mine && change.is_change);
+            assert_eq!(
+                recover_c_char(change.address),
+                recover_c_char((*(*transparent.from).data).address)
+            );
             display.free();
         }
         let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();

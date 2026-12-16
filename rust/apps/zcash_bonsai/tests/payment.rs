@@ -179,10 +179,10 @@ fn spend_op_true(envelope: &[u8], index: usize) -> Vec<u8> {
 }
 
 /// The device shows the coins the payment spends, its outputs and its fee, and signs it.
-/// The wallet's change to key 0 shows as an ordinary output, marked as the user's own
-/// because it pays the coin the device signs. The signature verifies when the reply comes
-/// back as a retry, which is then returned unchanged and no longer marks the change, since
-/// the device doesn't sign that coin again.
+/// The wallet's change to key 0 shows as change, out of the total, because it pays the
+/// coin the device signs with that key. The signature verifies when the reply comes back
+/// as a retry, which is then returned unchanged and no longer marks the change, since the
+/// device doesn't sign that coin again.
 #[test]
 fn signs_the_displayed_payment() {
     let reviewed = payment().review(&wallet(), None, 16384).unwrap();
@@ -205,7 +205,8 @@ fn signs_the_displayed_payment() {
     );
     assert_eq!(review.outputs[1].address, receiver);
     assert_eq!(review.outputs[1].amount_zat, 3_850_000);
-    assert!(review.outputs[1].mine);
+    assert!(review.outputs[1].mine && review.outputs[1].change);
+    assert_eq!(review.total_zat, 100_000);
     assert_eq!(review.inputs.len(), 1);
     assert_eq!(review.inputs[0].address, receiver);
     assert_eq!(review.inputs[0].amount_zat, 4_000_000);
@@ -215,12 +216,15 @@ fn signs_the_displayed_payment() {
         ..payment()
     };
     let retried = retry.clone().review(&wallet(), None, signed.len()).unwrap();
-    assert!(!retried.review().outputs[1].mine);
+    assert!(!retried.review().outputs[1].mine && !retried.review().outputs[1].change);
+    assert_eq!(retried.review().total_zat, 3_950_000);
     assert_eq!(sign(&retry, signed.len()), Ok(signed));
 }
 
-/// A PQ output to another receiver isn't marked as the user's own, even beside a coin the
-/// device signs, and a payment whose coins are already final marks nothing.
+/// A PQ output to another receiver isn't marked as the user's own or as change, even beside
+/// a coin the device signs, and a payment whose coins are already final marks nothing.
+/// Change only goes to key 0 under ZIP 333's initial restrictions, so an output to a coin
+/// the wallet says is at another key shows as the user's own but not as change.
 #[test]
 fn marks_only_outputs_to_a_coin_the_device_signs() {
     let commitment = *parse(ONE_COIN).pq_transparent().outputs()[0]
@@ -237,11 +241,18 @@ fn marks_only_outputs_to_a_coin_the_device_signs() {
         .unwrap();
     let review = reviewed.review();
     assert_ne!(review.outputs[1].address, review.inputs[0].address);
-    assert!(!review.outputs[1].mine);
+    assert!(!review.outputs[1].mine && !review.outputs[1].change);
     let finalized = request(TWO_COINS_FINAL, 2, false)
         .review(&wallet(), None, REPLY_CAPACITY)
         .unwrap();
-    assert!(!finalized.review().outputs[0].mine);
+    assert!(!finalized.review().outputs[0].mine && !finalized.review().outputs[0].change);
+    let at_key_3 = Request {
+        pq_keys: vec![3],
+        ..payment()
+    }
+    .review(&wallet(), None, REPLY_CAPACITY)
+    .unwrap();
+    assert!(at_key_3.review().outputs[1].mine && !at_key_3.review().outputs[1].change);
 }
 
 /// The device signs a legacy coin through the firmware's keys beside a PQ coin, and

@@ -76,8 +76,11 @@ pub struct ReviewedCoin {
     /// can't be signed. A shielded output is when it pays an address of the account's
     /// viewing key. Always false for an input.
     pub mine: bool,
-    /// Whether this shielded output pays an internal address of the account's viewing key,
-    /// which only the wallet's change uses. [`Review::total_zat`] leaves it out.
+    /// Whether this output is the wallet's change, which [`Review::total_zat`] leaves out. A
+    /// shielded output is when it pays an internal address of the account's viewing key. A
+    /// PQ output is when it pays the same Bonsai receiver as a PQ input at external key 0
+    /// that the device signs, where ZIP 333's initial restrictions send PQ change. As with
+    /// [`ReviewedCoin::mine`], signing checks that input's key against the seed first.
     pub change: bool,
 }
 
@@ -96,10 +99,7 @@ struct PendingSpend {
     sighash: [u8; 32],
 }
 
-/// What the device screen shows. Amounts and addresses come from the parsed coins. ZIP 374
-/// lets a signer show a Bonsai output as change only for a ZIP 333 change key, which
-/// ZIP 333 doesn't derive yet, so the wallet's PQ change shows as an ordinary output,
-/// marked as the user's own when [`ReviewedCoin::mine`] holds.
+/// What the device screen shows. Amounts and addresses come from the parsed coins.
 pub struct Review {
     pub network: Network,
     pub account: u32,
@@ -107,7 +107,7 @@ pub struct Review {
     pub outputs: Vec<ReviewedCoin>,
     pub orchard: ReviewedPool,
     pub ironwood: ReviewedPool,
-    /// The value of the outputs, less shielded change.
+    /// The value of the outputs, less change.
     pub total_zat: u64,
     pub fee_zat: u64,
 }
@@ -345,11 +345,12 @@ impl Request {
                 change: false,
             });
         }
-        let signed_receivers: Vec<&[u8; 32]> = pq
+        let signed_receivers: Vec<(&[u8; 32], u32)> = pq
             .inputs()
             .iter()
-            .filter(|input| waits(input))
-            .map(|input| input.coin().commitment())
+            .zip(&self.pq_keys)
+            .filter(|(input, _)| waits(input))
+            .map(|(input, &index)| (input.coin().commitment(), index))
             .collect();
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
@@ -369,12 +370,19 @@ impl Request {
             if coin.format() != 0 || coin.scheme() != 1 {
                 return Err(Error::Output);
             }
+            // The key indices of the waiting inputs that spend this output's receiver.
+            let spent_keys = || {
+                signed_receivers
+                    .iter()
+                    .filter(|(receiver, _)| *receiver == coin.commitment())
+                    .map(|&(_, index)| index)
+            };
             outputs.push(ReviewedCoin {
                 memo: None,
                 address: pq_address(coin.commitment()),
                 amount_zat: coin.value().into_u64(),
-                mine: signed_receivers.contains(&coin.commitment()),
-                change: false,
+                mine: spent_keys().next().is_some(),
+                change: spent_keys().any(|index| index == 0),
             });
         }
         let total_zat = outputs

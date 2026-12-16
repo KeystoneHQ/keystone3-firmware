@@ -1011,16 +1011,17 @@ int32_t AccountPublicSavePublicInfo(uint8_t accountIndex, const char *password, 
             xPubResult = NULL;
         }
         CHECK_ERRCODE_BREAK("generate account public info", ret);
+#ifdef CYPHERPUNK_VERSION
+        // Before the SFP, whose FFI wipes `seed`.
+        if (IsZcashBonsaiSupportedForCurrentMnemonic()) {
+            ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
+            CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
+        }
+#endif
 #ifndef BTC_ONLY
         if (ret == SUCCESS_CODE && IsZcashSupportedForCurrentMnemonic()) {
             ret = CalculateAndStoreZcashSFP(seed, seedLen);
             CHECK_ERRCODE_BREAK("calculate zcash sfp", ret);
-        }
-#endif
-#ifdef CYPHERPUNK_VERSION
-        if (IsZcashBonsaiSupportedForCurrentMnemonic()) {
-            ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
-            CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
         }
 #endif
         ret = SaveCurrentPublicInfoToFlash(accountIndex, addr);

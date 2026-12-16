@@ -149,14 +149,19 @@ pub(super) fn sign(
 
 /// Derives the public key of Bonsai receiver 0 of account 0 on Mainnet and returns its hex.
 /// The device stores it with the account's public info for the Zodl and Vizor connect QRs,
-/// only for a seed with 256 bits of entropy.
+/// only for a seed with 256 bits of entropy. A wiped (all-zero) seed is refused.
 #[no_mangle]
 pub unsafe extern "C" fn derive_zcash_bonsai_connect_key(
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut SimpleResponse<c_char> {
     let seed = extract_array!(seed, u8, seed_len as usize);
-    match derive_regular_key(seed, Network::Main, 0, 0).map_err(refused) {
+    let key = if seed.iter().all(|b| *b == 0) {
+        Err(ZcashError::InvalidDataError("the seed was wiped".into()))
+    } else {
+        derive_regular_key(seed, Network::Main, 0, 0).map_err(refused)
+    };
+    match key {
         Ok(key) => {
             SimpleResponse::success(convert_c_char(hex::encode(key.public_key()))).simple_c_ptr()
         }
@@ -343,7 +348,7 @@ mod tests {
     use keystore::algorithms::zcash::calculate_seed_fingerprint;
 
     /// The connect key is the key a key request gets for receiver 0 of account 0 on Mainnet,
-    /// so the stored key matches what the device signs for.
+    /// so the stored key matches what the device signs for. A wiped seed gets none.
     #[test]
     fn derives_the_connect_key() {
         let seed = [42; 32];
@@ -358,6 +363,9 @@ mod tests {
         };
         let reply = KeyReply::decode(&request.derive(&seed).unwrap()).unwrap();
         assert_eq!(reply.public_keys, vec![key]);
+        let wiped = [0u8; 64];
+        let refused = unsafe { derive_zcash_bonsai_connect_key(wiped.as_ptr() as _, 64) };
+        assert!(unsafe { (*refused).data.is_null() });
     }
 
     /// A key request for the device's account shows its network and range, and is answered

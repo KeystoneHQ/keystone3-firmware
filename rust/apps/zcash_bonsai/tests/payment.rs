@@ -15,7 +15,7 @@ use bitcoin::{
     NetworkKind,
 };
 use core::convert::Infallible;
-use protocol::consensus::NetworkType;
+use protocol::consensus::{BranchId, NetworkType};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 use std::sync::OnceLock;
@@ -694,4 +694,47 @@ fn checks_every_input_before_the_first_signature() {
             .sign(&seed(), &mut keys, &mut rng());
         assert_eq!((signed, keys.signatures), (Err(Error::Key), 0));
     }
+}
+
+// Change only the branch field in the ZIP 374 global header, preserving
+// the rest of the wallet fixture byte for byte.
+fn replace_branch(envelope: &[u8], branch: u32) -> Vec<u8> {
+    let (header, body) = envelope.split_at(8);
+    let ((version, group, _), rest) = postcard::take_from_bytes::<(u32, u32, u32)>(body).unwrap();
+    let fields = postcard::to_allocvec(&(version, group, branch)).unwrap();
+    [header, fields.as_slice(), rest].concat()
+}
+
+#[test]
+fn reviews_signs_and_rechecks_the_exact_v7_branch() {
+    let mut req = payment();
+    let id = 0x12345678;
+    req.envelope = replace_branch(&req.envelope, id);
+    assert!(Pczt::parse_on_device(&req.envelope, NetworkType::Test).is_err());
+    let reply = sign(&req, REPLY_CAPACITY).unwrap();
+    let signed = Pczt::parse_on_device_with_branch(
+        &reply,
+        NetworkType::Test,
+        primitives::transaction::TransactionBranch::compatible_nu8,
+    )
+    .unwrap();
+    assert_eq!(signed.transaction_branch().raw(), id);
+    req.envelope = reply;
+    assert_eq!(sign(&req, REPLY_CAPACITY).unwrap(), req.envelope);
+
+    req.envelope = replace_branch(&req.envelope, id + 1);
+    assert!(matches!(
+        req.review(&wallet(), REPLY_CAPACITY),
+        Err(Error::InvalidSignature(0))
+    ));
+}
+
+#[test]
+fn rejects_v7_on_a_known_older_branch() {
+    let mut req = payment();
+    req.envelope = replace_branch(&req.envelope, BranchId::Nu7.into());
+    assert!(matches!(
+        req.review(&wallet(), REPLY_CAPACITY),
+        Err(Error::Envelope)
+    ));
 }

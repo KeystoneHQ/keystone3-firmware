@@ -63,6 +63,28 @@ pub fn get_address<P: consensus::Parameters>(params: &P, ufvk_text: &str) -> Res
     Ok(address.encode(params))
 }
 
+/// The legacy transparent (P2PKH) address at external `index` of the UFVK's transparent
+/// key. Index 0 is the transparent receiver of the default Unified Address.
+#[cfg(feature = "cypherpunk")]
+pub fn get_transparent_address<P: consensus::Parameters>(
+    params: &P,
+    ufvk_text: &str,
+    index: u32,
+) -> Result<String> {
+    use zcash_vendor::transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
+    let ufvk = UnifiedFullViewingKey::decode(params, ufvk_text)
+        .map_err(|e| ZcashError::GenerateAddressError(e.to_string()))?;
+    let index = NonHardenedChildIndex::from_index(index)
+        .ok_or_else(|| ZcashError::GenerateAddressError("hardened index".to_string()))?;
+    let address = ufvk
+        .p2pkh()
+        .ok_or_else(|| ZcashError::GenerateAddressError("no transparent key".to_string()))?
+        .derive_external_ivk()
+        .and_then(|ivk| ivk.derive_address(index))
+        .map_err(|e| ZcashError::GenerateAddressError(e.to_string()))?;
+    Ok(zcash_vendor::zcash_keys::encoding::encode_transparent_address_p(params, &address))
+}
+
 /// Parses a PCZT, checks policy, and serializes it again in one pass.
 ///
 /// # Parameters
@@ -2011,6 +2033,37 @@ mod tests {
         assert_eq!(address.unwrap(), "u1tqdskj32l9udfp0rysmca6gpz73fdqc2rmeenyhh0nfrq4vgak284ehkxefw5cf9495rdur0tparuntevp6nnetzjkyzv08m524e4swwk94asas7hm2ad5w5c64zz00hmr7nux0yhaz");
     }
 
+    /// Index 0 gives the transparent receiver of the default Unified Address, and index 1
+    /// another address.
+    #[test]
+    fn transparent_address_zero_is_the_unified_receiver() {
+        use zcash_vendor::transparent::address::TransparentAddress;
+        use zcash_vendor::zcash_address::unified::{self, Container, Encoding};
+        let ufvk = derive_ufvk(&MainNetwork, &[1; 32], "m/32'/133'/0'").unwrap();
+        let (_, _, ua) =
+            unified::Address::decode(&get_address(&MainNetwork, &ufvk).unwrap()).unwrap();
+        let hash = ua
+            .items()
+            .into_iter()
+            .find_map(|receiver| match receiver {
+                unified::Receiver::P2pkh(hash) => Some(hash),
+                _ => None,
+            })
+            .unwrap();
+        let expected = zcash_vendor::zcash_keys::encoding::encode_transparent_address_p(
+            &MainNetwork,
+            &TransparentAddress::PublicKeyHash(hash),
+        );
+        assert_eq!(
+            get_transparent_address(&MainNetwork, &ufvk, 0).unwrap(),
+            expected
+        );
+        assert_ne!(
+            get_transparent_address(&MainNetwork, &ufvk, 1).unwrap(),
+            expected
+        );
+    }
+
     #[test]
     fn test_pczt_ironwood_to_ironwood() {
         let sample = pczt::test_support::sample_ironwood_pczt();
@@ -2780,7 +2833,9 @@ mod tests {
             Pczt::parse(&bytes).unwrap()
         };
         let deposit_error = || {
-            ZcashError::InvalidPczt("transactions from NU8 can't add value to the Sapling pool".into())
+            ZcashError::InvalidPczt(
+                "transactions from NU8 can't add value to the Sapling pool".into(),
+            )
         };
 
         assert_eq!(

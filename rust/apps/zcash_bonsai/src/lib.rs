@@ -7,12 +7,14 @@ extern crate alloc;
 
 mod keys;
 mod payment;
+mod vault;
 
 pub use bonsai::PUBLIC_KEY_BYTES;
 pub use keys::{KeyReply, KeyRequest};
 pub use payment::{
     LegacyKey, LegacyKeys, Request, Review, Reviewed, ReviewedCoin, ReviewedPool, REPLY_CAPACITY,
 };
+pub use vault::{check_vault_address, Vault, VaultCheck};
 
 use alloc::vec::Vec;
 use bonsai::{params::N, KeyMode, SigningKey};

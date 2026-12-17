@@ -4,6 +4,7 @@
 #include "gui_qr_hintbox.h"
 #include "gui_status_bar.h"
 #include "account_manager.h"
+#include "account_public_info.h"
 #include "screen_manager.h"
 #include "rust.h"
 #include "gui_zcash_verify_result_widgets.h"
@@ -20,6 +21,7 @@ static const char *ZcashVerifyTitle(ZcashAddressVerification result)
 {
     switch (result) {
     case ZcashAddressOwned:
+    case ZcashVaultOwned:
         return _("zcash_verify_title_owned");
     case ZcashAddressUnsupported:
         return _("zcash_verify_title_not_fully");
@@ -37,7 +39,7 @@ void GuiZcashVerifyResultWidgetsInit(const char *address)
     const uint8_t accountIndex = GetCurrentAccountIndex();
     if (address != NULL && accountIndex <= 2 && IsZcashSupportedForCurrentMnemonic() &&
             GetZcashUFVK(accountIndex, ufvk) == SUCCESS_CODE && ufvk[0] != '\0') {
-        result = verify_zcash_address(ufvk, (char *)address);
+        result = verify_zcash_address(ufvk, (char *)GetCurrentAccountZcashBonsaiKey(), (char *)address);
     }
     CLEAR_ARRAY(ufvk);
     const char *message;
@@ -53,6 +55,18 @@ void GuiZcashVerifyResultWidgetsInit(const char *address)
         break;
     case ZcashAddressUnsupported:
         message = _("zcash_verify_unsupported");
+        break;
+    case ZcashVaultOwned:
+        message = _("This Bonsai Transparent address belongs to Account 0 of this wallet.");
+        break;
+    case ZcashVaultNotOwned:
+        message = _("This Bonsai Transparent address does not match Account 0 of this wallet.");
+        break;
+    case ZcashVaultUnavailable:
+        // Bonsai signing refuses a short seed, so only that wallet really has no vault.
+        message = GetCurrentAccountEntropyLen() < 32 ?
+                  _("This wallet has no Bonsai Transparent address. It needs a 24-word seed.") :
+                  _("This device can't check Bonsai Transparent addresses for this wallet.");
         break;
     default:
         message = _("zcash_verify_unavailable");
@@ -70,7 +84,7 @@ void GuiZcashVerifyResultWidgetsInit(const char *address)
     lv_obj_set_width(label, 408);
     label = GuiCreateIllustrateLabel(cont, message);
     lv_obj_set_width(label, 408);
-    lv_obj_set_style_text_color(label, lv_color_hex(result == ZcashAddressOwned ? 0x00CC88 : 0xF5870A), LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, lv_color_hex(result == ZcashAddressOwned || result == ZcashVaultOwned ? 0x00CC88 : 0xF5870A), LV_PART_MAIN);
     label = GuiCreateTextLabel(cont, address == NULL ? "" : address);
     lv_obj_set_width(label, 408);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);

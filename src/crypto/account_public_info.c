@@ -35,6 +35,8 @@
 #endif
 #ifdef CYPHERPUNK_VERSION
 #define ZCASH_BONSAI_KEY_HEX_LEN            80
+// "z3", the hex IV (16 bytes) and the hex ciphertext of the key padded to 96 bytes.
+#define ZCASH_BONSAI_KEY_BLOB_LEN           226
 #define ZCASH_BONSAI_KEY_JSON_KEY           "zcash_bonsai_main_key"
 #endif
 
@@ -78,6 +80,8 @@ static int32_t CalculateAndStoreZcashSFP(uint8_t *seed, int seedLen);
 #ifdef CYPHERPUNK_VERSION
 static bool IsZcashBonsaiSupportedForCurrentMnemonic(void);
 static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen);
+static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey);
+static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey);
 #endif
 #endif
 #ifdef CYPHERPUNK_VERSION
@@ -328,8 +332,12 @@ static uint8_t g_zcashSeedFingerprint[ZCASH_SFP_LEN] = {0};
 static bool g_zcashSeedFingerprintValid = false;
 #endif
 #ifdef CYPHERPUNK_VERSION
-// Hex of the public key of Bonsai receiver 0 of Zcash account 0 on Mainnet, or empty.
+// Hex of the public key of the vault, Bonsai receiver 0 of Zcash account 0 on Mainnet, or empty.
+// Only set once the stored copy is decrypted at unlock.
 static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
+// The stored copy, encrypted under the Zcash cache key like the UFVK, so the flash of a locked
+// device doesn't give the vault address away.
+static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
 #endif
 
 // 1.0.1 support slip39 for ada
@@ -1016,6 +1024,13 @@ int32_t AccountPublicSavePublicInfo(uint8_t accountIndex, const char *password, 
         if (IsZcashBonsaiSupportedForCurrentMnemonic()) {
             ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
             CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
+            uint8_t cacheKey[AES_KEY_LEN] = {0};
+            ret = VerifyAccountPasswordAndDeriveZcashCacheKey(accountIndex, password, cacheKey);
+            if (ret == SUCCESS_CODE) {
+                ret = EncryptZcashBonsaiKey(cacheKey);
+            }
+            CLEAR_ARRAY(cacheKey);
+            CHECK_ERRCODE_BREAK("encrypt zcash bonsai key", ret);
         }
 #endif
 #ifndef BTC_ONLY
@@ -1320,9 +1335,17 @@ int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int see
         return ERR_GENERAL_FAIL;
     }
 
-    SimpleResponse_c_char *encryptResult = DeriveEncryptedZcashUFVKV3(
-            accountIndex, seed, seedLen, password, NULL, 0);
-    int32_t ret = ReplaceStoredZcashUFVK(accountIndex, encryptResult);
+    uint8_t cacheKey[AES_KEY_LEN] = {0};
+    SimpleResponse_c_char *encryptResult = NULL;
+    int32_t ret = VerifyAccountPasswordAndDeriveZcashCacheKey(accountIndex, password, cacheKey);
+    if (ret == SUCCESS_CODE) {
+        encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(seed, seedLen, cacheKey, NULL, 0);
+        // The vault key moves to the new cache key in the same save. If that fails its copy is
+        // dropped, and the next unlock derives it again.
+        (void)EncryptZcashBonsaiKey(cacheKey);
+    }
+    CLEAR_ARRAY(cacheKey);
+    ret = ReplaceStoredZcashUFVK(accountIndex, encryptResult);
     if (encryptResult != NULL) {
         free_simple_response_c_char(encryptResult);
     }
@@ -1344,13 +1367,14 @@ int32_t RegenerateAndStoreCurrentZcashSFP(uint8_t accountIndex, uint8_t *seed, i
 #endif
 
 #ifdef CYPHERPUNK_VERSION
-/// Derives and saves the Bonsai key of a wallet set up before the device stored one. Does
-/// nothing for a passphrase wallet, a short seed or a wallet that has the key.
-int32_t BackfillCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password)
+/// Loads the vault's Bonsai key into RAM by decrypting the stored copy with `cacheKey`. Without
+/// a readable copy, as for a wallet set up before the device stored one, derives the key and
+/// saves it encrypted. Does nothing for a passphrase wallet or a short seed.
+int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, const uint8_t *cacheKey)
 {
     ASSERT(accountIndex <= 2);
     if (GetIsTempAccount() || !IsZcashBonsaiSupportedForCurrentMnemonic() ||
-            g_zcashBonsaiKey[0] != '\0') {
+            DecryptZcashBonsaiKey(cacheKey)) {
         return SUCCESS_CODE;
     }
 
@@ -1365,6 +1389,8 @@ int32_t BackfillCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password
         CHECK_ERRCODE_BREAK("verify seed fingerprint", ret);
         ret = CalculateAndStoreZcashBonsaiKey(seed, seedLen);
         CHECK_ERRCODE_BREAK("derive zcash bonsai key", ret);
+        ret = EncryptZcashBonsaiKey(cacheKey);
+        CHECK_ERRCODE_BREAK("encrypt zcash bonsai key", ret);
         uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
         ret = SaveCurrentPublicInfoToFlash(accountIndex, addr);
     } while (0);
@@ -1783,6 +1809,7 @@ static bool GetPublicKeyFromJsonString(const char *string)
 #endif
 #ifdef CYPHERPUNK_VERSION
     CLEAR_ARRAY(g_zcashBonsaiKey);
+    CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
 #endif
     do {
         rootJson = cJSON_Parse(string);
@@ -1808,9 +1835,9 @@ static bool GetPublicKeyFromJsonString(const char *string)
 #ifdef CYPHERPUNK_VERSION
         // A missing or malformed key is derived again at the next unlock.
         cJSON *bonsaiKeyJson = cJSON_GetObjectItem(rootJson, ZCASH_BONSAI_KEY_JSON_KEY);
-        if (cJSON_IsString(bonsaiKeyJson) &&
-                IsHexStringWithLen(bonsaiKeyJson->valuestring, ZCASH_BONSAI_KEY_HEX_LEN)) {
-            strcpy_s(g_zcashBonsaiKey, sizeof(g_zcashBonsaiKey), bonsaiKeyJson->valuestring);
+        if (cJSON_IsString(bonsaiKeyJson) && strncmp(bonsaiKeyJson->valuestring, "z3", 2) == 0 &&
+                IsHexStringWithLen(bonsaiKeyJson->valuestring + 2, ZCASH_BONSAI_KEY_BLOB_LEN - 2)) {
+            strcpy_s(g_zcashBonsaiKeyBlob, sizeof(g_zcashBonsaiKeyBlob), bonsaiKeyJson->valuestring);
         }
 #endif
         keyJson = cJSON_GetObjectItem(rootJson, "key");
@@ -1878,8 +1905,8 @@ static char *GetJsonStringFromPublicKey(void)
     }
 #endif
 #ifdef CYPHERPUNK_VERSION
-    if (g_zcashBonsaiKey[0] != '\0') {
-        cJSON_AddItemToObject(rootJson, ZCASH_BONSAI_KEY_JSON_KEY, cJSON_CreateString(g_zcashBonsaiKey));
+    if (g_zcashBonsaiKeyBlob[0] != '\0') {
+        cJSON_AddItemToObject(rootJson, ZCASH_BONSAI_KEY_JSON_KEY, cJSON_CreateString(g_zcashBonsaiKeyBlob));
     }
 #endif
     cJSON_AddItemToObject(rootJson, "key", chainsJson);
@@ -1898,6 +1925,7 @@ static void FreePublicKeyRam(void)
 #endif
 #ifdef CYPHERPUNK_VERSION
     CLEAR_ARRAY(g_zcashBonsaiKey);
+    CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
 #endif
     for (uint32_t i = 0; i < XPUB_TYPE_NUM; i++) {
         if (g_accountPublicInfo[i].value != NULL) {
@@ -1947,11 +1975,11 @@ static bool IsZcashBonsaiSupportedForCurrentMnemonic(void)
     return IsZcashSupportedForCurrentMnemonic() && GetCurrentAccountEntropyLen() >= 32;
 }
 
-/// Derives the Bonsai key the Zodl and Vizor connect QRs carry from `seed` and keeps it with
-/// the public info, to be saved with it.
+/// Derives the vault's Bonsai key from `seed` into RAM. `EncryptZcashBonsaiKey` prepares the
+/// copy that is saved.
 static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen)
 {
-    SimpleResponse_c_char *response = derive_zcash_bonsai_connect_key(seed, seedLen, false);
+    SimpleResponse_c_char *response = derive_zcash_bonsai_vault_key(seed, seedLen, false);
     if (response == NULL) {
         return ERR_GENERAL_FAIL;
     }
@@ -1965,9 +1993,59 @@ static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen)
     return ret;
 }
 
-/// The hex public key of Bonsai receiver 0 of Zcash account 0 on Mainnet, which the account's
-/// public info keeps for the Zodl and Vizor connect QRs, or NULL. A seed with less than 256
-/// bits of entropy and a passphrase wallet have none.
+/// Encrypts the vault key in RAM under `cacheKey`, in the UFVK's z3 format, as the copy to save
+/// with the public info. With no key in RAM there is no copy.
+static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey)
+{
+    CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
+    if (g_zcashBonsaiKey[0] == '\0') {
+        return SUCCESS_CODE;
+    }
+    uint8_t iv[16];
+    TrngGet(iv, sizeof(iv));
+    SimpleResponse_c_char *response = rust_encrypt_ufvk_blob_v3(
+            g_zcashBonsaiKey, (uint8_t *)cacheKey, AES_KEY_LEN, iv, sizeof(iv));
+    CLEAR_ARRAY(iv);
+    if (response == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    int32_t ret = response->error_code;
+    if (ret == SUCCESS_CODE &&
+            strnlen_s(response->data, sizeof(g_zcashBonsaiKeyBlob)) == ZCASH_BONSAI_KEY_BLOB_LEN) {
+        strcpy_s(g_zcashBonsaiKeyBlob, sizeof(g_zcashBonsaiKeyBlob), response->data);
+    } else if (ret == SUCCESS_CODE) {
+        ret = ERR_GENERAL_FAIL;
+    }
+    free_simple_response_c_char(response);
+    return ret;
+}
+
+/// Decrypts the stored vault key with `cacheKey` into RAM. Returns false when there is no stored
+/// copy or it doesn't decrypt to a key.
+static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey)
+{
+    CLEAR_ARRAY(g_zcashBonsaiKey);
+    if (g_zcashBonsaiKeyBlob[0] == '\0') {
+        return false;
+    }
+    SimpleResponse_c_char *response = rust_decrypt_ufvk_blob_v3(
+            g_zcashBonsaiKeyBlob, (uint8_t *)cacheKey, AES_KEY_LEN);
+    if (response == NULL) {
+        return false;
+    }
+    if (response->error_code == SUCCESS_CODE &&
+            IsHexStringWithLen(response->data, ZCASH_BONSAI_KEY_HEX_LEN)) {
+        strcpy_s(g_zcashBonsaiKey, sizeof(g_zcashBonsaiKey), response->data);
+    }
+    ClearSensitiveCString(response->data);
+    free_simple_response_c_char(response);
+    return g_zcashBonsaiKey[0] != '\0';
+}
+
+/// The hex public key of the vault, Bonsai receiver 0 of Zcash account 0 on Mainnet, which the
+/// account's public info keeps encrypted so the device can show and recognize the vault without
+/// the seed, or NULL until it's decrypted at unlock. A seed with less than 256 bits of entropy and
+/// a passphrase wallet have none.
 const char *GetCurrentAccountZcashBonsaiKey(void)
 {
     return g_zcashBonsaiKey[0] == '\0' ? NULL : g_zcashBonsaiKey;

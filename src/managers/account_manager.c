@@ -1015,7 +1015,7 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
         // A passphrase wallet gets none, as on Mainnet.
         memset_s(g_zcashTestnetBonsaiKey[accountIndex], ZCASH_BONSAI_KEY_BUFFER_SIZE, '\0', ZCASH_BONSAI_KEY_BUFFER_SIZE);
         if (GetCurrentAccountEntropyLen() >= 32 && !GetIsTempAccount()) {
-            SimpleResponse_c_char *keyResponse = derive_zcash_bonsai_connect_key(
+            SimpleResponse_c_char *keyResponse = derive_zcash_bonsai_vault_key(
                     seed, GetCurrentAccountSeedLen(), true);
             if (keyResponse != NULL) {
                 if (keyResponse->error_code == SUCCESS_CODE && keyResponse->data != NULL) {
@@ -1137,9 +1137,9 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 
         SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
-        // Without the key the connect QR only leaves it out, so a failure doesn't stop the unlock.
-        if (BackfillCurrentZcashBonsaiKey(accountIndex, password) != SUCCESS_CODE) {
-            printf("zcash bonsai key backfill failed\r\n");
+        // Without the key the device only leaves the vault out, so a failure doesn't stop the unlock.
+        if (LoadCurrentZcashBonsaiKey(accountIndex, password, cacheKey) != SUCCESS_CODE) {
+            printf("zcash bonsai key load failed\r\n");
         }
         ret = SUCCESS_CODE;
     } while (0);

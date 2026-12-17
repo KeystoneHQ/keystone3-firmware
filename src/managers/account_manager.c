@@ -1039,6 +1039,10 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 
         SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
+        // Without the key the device only leaves the vault out, so a failure doesn't stop the unlock.
+        if (BackfillCurrentZcashBonsaiKey(accountIndex, password) != SUCCESS_CODE) {
+            printf("zcash bonsai key backfill failed\r\n");
+        }
         ret = SUCCESS_CODE;
     } while (0);
 

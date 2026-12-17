@@ -227,15 +227,20 @@ keys, finalized legacy inputs, invalid PQ signatures or final scripts, and unfin
 inputs that require more than a single Bonsai key. The signed reply must fit 64 KiB,
 including 64 bytes for each missing shielded signature.
 
-The screen shows the network, fee and total of all outputs, including payments back to
-the wallet. It groups spends and outputs by pool. Shielded outputs show the checked user
-address or a unified address for the receiver, and any recovered memo. The device
-refuses a memo unless it's text of printable ASCII and line feeds, since the review
-fonts can't draw other characters. Zero outputs without a memo or user address are
-hidden. The device doesn't infer change from wallet labels. It tags a PQ output "Mine"
-when it pays the same Bonsai receiver as a PQ input that waits for the device's
-signature, since signing checks that input's key against the seed. Offline review
-doesn't verify proofs or chain membership.
+The screen shows the network, fee and total of all outputs except change, including
+other payments back to the wallet. It groups spends and outputs by pool.
+Shielded outputs show the checked user address or a unified address for the receiver,
+and any recovered memo. The device refuses a memo unless it's text of printable ASCII
+and line feeds, since the review fonts can't draw other characters. Zero outputs without
+a memo or user address are hidden. The device doesn't infer change from wallet labels.
+It checks each shielded output's receiver against the account's stored viewing key, and
+shows one to an internal address as change and one to any of its addresses as the
+user's own. It tags a PQ output "Mine" when it pays the same Bonsai receiver as a PQ
+input that waits for the device's signature, since signing checks that input's key
+against the seed. When that input is at external key 0, where ZIP 333's initial
+restrictions send PQ change, the output is tagged change instead, keeps its address and
+stays out of the total. Offline review doesn't verify proofs or chain
+membership.
 
 After unlock the device matches the shielded viewing key and each waiting PQ key to
 the seed and account. It signs each missing Orchard and Ironwood spend authorization

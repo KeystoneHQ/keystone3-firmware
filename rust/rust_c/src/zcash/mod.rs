@@ -201,7 +201,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        return match bonsai::display(bytes, seed_fingerprint, 0) {
+        return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };

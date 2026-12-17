@@ -4,7 +4,12 @@
 //! which decode it again at each step.
 
 use super::structs::DisplayPczt;
-use crate::common::{structs::SimpleResponse, types::PtrBytes, utils::convert_c_char};
+use super::ZcashAddressVerification;
+use crate::common::{
+    structs::SimpleResponse,
+    types::{PtrBytes, PtrString},
+    utils::{check_recover_c_char_lossy, convert_c_char},
+};
 use crate::extract_array;
 use alloc::{
     format,
@@ -17,8 +22,8 @@ use app_zcash::{
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
 use app_zcash_bonsai::{
-    derive_regular_key, Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed,
-    ReviewedCoin, ReviewedPool, REPLY_CAPACITY,
+    check_vault_address, derive_regular_key, Error, KeyRequest, LegacyKeys, Network, Request,
+    Review, Reviewed, ReviewedCoin, ReviewedPool, Vault, VaultCheck, REPLY_CAPACITY,
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
 use cty::c_char;
@@ -167,6 +172,39 @@ pub unsafe extern "C" fn derive_zcash_bonsai_vault_key(
             SimpleResponse::success(convert_c_char(hex::encode(key.public_key()))).simple_c_ptr()
         }
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// The Mainnet vault whose key is `key_hex`, the hex public key the device stores.
+fn vault(key_hex: &str) -> Result<Vault, ZcashError> {
+    let key = hex::decode(key_hex)
+        .map_err(|_| ZcashError::InvalidDataError("the vault key isn't hex".into()))?;
+    Vault::new(Network::Main, &key).map_err(refused)
+}
+
+/// The vault address for `vault_key`, the hex public key the device stores for the vault.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_bonsai_vault_address(
+    vault_key: PtrString,
+) -> *mut SimpleResponse<c_char> {
+    let (_, key) = check_recover_c_char_lossy(vault_key);
+    match vault(&key) {
+        Ok(vault) => SimpleResponse::success(convert_c_char(vault.address())).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// Checks `text`, a scanned Mainnet PQ address, against the vault whose stored key is
+/// `vault_key`, if the device has one.
+pub(super) fn verify_vault(vault_key: Option<&str>, text: &str) -> ZcashAddressVerification {
+    use ZcashAddressVerification::*;
+    let vault = vault_key.and_then(|key| vault(key).ok());
+    match check_vault_address(Network::Main, vault.as_ref(), text) {
+        VaultCheck::Owned => ZcashVaultOwned,
+        VaultCheck::NotOwned => ZcashVaultNotOwned,
+        VaultCheck::Unsupported => ZcashAddressUnsupported,
+        VaultCheck::Unavailable => ZcashVaultUnavailable,
+        VaultCheck::Invalid => ZcashAddressInvalid,
     }
 }
 
@@ -367,6 +405,46 @@ mod tests {
         let wiped = [0u8; 64];
         let refused = unsafe { derive_zcash_bonsai_vault_key(wiped.as_ptr() as _, 64) };
         assert!(unsafe { (*refused).data.is_null() });
+    }
+
+    /// The stored key gives the software wallet's vault address, which verifies as the
+    /// vault. Another key's address doesn't, and without a key nothing does.
+    #[test]
+    fn shows_and_verifies_the_vault() {
+        let seed = [42; 32];
+        let key = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32) };
+        let key = unsafe { recover_c_char((*key).data) };
+        let address = unsafe { zcash_bonsai_vault_address(convert_c_char(key.clone())) };
+        let address = unsafe { recover_c_char((*address).data) };
+        let expected = Vault::new(
+            Network::Main,
+            &derive_regular_key(&seed, Network::Main, 0, 0)
+                .unwrap()
+                .public_key(),
+        )
+        .unwrap()
+        .address();
+        assert_eq!(address, expected);
+        assert!(matches!(
+            verify_vault(Some(&key), &address),
+            ZcashAddressVerification::ZcashVaultOwned
+        ));
+        let other = Vault::new(
+            Network::Main,
+            &derive_regular_key(&seed, Network::Main, 0, 1)
+                .unwrap()
+                .public_key(),
+        )
+        .unwrap()
+        .address();
+        assert!(matches!(
+            verify_vault(Some(&key), &other),
+            ZcashAddressVerification::ZcashVaultNotOwned
+        ));
+        assert!(matches!(
+            verify_vault(None, &address),
+            ZcashAddressVerification::ZcashVaultUnavailable
+        ));
     }
 
     /// A key request for the device's account shows its network and range, and is answered

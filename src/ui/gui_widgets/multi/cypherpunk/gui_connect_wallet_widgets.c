@@ -1,6 +1,7 @@
 #include "gui_connect_wallet_widgets.h"
 #include "account_public_info.h"
 #include "version.h"
+#include "usb_task.h"
 #include "gui.h"
 #include "gui_button.h"
 #include "gui_hintbox.h"
@@ -11,6 +12,7 @@
 #include "rust.h"
 #include "user_memory.h"
 #include "gui_keyboard_hintbox.h"
+#include "gui_lock_widgets.h"
 #include "gui_pending_hintbox.h"
 #include "account_manager.h"
 #include "gui_animating_qrcode.h"
@@ -141,6 +143,13 @@ static lv_obj_t *g_egAddressIndex[DERIVATION_PATH_EG_LEN];
 static lv_obj_t *g_coinCont = NULL;
 static lv_obj_t *g_coinTitleLabel = NULL;
 static lv_obj_t *g_openMoreHintBox = NULL;
+// Zodl/Vizor QR shows the Testnet account. Resets when the page closes.
+static bool g_zcashTestnet = false;
+// The pending box is up for a Testnet derivation this page's password box started.
+static bool g_zcashTestnetDeriving = false;
+// False from a QR's regeneration until its first frame arrives. Frames the old QR queued before
+// it was replaced arrive meanwhile and are dropped.
+static bool g_qrFrameReady = false;
 static lv_obj_t *g_bottomCont = NULL;
 static bool g_isCoinReselected = false;
 static lv_obj_t *g_derivationPathCont = NULL;
@@ -180,10 +189,29 @@ static void OpenQRCodeHandler(lv_event_t *e)
     GuiEmitSignal(SIG_SETUP_VIEW_TILE_NEXT, NULL, 0);
 }
 
+/// True while the user sees this page, not the lock screen or a view opened over it.
+/// Late Testnet results draw nothing otherwise.
+static bool ConnectWalletIsShown(void)
+{
+    return !GuiLockScreenIsTop() && GuiCheckIfTopView(&g_connectWalletView);
+}
+
+/// Shows a wrong Testnet password on its prompt. A result that arrives after the prompt
+/// closed, or while another page covers it, still closes USB and locks the device at the
+/// attempt limit, as the prompt would have.
+/// If the device has locked meanwhile, it only closes USB, since the lock already holds the device.
 void GuiConnectWalletPasswordErrorCount(void *param)
 {
     PasswordVerifyResult_t *passwordVerifyResult = (PasswordVerifyResult_t *)param;
-    GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    bool locked = GuiLockScreenIsTop();
+    if (g_keyboardWidget != NULL && ConnectWalletIsShown()) {
+        GuiShowErrorNumber(g_keyboardWidget, passwordVerifyResult);
+    } else if (passwordVerifyResult->errorCount >= MAX_CURRENT_PASSWORD_ERROR_COUNT_SHOW_HINTBOX) {
+        CloseUsb();
+        if (!locked) {
+            GuiHintBoxToLockSreen();
+        }
+    }
 }
 
 void GuiConnectShowRsaSetupasswordHintbox(void)
@@ -353,9 +381,16 @@ UREncodeResult *GuiGetZecData(void)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
     UREncodeResult *urEncode = NULL;
-    if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) != SUCCESS_CODE ||
-            GetZcashSFP(GetCurrentAccountIndex(), sfp) != SUCCESS_CODE) {
-        printf("zcash connect: cache not ready for account %d\r\n", GetCurrentAccountIndex());
+    // This runs as a queued job, and the device can lock and log out before it does.
+    uint8_t accountIndex = GetCurrentAccountIndex();
+    if (accountIndex > 2) {
+        return NULL;
+    }
+    int32_t ufvkRet = g_zcashTestnet ? GetZcashTestnetUFVK(accountIndex, ufvk)
+                      : GetZcashUFVK(accountIndex, ufvk);
+    if (ufvkRet != SUCCESS_CODE ||
+            GetZcashSFP(accountIndex, sfp) != SUCCESS_CODE) {
+        printf("zcash connect: cache not ready for account %d\r\n", accountIndex);
         memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
         memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
         return NULL;
@@ -370,7 +405,10 @@ UREncodeResult *GuiGetZecData(void)
     char firmwareVersion[32];
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
-    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion);
+    urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion,
+                                           (char *)(g_zcashTestnet ? GetZcashTestnetBonsaiKey(accountIndex)
+                                                   : GetCurrentAccountZcashBonsaiKey()),
+                                           g_zcashTestnet);
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
@@ -420,7 +458,10 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
 
     lv_obj_t *qrcode = IsPrivateQrMode() ? g_connectWalletTileView.privateModeQrCode
                        : g_connectWalletTileView.qrCode;
+    g_qrFrameReady = false;
     GuiAnimatingQRCodeInit(qrcode, func, true);
+    // Clear the previous QR, so a failed generation can't leave it under a new label.
+    GuiAnimatingQRCodeUpdate("", 0);
 }
 
 static void QRCodePause(bool pause)
@@ -428,14 +469,43 @@ static void QRCodePause(bool pause)
     GuiAnimatingQRCodeControl(pause);
 }
 
+/// Shows the first QR frame, and names the Testnet network only once its QR is ready.
 void GuiConnectWalletHandleURGenerate(char *data, uint16_t len)
 {
+    g_qrFrameReady = true;
     GuiAnimantingQRCodeFirstUpdate(data, len);
+    if (g_zcashTestnet) {
+        lv_label_set_text(g_coinTitleLabel, _("wallet_profile_network_test"));
+    }
 }
 
+/// Closes the pending box when the QR can't be built and shows why, instead of
+/// leaving the page covered. A failure without a Rust result arrives with an
+/// empty payload, which on a device is still a non-null `param`.
+void GuiConnectWalletHandleURGenerateFail(void *param, uint16_t len)
+{
+    GuiPendingHintBoxRemove();
+    // The Zcash QR job fails when a lock logged the account out before it ran.
+    if (!ConnectWalletIsShown()) {
+        return;
+    }
+    UREncodeResult *result = NULL;
+    if (param != NULL && len == sizeof(result)) {
+        memcpy(&result, param, sizeof(result));
+    }
+    if (result != NULL) {
+        GuiCreateRustErrorWindow(result->error_code, result->error_message, NULL, NULL);
+    } else {
+        GuiCreateErrorCodeWindow(ERR_INVALID_QRCODE, NULL, NULL);
+    }
+}
+
+/// Shows the next QR frame, unless it's from a QR that was replaced and the new one isn't ready.
 void GuiConnectWalletHandleURUpdate(char *data, uint16_t len)
 {
-    GuiAnimatingQRCodeUpdate(data, len);
+    if (g_qrFrameReady) {
+        GuiAnimatingQRCodeUpdate(data, len);
+    }
 }
 
 void ConnectWalletReturnHandler(lv_event_t *e)
@@ -765,14 +835,94 @@ static void OpenDerivationPath()
     g_derivationPathCont = bgCont;
 }
 
+/// Resumes the QR animation when the Testnet password box closes without a
+/// derivation.
+static void ZcashTestnetKeyboardClosed(lv_event_t *e)
+{
+    QRCodePause(false);
+}
+
+/// Closes the Testnet password box without resuming the QR animation.
+static void CloseZcashTestnetKeyboard(void)
+{
+    if (g_keyboardWidget != NULL && g_keyboardWidget->keyboardHintBox != NULL) {
+        lv_obj_remove_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed);
+    }
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
+}
+
+/// Switches the Zodl/Vizor QR between the Mainnet and Testnet accounts. The
+/// first switch to Testnet for this wallet since the device started asks for
+/// the password to derive the key.
+static void ZcashNetworkHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_openMoreHintBox);
+    char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
+    if (g_zcashTestnet || GetZcashTestnetUFVK(GetCurrentAccountIndex(), ufvk) == SUCCESS_CODE) {
+        memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
+        g_zcashTestnet = !g_zcashTestnet;
+        GuiConnectWalletSetQrdata(g_connectWalletTileView.walletIndex);
+        return;
+    }
+    // Each QR frame queues work on the task that verifies the password and
+    // derives the key. During the derivation that queue fills up and drops the
+    // job that builds the Testnet QR, so the animation stays paused until then.
+    QRCodePause(true);
+    g_keyboardWidget = GuiCreateKeyboardWidget(g_pageWidget->contentZone);
+    lv_obj_add_event_cb(g_keyboardWidget->keyboardHintBox, ZcashTestnetKeyboardClosed, LV_EVENT_DELETE, NULL);
+    SetKeyboardWidgetSelf(g_keyboardWidget, &g_keyboardWidget);
+    static uint16_t sig = SIG_ZCASH_TESTNET_UFVK_WITH_PASSWORD;
+    SetKeyboardWidgetSig(g_keyboardWidget, &sig);
+}
+
+/// Swaps the password box for the pending box once the password is accepted,
+/// so the Testnet key derivation shows progress and can't be started twice.
+/// Does nothing if the box was closed first or the page is covered, and the
+/// derivation's result is then ignored.
+void GuiConnectWalletZcashTestnetDeriving(void)
+{
+    if (g_keyboardWidget == NULL || !ConnectWalletIsShown()) {
+        return;
+    }
+    CloseZcashTestnetKeyboard();
+    GuiPendingHintBoxOpen(_("Pending"), _("generating_qr_codes"));
+    g_zcashTestnetDeriving = true;
+}
+
+/// Shows the Testnet QR once the key is derived, or the derivation error.
+void GuiConnectWalletZcashTestnetResult(int32_t ret)
+{
+    if (!g_zcashTestnetDeriving) {
+        return;
+    }
+    g_zcashTestnetDeriving = false;
+    GuiPendingHintBoxRemove();
+    GuiDeleteKeyboardWidget(g_keyboardWidget);
+    // After a lock, keep the Mainnet QR. It resumes on unlock.
+    if (!ConnectWalletIsShown()) {
+        return;
+    }
+    if (ret != SUCCESS_CODE) {
+        QRCodePause(false);
+        GuiCreateErrorCodeWindow(ret, NULL, NULL);
+        return;
+    }
+    g_zcashTestnet = true;
+    GuiConnectWalletSetQrdata(g_connectWalletTileView.walletIndex);
+}
+
 static void OpenMoreHandler(lv_event_t *e)
 {
     int hintboxHeight = 132;
     lv_obj_t *btn = NULL;
     WALLET_LIST_INDEX_ENUM *wallet = lv_event_get_user_data(e);
+    bool isZcashWallet = *wallet == WALLET_LIST_ZODL || *wallet == WALLET_LIST_VIZOR;
 
     if (IsSupportEncryption()) {
         hintboxHeight = 228;
+    }
+    if (isZcashWallet) {
+        hintboxHeight += 96;
     }
 
     g_openMoreHintBox = GuiCreateHintBox(hintboxHeight);
@@ -787,6 +937,13 @@ static void OpenMoreHandler(lv_event_t *e)
         hintboxHeight = 228;
         btn = GuiCreateSelectButton(g_openMoreHintBox, _("private_mode_qr"), &imgQrcode36px, PrivateModeQRSharingHandler, wallet, true);
         lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -120);
+    }
+
+    if (isZcashWallet) {
+        btn = GuiCreateSelectButton(g_openMoreHintBox,
+                                    g_zcashTestnet ? _("wallet_profile_network_main") : _("wallet_profile_network_test"),
+                                    &imgSwitch, ZcashNetworkHandler, wallet, true);
+        lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, IsSupportEncryption() ? -216 : -120);
     }
 }
 
@@ -837,6 +994,7 @@ int8_t GuiConnectWalletPrevTile(void)
         SetNavBarRightBtn(g_pageWidget->navBarWidget, NVS_RIGHT_BUTTON_BUTT, NULL,
                           NULL);
         GuiAnimatingQRCodeDestroyTimer();
+        g_zcashTestnet = false;
         break;
     case CONNECT_WALLET_QRCODE_PRIVATE_MODE:
         SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, ReturnHandler,
@@ -884,7 +1042,10 @@ void GuiConnectWalletRefresh(void)
                           OpenMoreHandler, &g_connectWalletTileView.walletIndex);
         SetWallet(g_pageWidget->navBarWidget, g_connectWalletTileView.walletIndex,
                   NULL);
-        QRCodePause(false);
+        // The Testnet password box keeps the QR paused. See ZcashNetworkHandler.
+        if (g_keyboardWidget == NULL) {
+            QRCodePause(false);
+        }
     }
     if (g_derivationPathCont != NULL) {
         GUI_DEL_OBJ(g_derivationPathCont);
@@ -893,6 +1054,10 @@ void GuiConnectWalletRefresh(void)
 }
 void GuiConnectWalletDeInit(void)
 {
+    g_zcashTestnet = false;
+    g_zcashTestnetDeriving = false;
+    // The password box sits on the screen, not the page, so it outlives the page.
+    CloseZcashTestnetKeyboard();
     GUI_DEL_OBJ(g_openMoreHintBox)
     GUI_DEL_OBJ(g_coinCont)
     GUI_DEL_OBJ(g_derivationPathCont)

@@ -34,7 +34,6 @@ static void ForgetHandler(lv_event_t *e);
 static void CloseKeyBoardWidgetHandler(lv_event_t *e);
 static void GuiShowPasswordErrorHintBox(KeyboardWidget_t *keyboardWidget);
 static void LockDeviceHandler(lv_event_t *e);
-static void GuiHintBoxToLockSreen(void);
 static void CountDownHandler(lv_timer_t *timer);
 static void GuiCountDownTimerDestruct(KeyboardWidget_t *keyboardWidget);
 
@@ -547,7 +546,8 @@ static void LockDeviceHandler(lv_event_t *e)
     GuiHintBoxToLockSreen();
 }
 
-static void GuiHintBoxToLockSreen(void)
+/// Sends the device to the lock screen, as the attempts-exceeded hint box does when it closes.
+void GuiHintBoxToLockSreen(void)
 {
     static uint16_t sig = SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS;
     GuiLockScreenUpdatePurpose(LOCK_SCREEN_PURPOSE_UNLOCK);

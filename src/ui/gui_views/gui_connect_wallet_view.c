@@ -1,4 +1,5 @@
 #include "gui.h"
+#include "gui_model.h"
 #include "gui_views.h"
 #include "gui_status_bar.h"
 #include "gui_connect_wallet_widgets.h"
@@ -77,6 +78,39 @@ int32_t GuiConnectWalletViewEventProcess(void* self, uint16_t usEvent, void* par
         break;
     case SIG_SETUP_RSA_PRIVATE_KEY_GENERATE_ADDRESS:
         GuiUpdatePendingHintBoxSubtitle(_("GeneratingRsaAddress"));
+        break;
+#endif
+#ifdef CYPHERPUNK_VERSION
+    // From the lock screen the Testnet attempt limit opens. Unlocking goes home.
+    case SIG_VERIFY_PASSWORD_FAIL:
+        if (param == NULL || usLen != sizeof(PasswordVerifyResult_t) ||
+                ((PasswordVerifyResult_t *)param)->signal != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            return ERR_GUI_UNHANDLED;
+        }
+        GuiLockScreenPassCode(false);
+        GuiLockScreenErrorCount(param);
+        break;
+    case SIG_VERIFY_PASSWORD_PASS:
+        if (param == NULL || usLen < sizeof(uint16_t) || *(uint16_t *)param != SIG_LOCK_VIEW_SCREEN_GO_HOME_PASS) {
+            return ERR_GUI_UNHANDLED;
+        }
+        GuiLockScreenToHome();
+        break;
+    case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL:
+        if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
+            GuiConnectWalletPasswordErrorCount(param);
+        }
+        break;
+    case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_PASS:
+        GuiConnectWalletZcashTestnetDeriving();
+        break;
+    case SIG_BACKGROUND_UR_GENERATE_FAIL:
+        GuiConnectWalletHandleURGenerateFail(param, usLen);
+        break;
+    case SIG_ZCASH_TESTNET_UFVK_RESULT:
+        if (param != NULL && usLen == sizeof(int32_t)) {
+            GuiConnectWalletZcashTestnetResult(*(int32_t *)param);
+        }
         break;
 #endif
     default:

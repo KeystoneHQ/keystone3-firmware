@@ -159,6 +159,14 @@ int32_t GUI_InitViewEventProcess(void *self, uint16_t usEvent, void *param, uint
     case SIG_FIRMWARE_VERIFY_PASSWORD_FAIL:
         GuiFirmwareUpdateVerifyPasswordErrorCount(param);
         break;
+#ifdef CYPHERPUNK_VERSION
+    case SIG_ZCASH_TESTNET_UFVK_VERIFY_PASSWORD_FAIL:
+        // Connect Wallet closed before its Testnet password result came back.
+        if (param != NULL && usLen == sizeof(PasswordVerifyResult_t)) {
+            GuiConnectWalletPasswordErrorCount(param);
+        }
+        break;
+#endif
     case SIG_SETTING_CHECKSUM_PERCENT:
         if (param != NULL) {
             percent = *(uint8_t *)param;

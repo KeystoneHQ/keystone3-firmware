@@ -167,8 +167,9 @@ impl AskCacheSlot {
 /// One inline, scrubbed spend authorizing key slot shared by every PCZT and
 /// pool pass in a signing request.
 ///
-/// Create one cache per request, pass it to each PCZT signed with the same seed,
-/// never reuse it with another seed, and let it drop before the seed leaves
+/// Create one cache per request, pass it to each PCZT signed with the same seed
+/// and network, never reuse it with another seed or network, and let it drop
+/// before the seed leaves
 /// request scope. A hit reuses the cached key without another ZIP 32 derivation.
 /// Changing account scrubs the old key before replacement; dropping the cache
 /// scrubs the final key.
@@ -203,6 +204,8 @@ struct SeedSigner<'a> {
     /// Restricts checked production signing to the account the user reviewed.
     /// The raw `sign_pczt` helper passes `None` to preserve its unscoped API.
     selected_account: Option<zcash_vendor::zip32::AccountId>,
+    /// ZIP 32 coin type of the checked network (133 Mainnet, 1 Testnet).
+    coin_type: u32,
     pool: ShieldedPool,
     /// Borrowed so every PCZT and both pool passes can share one scrubbed
     /// slot. See [`SpendAuthCache`] for the request-scoping contract.
@@ -218,6 +221,7 @@ impl<'a> SeedSigner<'a> {
         seed: &'a [u8],
         seed_fingerprint: [u8; 32],
         selected_account: Option<zcash_vendor::zip32::AccountId>,
+        coin_type: u32,
         pool: ShieldedPool,
         ask_cache: &'a SpendAuthCache,
     ) -> Self {
@@ -225,6 +229,7 @@ impl<'a> SeedSigner<'a> {
             seed,
             seed_fingerprint,
             selected_account,
+            coin_type,
             pool,
             ask_cache,
             signed: Cell::new(0),
@@ -235,8 +240,9 @@ impl<'a> SeedSigner<'a> {
         &self,
         account_index: zcash_vendor::zip32::AccountId,
     ) -> Result<orchard::keys::SpendAuthorizingKey, ZcashError> {
-        let osk = orchard::keys::SpendingKey::from_zip32_seed(self.seed, 133, account_index)
-            .map_err(|e| {
+        let osk =
+            orchard::keys::SpendingKey::from_zip32_seed(self.seed, self.coin_type, account_index)
+                .map_err(|e| {
                 ZcashError::SigningError(format!(
                     "failed to derive {} spending key: {e:?}",
                     self.pool
@@ -330,7 +336,7 @@ impl PcztSigner for SeedSigner<'_> {
         let Some(account_index) = super::matching_seed_supported_orchard_account(
             &self.seed_fingerprint,
             action.spend().zip32_derivation().as_ref(),
-            133,
+            self.coin_type,
             self.pool,
         )?
         else {
@@ -386,7 +392,7 @@ pub(crate) fn sign_pczt_with_encoding(
 /// cache so PCZTs for the selected account share one derivation.
 #[cfg(feature = "cypherpunk")]
 pub fn sign_and_redact_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Pczt> {
-    sign_and_redact_pczt_with_cache(pczt, seed, None, &SpendAuthCache::new())
+    sign_and_redact_pczt_with_cache(pczt, seed, None, 133, &SpendAuthCache::new())
 }
 
 /// [`sign_and_redact_pczt`] with a caller-provided [`SpendAuthCache`]. When
@@ -395,11 +401,14 @@ pub fn sign_and_redact_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Pczt> {
 /// unscoped [`sign_pczt`] path. The normal batch path derives its selected
 /// account key once and reuses it across PCZTs and pools. An account change
 /// scrubs and replaces the slot. The cache must not be reused with another seed.
+/// Shielded keys are derived under `coin_type`, which must be the coin type of
+/// the network the PCZT was checked for.
 #[cfg(feature = "cypherpunk")]
 pub(crate) fn sign_and_redact_pczt_with_cache(
     pczt: Pczt,
     seed: &[u8],
     selected_account: Option<zcash_vendor::zip32::AccountId>,
+    coin_type: u32,
     ask_cache: &SpendAuthCache,
 ) -> crate::Result<Pczt> {
     super::validate_supported_pczt(&pczt)?;
@@ -415,6 +424,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
         seed,
         seed_fingerprint,
         selected_account,
+        coin_type,
         ShieldedPool::Orchard,
         ask_cache,
     );
@@ -429,6 +439,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
         seed,
         seed_fingerprint,
         selected_account,
+        coin_type,
         ShieldedPool::Ironwood,
         ask_cache,
     );
@@ -647,7 +658,7 @@ mod tests {
             (ShieldedPool::Orchard, 1),
             (ShieldedPool::Orchard, 0),
         ] {
-            let signer = SeedSigner::new(&seed, fingerprint, None, pool, &cache);
+            let signer = SeedSigner::new(&seed, fingerprint, None, 133, pool, &cache);
             let bytes = signer
                 .with_spend_authorizing_key(account(i), |ask| Ok(ask_scalar_bytes(ask)))
                 .unwrap();
@@ -668,6 +679,7 @@ mod tests {
                 Pczt::parse(&sample.bytes).unwrap(),
                 &sample.seed,
                 None,
+                133,
                 &cache,
             )
             .expect("shared-cache PCZT should sign");
@@ -691,6 +703,7 @@ mod tests {
             pczt,
             &sample.seed,
             Some(account_one),
+            133,
             &SpendAuthCache::new(),
         )
         .expect("account-1 spend should sign when account 1 is selected");
@@ -714,6 +727,7 @@ mod tests {
             Pczt::parse(&sample.bytes).unwrap(),
             &sample.seed,
             Some(zip32::AccountId::ZERO),
+            133,
             &SpendAuthCache::new(),
         );
 
@@ -727,6 +741,7 @@ mod tests {
             Pczt::parse(&sample.bytes).unwrap(),
             &sample.seed,
             Some(zip32::AccountId::try_from(1).unwrap()),
+            133,
             &SpendAuthCache::new(),
         );
 

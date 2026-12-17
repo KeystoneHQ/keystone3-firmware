@@ -33,6 +33,8 @@ The specification uses CDDL;
 zcash-accounts = {
     seed-fingerprint: bytes.32, ; the seed fingerprint specified by ZIP-32 to identify the wallet
     accounts: [+ zcash-ufvk],
+    ? device-version: text, ; key 3, the firmware version
+    ? bonsai-keys: [+ bytes], ; key 4, one Bonsai ZBKR key reply per account, in account order
 }
 
 zcash-ufvk = {
@@ -44,6 +46,8 @@ zcash-ufvk = {
 ```
 
 `zcash-ufvk` describes the UFVK of a Zcash account. Each seed has multiple accounts with different indexes. For index 0, `zcash-ufvk` should contain a BIP32 extended public key with path `M/44'/133'/0'` (transparent) and an Orchard FVK with path `M_orchard/32'/133'/0'` (Orchard).
+
+Decoders before ur-registry `sdk-0.2.6` (Keystone SDK 0.9.0) skip only one unknown key at the end of the map, so they reject an export with both `device-version` and `bonsai-keys`. For a seed with 256 bits of entropy, the Zodl and Vizor exports carry `bonsai-keys` with the Mainnet key of receiver 0, so a wallet needs no key request before it shows a Quantum-Safe address. The device derives that key when the wallet is set up, or at the first unlock of an older wallet, and keeps it with the account's public keys. The Testnet export carries the Testnet key instead, which the device derives when Testnet is turned on. A passphrase wallet's export leaves it out on both networks.
 
 #### CDDL for Zcash PCZT
 

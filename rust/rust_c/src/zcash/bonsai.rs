@@ -175,20 +175,27 @@ pub(super) fn sign(
         .map_err(refused)
 }
 
-/// Derives the public key of the vault, Bonsai receiver 0 of account 0 on Mainnet, and
-/// returns its hex. The device stores it with the account's public info, only for a seed
-/// with 256 bits of entropy, to show and check the vault without the seed. A wiped
-/// (all-zero) seed is refused.
+/// Derives the public key of Bonsai receiver 0 of account 0, on Testnet when `testnet` is
+/// set and on Mainnet otherwise, and returns its hex. The Mainnet key is the vault's, which
+/// the device stores with the account's public info to show and check the vault without the
+/// seed. The Testnet key goes in the Testnet connect QR once Testnet is turned on. The device
+/// derives either only for a seed with 256 bits of entropy. A wiped (all-zero) seed is refused.
 #[no_mangle]
 pub unsafe extern "C" fn derive_zcash_bonsai_vault_key(
     seed: PtrBytes,
     seed_len: u32,
+    testnet: bool,
 ) -> *mut SimpleResponse<c_char> {
     let seed = extract_array!(seed, u8, seed_len as usize);
+    let network = if testnet {
+        Network::Test
+    } else {
+        Network::Main
+    };
     let key = if seed.iter().all(|b| *b == 0) {
         Err(ZcashError::InvalidDataError("the seed was wiped".into()))
     } else {
-        derive_regular_key(seed, Network::Main, 0, 0).map_err(refused)
+        derive_regular_key(seed, network, 0, 0).map_err(refused)
     };
     match key {
         Ok(key) => {
@@ -416,24 +423,28 @@ mod tests {
     use app_zcash_bonsai::KeyReply;
     use keystore::algorithms::zcash::calculate_seed_fingerprint;
 
-    /// The vault key is the key a key request gets for receiver 0 of account 0 on Mainnet,
-    /// so the stored key matches what the device signs for. A wiped seed gets none.
+    /// The key is the one a key request gets for receiver 0 of account 0 on the same network,
+    /// so the stored vault key and the key in the QR match what the device signs for. A wiped
+    /// seed gets none.
     #[test]
     fn derives_the_vault_key() {
         let seed = [42; 32];
-        let response = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32) };
-        let key = hex::decode(unsafe { recover_c_char((*response).data) }).unwrap();
-        let request = KeyRequest {
-            seed_fingerprint: calculate_seed_fingerprint(&seed).unwrap(),
-            network: Network::Main,
-            account: 0,
-            start: 0,
-            count: 1,
-        };
-        let reply = KeyReply::decode(&request.derive(&seed).unwrap()).unwrap();
-        assert_eq!(reply.public_keys, vec![key]);
+        for (network, testnet) in [(Network::Main, false), (Network::Test, true)] {
+            let response =
+                unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32, testnet) };
+            let key = hex::decode(unsafe { recover_c_char((*response).data) }).unwrap();
+            let request = KeyRequest {
+                seed_fingerprint: calculate_seed_fingerprint(&seed).unwrap(),
+                network,
+                account: 0,
+                start: 0,
+                count: 1,
+            };
+            let reply = KeyReply::decode(&request.derive(&seed).unwrap()).unwrap();
+            assert_eq!(reply.public_keys, vec![key]);
+        }
         let wiped = [0u8; 64];
-        let refused = unsafe { derive_zcash_bonsai_vault_key(wiped.as_ptr() as _, 64) };
+        let refused = unsafe { derive_zcash_bonsai_vault_key(wiped.as_ptr() as _, 64, false) };
         assert!(unsafe { (*refused).data.is_null() });
     }
 
@@ -442,7 +453,7 @@ mod tests {
     #[test]
     fn shows_and_verifies_the_vault() {
         let seed = [42; 32];
-        let key = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32) };
+        let key = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32, false) };
         let key = unsafe { recover_c_char((*key).data) };
         let address = unsafe { zcash_bonsai_vault_address(convert_c_char(key.clone())) };
         let address = unsafe { recover_c_char((*address).data) };

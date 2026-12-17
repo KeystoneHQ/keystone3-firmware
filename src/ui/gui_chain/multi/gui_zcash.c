@@ -58,10 +58,12 @@ void *GuiGetZcashGUIData(void)
 #endif
 #ifdef CYPHERPUNK_VERSION
         char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
+        char testnetUfvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
         if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) != SUCCESS_CODE) {
             break;
         }
-        parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, sfp,
+        bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
+        parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, testnetOn ? testnetUfvk : NULL, sfp,
                                                 (char *)GetCurrentAccountZcashBonsaiKey());
 #endif
         CHECK_CHAIN_BREAK(parseResult);
@@ -103,6 +105,9 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (data->bonsai_keys != NULL) {
         CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
         return;
+    }
+    if (data->testnet) {
+        last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
     }
 
     if (data->has_sapling) {
@@ -364,9 +369,11 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
 #endif
 #ifdef CYPHERPUNK_VERSION
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
+    char testnetUfvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
+    bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
+    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
 #endif
 }
 

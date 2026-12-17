@@ -11,6 +11,7 @@ use crate::resolvers;
 use crate::solana_lib::solana_program::stake::instruction::StakeInstruction;
 use crate::solana_lib::solana_program::system_instruction::SystemInstruction;
 use crate::solana_lib::solana_program::vote::instruction::VoteInstruction;
+use crate::solana_lib::squads_v4::errors::SquadsV4Error;
 use crate::solana_lib::traits::Dispatch;
 use crate::Read;
 #[derive(Debug, Clone)]
@@ -122,7 +123,17 @@ impl Instruction {
                     crate::solana_lib::squads_v4::instructions::SquadsInstructions::dispatch(
                         self.data.as_slice(),
                     )
-                    .map_err(|e| ProgramError(e.to_string()))?;
+                    .map_err(|e| {
+                        // An instruction this parser does not list is not malformed.
+                        // Review it as an unknown instruction instead of failing.
+                        if e == SquadsV4Error::UnknownSquadV4Instruction.into() {
+                            SolanaError::UnsupportedProgram(
+                                "unsupported Squads v4 instruction".to_string(),
+                            )
+                        } else {
+                            ProgramError(e.to_string())
+                        }
+                    })?;
 
                 resolvers::squads_v4::resolve(instruction, accounts)
             }
@@ -302,6 +313,37 @@ mod tests {
                 .parse(jupiter_program, vec![]),
             Err(SolanaError::ProgramError(_))
         ));
+    }
+
+    #[test]
+    fn distinguishes_malformed_and_unknown_squads_instructions() {
+        let squads_program = PROGRAM_IDS[6];
+        let instruction = |data: &str| Instruction {
+            program_index: 0,
+            account_indexes: vec![],
+            data: hex::decode(data).unwrap(),
+        };
+
+        // A truncated discriminator, proposal_activate with a trailing byte
+        // and proposal_approve with a bad memo tag are malformed.
+        for malformed in ["7292f4bdfc8c24", "0b225cf89a1b336a00", "9025a488bcd82af802"] {
+            assert!(matches!(
+                instruction(malformed).parse(squads_program, vec![]),
+                Err(SolanaError::ProgramError(_))
+            ));
+        }
+        // config_transaction_execute, vault_transaction_accounts_close and
+        // spending_limit_use are valid instructions the parser does not list.
+        for unlisted in [
+            "7292f4bdfc8c2428",
+            "c447bbb00223aaa5",
+            "1039827fc1149b8640420f00000000000600",
+        ] {
+            assert!(matches!(
+                instruction(unlisted).parse(squads_program, vec![]),
+                Err(SolanaError::UnsupportedProgram(_))
+            ));
+        }
     }
 
     #[test]

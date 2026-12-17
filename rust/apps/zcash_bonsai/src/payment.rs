@@ -1,4 +1,4 @@
-use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network};
+use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network, Vault};
 use address::{
     unified::{self, pq_lookup, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem},
     ToAddress, ZcashAddress,
@@ -69,9 +69,9 @@ pub struct ReviewedCoin {
     pub amount_zat: u64,
     pub memo: Option<String>,
     /// Whether this output pays the same Bonsai receiver as a PQ input that the device
-    /// signs. Signing checks each such input's key against the seed before it signs
-    /// anything, so a payment that shows this wrongly can't be signed. Always false for an
-    /// input or a shielded output.
+    /// signs, or the device's vault (see [`Reviewed::mark_vault`]). Signing checks each
+    /// such input's key against the seed before it signs anything, so a payment that shows
+    /// this wrongly can't be signed. Always false for an input or a shielded output.
     pub mine: bool,
 }
 
@@ -374,6 +374,20 @@ impl Request {
 }
 
 impl Reviewed {
+    /// Marks the outputs that pay `vault` as the user's own, so a deposit into the vault
+    /// shows as one even when the payment spends no PQ coin. The vault is account 0's on
+    /// one network, so a request for another account or network is left alone. The amounts
+    /// and the total don't change.
+    pub fn mark_vault(&mut self, vault: &Vault) {
+        if self.review.account != 0 || self.review.network != vault.network() {
+            return;
+        }
+        let address = vault.address();
+        for output in &mut self.review.outputs {
+            output.mine |= output.address == address;
+        }
+    }
+
     /// What the screen shows before the user approves.
     pub fn review(&self) -> &Review {
         &self.review

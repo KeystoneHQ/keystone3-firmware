@@ -55,12 +55,14 @@ pub(super) fn check(
 }
 
 /// The request in the form of the Zcash transaction screen, under its network. A payment
-/// lists the coins it spends under "From" and every output under "To". A key request names
+/// lists the coins it spends under "From" and every output under "To", where an output to
+/// the vault whose stored key is `vault_key` shows as the user's own. A key request names
 /// the receivers whose keys it shares.
 pub(super) fn display(
     data: &[u8],
     wallet: &[u8; 32],
     account: u32,
+    vault_key: Option<&str>,
 ) -> Result<DisplayPczt, ZcashError> {
     if data.starts_with(KeyRequest::MAGIC) {
         let request = key_request(data, wallet, account)?;
@@ -80,7 +82,10 @@ pub(super) fn display(
         ));
         return Ok(display);
     }
-    let reviewed = review(data, wallet, account)?;
+    let mut reviewed = review(data, wallet, account)?;
+    if let Some(vault) = vault_key.and_then(|key| vault(key).ok()) {
+        reviewed.mark_vault(&vault);
+    }
     let review = reviewed.review();
     let from = review
         .inputs
@@ -463,7 +468,7 @@ mod tests {
         }
         .encode();
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0).unwrap();
+        let display = display(&request, &wallet, 0, None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Mainnet");
             assert_eq!(
@@ -513,7 +518,7 @@ mod tests {
         let envelope = include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/one_coin.pczt");
         let request = payment(envelope, 1, wallet);
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0).unwrap();
+        let display = display(&request, &wallet, 0, None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
             assert_eq!(recover_c_char(display.total_transfer_value), "0.0395 ZEC");
@@ -545,7 +550,7 @@ mod tests {
         let request = payment(envelope, 0, wallet);
         assert!(check(&request, &wallet, 0, true, false).is_err());
         check(&request, &wallet, 0, false, false).unwrap();
-        let display = display(&request, &wallet, 0).unwrap();
+        let display = display(&request, &wallet, 0, None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
             assert_eq!(recover_c_char(display.total_transfer_value), "0.0068 ZEC");

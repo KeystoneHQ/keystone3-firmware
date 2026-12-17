@@ -7,7 +7,7 @@
 //! followed by 28 bytes of 42.
 
 use app_zcash_bonsai::{
-    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, REPLY_CAPACITY,
+    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, Vault, REPLY_CAPACITY,
 };
 use bitcoin::{
     bip32::{DerivationPath, Xpriv},
@@ -242,6 +242,26 @@ fn marks_only_outputs_to_a_coin_the_device_signs() {
         .review(&wallet(), REPLY_CAPACITY)
         .unwrap();
     assert!(!finalized.review().outputs[0].mine);
+}
+
+/// An output to the device's vault shows as the user's own even when the payment spends
+/// no PQ coin, as when shielded coins move into the vault, and the total stays the same. A
+/// vault on another network marks nothing.
+#[test]
+fn marks_a_deposit_into_the_vault() {
+    let key = derive_regular_key(&seed(), Network::Test, 0, 0)
+        .unwrap()
+        .public_key();
+    let mut reviewed = request(include_bytes!("fixtures/ironwood_to_pq.pczt"), 0, false)
+        .review(&wallet(), REPLY_CAPACITY)
+        .unwrap();
+    let total = reviewed.review().total_zat;
+    assert!(!reviewed.review().outputs[0].mine);
+    reviewed.mark_vault(&Vault::new(Network::Main, &key).unwrap());
+    assert!(!reviewed.review().outputs[0].mine);
+    reviewed.mark_vault(&Vault::new(Network::Test, &key).unwrap());
+    assert!(reviewed.review().outputs[0].mine);
+    assert_eq!(reviewed.review().total_zat, total);
 }
 
 /// The device signs a legacy coin through the firmware's keys beside a PQ coin, and

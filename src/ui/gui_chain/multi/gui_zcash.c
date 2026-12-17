@@ -2,6 +2,7 @@
 #include "gui_chain_components.h"
 #include "user_memory.h"
 #include "account_manager.h"
+#include "account_public_info.h"
 #include "gui_chain.h"
 #include "keystore.h"
 #include "screen_manager.h"
@@ -60,7 +61,8 @@ void *GuiGetZcashGUIData(void)
         if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) != SUCCESS_CODE) {
             break;
         }
-        parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, sfp);
+        parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, sfp,
+                                                (char *)GetCurrentAccountZcashBonsaiKey());
 #endif
         CHECK_CHAIN_BREAK(parseResult);
         g_zcashData = parseResult->data;

@@ -198,6 +198,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     checked_pczt: Ptr<ZcashCheckedPczt>,
     ufvk: PtrString,
     seed_fingerprint: PtrBytes,
+    vault_key: PtrString,
 ) -> Ptr<TransactionParseResult<DisplayPczt>> {
     if checked_pczt.is_null() {
         return TransactionParseResult::from(RustCError::InvalidData(
@@ -215,7 +216,8 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        return match bonsai::display(bytes, seed_fingerprint, 0) {
+        let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
+        return match bonsai::display(bytes, seed_fingerprint, 0, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };

@@ -670,12 +670,15 @@ static void RefreshZcashAddressTypes(void)
 static void GuiCreateZcashAddressSettingsWidget(lv_obj_t *parent)
 {
     bool hasVault = GetCurrentAccountZcashBonsaiKey() != NULL;
+    // Only a short seed has no vault. A passphrase wallet has one the device doesn't store.
+    const char *vaultSubTitle = hasVault ? _("Quantum-safe vault") :
+                                GetCurrentAccountEntropyLen() < 32 ? _("Needs 24 words") :
+                                GetIsTempAccount() ? _("Not shown with a passphrase") : _("Not available yet");
     const char *titles[ZCASH_ADDRESS_TYPE_NUM] = {
         _("Unified Address"), _("Legacy Transparent"), _("Bonsai Transparent"),
     };
     const char *subTitles[ZCASH_ADDRESS_TYPE_NUM] = {
-        _("Orchard + Transparent"), "P2PKH (m/44'/133'/0')",
-        hasVault ? _("Quantum-safe vault") : _("Needs 24 words, no passphrase"),
+        _("Orchard + Transparent"), "P2PKH (m/44'/133'/0')", vaultSubTitle,
     };
     static lv_point_t points[2] = {{0, 0}, {360, 0}};
 

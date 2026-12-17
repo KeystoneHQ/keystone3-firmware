@@ -63,7 +63,10 @@ void GuiZcashVerifyResultWidgetsInit(const char *address)
         message = _("This Bonsai Transparent address does not match Account 0 of this wallet.");
         break;
     case ZcashVaultUnavailable:
-        message = _("This wallet has no Bonsai Transparent address. It needs a 24-word seed and no passphrase.");
+        // Bonsai signing refuses a short seed, so only that wallet really has no vault.
+        message = GetCurrentAccountEntropyLen() < 32 ?
+                  _("This wallet has no Bonsai Transparent address. It needs a 24-word seed.") :
+                  _("This device can't check Bonsai Transparent addresses for this wallet.");
         break;
     default:
         message = _("zcash_verify_unavailable");

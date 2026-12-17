@@ -6,6 +6,9 @@
 #include "eapdu_protocol_parser.h"
 #include "keystore.h"
 #include "data_parser_task.h"
+#include "drv_usb.h"
+#include "usb_task.h"
+#include "usbd_cdc_core.h"
 #include "user_msg.h"
 #include "user_memory.h"
 #include "gui_views.h"
@@ -27,6 +30,7 @@ static uint32_t g_eapduRcvCount = 0;
 #define MAX_PACKETS_LENGTH MAX_EAPDU_PACKET_SIZE
 #define MAX_EAPDU_RESPONSE_DATA_SIZE (MAX_PACKETS_LENGTH - OFFSET_CDATA - EAPDU_RESPONSE_STATUS_LENGTH)
 #define EAPDU_SANDBOX_RESULT_TIMEOUT_MS 1000U
+#define EAPDU_SEND_RETRY_TIMEOUT_MS 1000U
 
 static uint32_t GetRcvCount(void);
 static void ResetRcvCount(void);
@@ -76,43 +80,106 @@ static bool WaitForSandboxResult(uint32_t requestId, MpuSandboxEapduResult_t *re
     return false;
 }
 
-void SendEApduResponse(EAPDUResponsePayload_t *payload)
+bool EApduSenderInit(EApduSender_t *sender, const EAPDUResponsePayload_t *payload)
 {
-    assert(payload != NULL);
-    if (payload == NULL || g_sendFunc == NULL) {
-        return;
+    assert(sender != NULL && payload != NULL);
+    if (sender == NULL || payload == NULL || g_sendFunc == NULL) {
+        return false;
     }
     if (payload->data == NULL && payload->dataLen != 0U) {
-        return;
+        return false;
     }
-
-    uint8_t packet[MAX_PACKETS_LENGTH];
-    uint16_t totalPackets = (payload->dataLen + MAX_EAPDU_RESPONSE_DATA_SIZE - 1) / MAX_EAPDU_RESPONSE_DATA_SIZE;
-    uint16_t packetIndex = 0;
-    uint32_t offset = 0;
-    uint32_t remaining = payload->dataLen;
-    if (totalPackets == 0U) {
-        totalPackets = 1U;
+    memset_s(sender, sizeof(*sender), 0, sizeof(*sender));
+    sender->payload = *payload;
+    sender->totalPackets = (payload->dataLen + MAX_EAPDU_RESPONSE_DATA_SIZE - 1) / MAX_EAPDU_RESPONSE_DATA_SIZE;
+    if (sender->totalPackets == 0U) {
+        sender->totalPackets = 1U;
     }
+    // Only the USB task frees queue slots, so it fails at once instead of waiting.
+    sender->canWait = !IsUsbTask();
+    sender->resetCount = USBD_cdc_TxResetCount();
+    return true;
+}
 
-    do {
+EApduSendState_t EApduSenderStep(EApduSender_t *sender, uint32_t maxFrames)
+{
+    // Stop once the cable is pulled or a USB reset emptied the queue, since those frames are gone.
+    if (!UsbInitState() || USBD_cdc_TxResetCount() != sender->resetCount) {
+        return EAPDU_SEND_FAILED;
+    }
+    // Charge the time since the last step found the host behind.
+    uint32_t now = osKernelGetTickCount();
+    if (sender->stalled) {
+        sender->stallMs += now - sender->lastStallTick;
+        sender->stalled = false;
+    }
+    const EAPDUResponsePayload_t *payload = &sender->payload;
+    uint32_t queued = 0U;
+    bool full = false;
+    while (sender->packetIndex < sender->totalPackets && queued < maxFrames) {
+        uint8_t packet[MAX_PACKETS_LENGTH];
+        uint32_t remaining = payload->dataLen - sender->offset;
         uint16_t packetDataSize = remaining > MAX_EAPDU_RESPONSE_DATA_SIZE ? MAX_EAPDU_RESPONSE_DATA_SIZE : (uint16_t)remaining;
 
         packet[OFFSET_CLA] = payload->cla;
         insert_16bit_value(packet, OFFSET_INS, payload->commandType);
-        insert_16bit_value(packet, OFFSET_P1, totalPackets);
-        insert_16bit_value(packet, OFFSET_P2, packetIndex);
+        insert_16bit_value(packet, OFFSET_P1, sender->totalPackets);
+        insert_16bit_value(packet, OFFSET_P2, sender->packetIndex);
         insert_16bit_value(packet, OFFSET_LC, payload->requestID);
         if (packetDataSize > 0U) {
-            memcpy_s(packet + OFFSET_CDATA, MAX_PACKETS_LENGTH - OFFSET_CDATA, payload->data + offset, packetDataSize);
+            memcpy_s(packet + OFFSET_CDATA, MAX_PACKETS_LENGTH - OFFSET_CDATA, payload->data + sender->offset, packetDataSize);
         }
         insert_16bit_value(packet, OFFSET_CDATA + packetDataSize, payload->status);
-        g_sendFunc(packet, OFFSET_CDATA + packetDataSize + EAPDU_RESPONSE_STATUS_LENGTH);
-        offset += packetDataSize;
-        remaining -= packetDataSize;
-        packetIndex++;
-        UserDelay(10);
-    } while (remaining > 0U);
+        if (!g_sendFunc(packet, OFFSET_CDATA + packetDataSize + EAPDU_RESPONSE_STATUS_LENGTH)) {
+            full = true;
+            break;
+        }
+        sender->offset += packetDataSize;
+        sender->packetIndex++;
+        queued++;
+    }
+    if (full && !sender->canWait) {
+        return EAPDU_SEND_FAILED;
+    }
+    if (sender->packetIndex == sender->totalPackets && (!sender->canWait || USBD_cdc_TxQueuedCount() == 0U)) {
+        // Done once the host has read every queued packet. The reset check runs again because a
+        // reset also empties the queue.
+        return USBD_cdc_TxResetCount() == sender->resetCount ? EAPDU_SEND_DONE : EAPDU_SEND_FAILED;
+    }
+    if (sender->stallMs >= EAPDU_SEND_RETRY_TIMEOUT_MS) {
+        return EAPDU_SEND_FAILED;
+    }
+    if (full || sender->packetIndex == sender->totalPackets) {
+        // The host is behind, with the queue full or not yet read.
+        sender->stalled = true;
+        sender->lastStallTick = now;
+    }
+    return queued > 0U ? EAPDU_SEND_PROGRESS : EAPDU_SEND_STALLED;
+}
+
+/// Sends `payload` to the host, one frame every `EAPDU_FRAME_INTERVAL_MS`, blocking the calling task
+/// until the host has read it all. Returns false if the send failed. See `EApduSenderStep`.
+bool SendEApduResponse(EAPDUResponsePayload_t *payload)
+{
+    EApduSender_t sender;
+    if (!EApduSenderInit(&sender, payload)) {
+        return false;
+    }
+    while (true) {
+        EApduSendState_t state = EApduSenderStep(&sender, 1U);
+        if (state == EAPDU_SEND_DONE) {
+            return true;
+        }
+        if (state == EAPDU_SEND_FAILED) {
+            printf("EAPDU send failed at frame %u of %u\r\n", (unsigned int)sender.packetIndex, (unsigned int)sender.totalPackets);
+            return false;
+        }
+        if (state == EAPDU_SEND_PROGRESS) {
+            UserDelay(EAPDU_FRAME_INTERVAL_MS);
+        } else {
+            osDelay(1U);
+        }
+    }
 }
 
 void SendEApduResponseError(uint8_t cla, CommandType ins, uint16_t requestID, StatusEnum status, char *error)

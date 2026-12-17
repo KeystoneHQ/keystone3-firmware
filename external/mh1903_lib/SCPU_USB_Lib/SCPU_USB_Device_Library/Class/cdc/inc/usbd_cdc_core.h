@@ -106,6 +106,8 @@ extern CDC_Data_TypeDef CDCData;
 
 extern USBD_Class_cb_TypeDef USBD_CDC_cb;
 void USBD_cdc_TxPump(void);
+uint32_t USBD_cdc_TxResetCount(void);
+uint32_t USBD_cdc_TxQueuedCount(void);
 
 #endif // __USB_CDC_CORE_H_
 

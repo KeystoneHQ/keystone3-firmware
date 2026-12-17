@@ -57,6 +57,13 @@ void OpenUsb()
 #endif
 }
 
+/// Returns true on the USB task. That task services the USB interrupt that frees CDC queue slots,
+/// so it can't wait for the queue to drain.
+bool IsUsbTask(void)
+{
+    return osThreadGetId() == g_usbTaskHandle;
+}
+
 bool GetUsbState(void)
 {
     return g_usbState;

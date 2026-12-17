@@ -11,6 +11,7 @@
 void CreateUsbTask(void);
 void SetUsbState(bool enable);
 bool GetUsbState(void);
+bool IsUsbTask(void);
 void OpenUsb(void);
 void CloseUsb(void);
 

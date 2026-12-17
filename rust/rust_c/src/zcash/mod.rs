@@ -217,7 +217,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
         let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
-        return match bonsai::display(bytes, seed_fingerprint, 0, vault_key.as_deref()) {
+        return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };

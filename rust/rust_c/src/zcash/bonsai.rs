@@ -50,18 +50,19 @@ pub(super) fn check(
     if data.starts_with(KeyRequest::MAGIC) {
         key_request(data, wallet, account).map(|_| ())
     } else {
-        review(data, wallet, account).map(|_| ())
+        review(data, wallet, account, None).map(|_| ())
     }
 }
 
 /// The request in the form of the Zcash transaction screen, under its network. A payment
-/// lists the coins it spends under "From" and every output under "To", where an output to
-/// the vault whose stored key is `vault_key` shows as the user's own. A key request names
-/// the receivers whose keys it shares.
+/// lists the coins it spends under "From" and every output under "To". It uses the
+/// account's `ufvk` to identify shielded outputs and `vault_key` to mark deposits to
+/// the device's vault. A key request names the receivers whose keys it shares.
 pub(super) fn display(
     data: &[u8],
     wallet: &[u8; 32],
     account: u32,
+    ufvk: &str,
     vault_key: Option<&str>,
 ) -> Result<DisplayPczt, ZcashError> {
     if data.starts_with(KeyRequest::MAGIC) {
@@ -82,7 +83,7 @@ pub(super) fn display(
         ));
         return Ok(display);
     }
-    let mut reviewed = review(data, wallet, account)?;
+    let mut reviewed = review(data, wallet, account, Some(ufvk))?;
     if let Some(vault) = vault_key.and_then(|key| vault(key).ok()) {
         reviewed.mark_vault(&vault);
     }
@@ -99,19 +100,33 @@ pub(super) fn display(
             )
         })
         .collect();
-    let to = |output: &ReviewedCoin| {
+    // PQ change pays the receiver of a coin the payment spends, so it keeps its address.
+    // A shielded internal address means nothing to the user.
+    let to = |output: &ReviewedCoin, shielded: bool| {
         ParsedTo::new(
-            output.address.clone(),
+            if shielded && output.change {
+                "<internal-address>".into()
+            } else {
+                output.address.clone()
+            },
             zec(output.amount_zat),
             output.amount_zat,
-            false,
+            output.change,
             false,
             output.memo.clone(),
             output.mine,
         )
     };
-    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty())
-        .then(|| ParsedTransparent::new(from, review.outputs.iter().map(to).collect()));
+    let transparent = (!review.inputs.is_empty() || !review.outputs.is_empty()).then(|| {
+        ParsedTransparent::new(
+            from,
+            review
+                .outputs
+                .iter()
+                .map(|output| to(output, false))
+                .collect(),
+        )
+    });
     let shielded = |pool: &ReviewedPool| {
         (!pool.inputs.is_empty() || !pool.outputs.is_empty()).then(|| {
             let from = pool
@@ -119,7 +134,10 @@ pub(super) fn display(
                 .iter()
                 .map(|&value| ParsedFrom::new(None, zec(value), value, false))
                 .collect();
-            ParsedOrchard::new(from, pool.outputs.iter().map(to).collect())
+            ParsedOrchard::new(
+                from,
+                pool.outputs.iter().map(|output| to(output, true)).collect(),
+            )
         })
     };
     let mut display = DisplayPczt::from(&ParsedPczt::new(
@@ -152,7 +170,7 @@ pub(super) fn sign(
             .derive(seed)
             .map_err(refused);
     }
-    review(data, wallet, account)?
+    review(data, wallet, account, None)?
         .sign(seed, &mut SeedKeys(seed), &mut app_zcash::DeviceRng)
         .map_err(refused)
 }
@@ -233,14 +251,21 @@ fn full_seed(short_seed: bool) -> Result<(), ZcashError> {
     Ok(())
 }
 
-/// Decodes a payment and reviews it for `account`. Refuses one whose review the screen
-/// can't lay out in full.
-fn review(data: &[u8], wallet: &[u8; 32], account: u32) -> Result<Reviewed, ZcashError> {
+/// Decodes a payment and reviews it for `account`, whose `ufvk` the screen needs. Refuses
+/// one whose review the screen can't lay out in full.
+fn review(
+    data: &[u8],
+    wallet: &[u8; 32],
+    account: u32,
+    ufvk: Option<&str>,
+) -> Result<Reviewed, ZcashError> {
     let request = Request::decode(data).map_err(refused)?;
     if request.account != account {
         return Err(refused(Error::Key));
     }
-    let reviewed = request.review(wallet, REPLY_CAPACITY).map_err(refused)?;
+    let reviewed = request
+        .review(wallet, ufvk, REPLY_CAPACITY)
+        .map_err(refused)?;
     if height(reviewed.review()) > MAX_HEIGHT {
         return Err(ZcashError::InvalidPczt(
             "Bonsai request refused: its review is too long for the screen".into(),
@@ -468,7 +493,7 @@ mod tests {
         }
         .encode();
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0, None).unwrap();
+        let display = display(&request, &wallet, 0, "", None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Mainnet");
             assert_eq!(
@@ -496,6 +521,19 @@ mod tests {
         (seed, calculate_seed_fingerprint(&seed).unwrap())
     }
 
+    /// The Testnet UFVK of account 0 of `seed`, encoded as the device stores one.
+    fn ufvk(seed: &[u8]) -> String {
+        use zcash_vendor::{
+            zcash_keys::keys::UnifiedSpendingKey, zcash_protocol::consensus::TestNetwork,
+            zip32::AccountId,
+        };
+        UnifiedSpendingKey::from_seed(&TestNetwork, seed, AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key()
+            .encode(&TestNetwork)
+            .unwrap()
+    }
+
     /// A request to sign `envelope`, which spends `coins` coins of the device's key 0.
     fn payment(envelope: &[u8], coins: usize, wallet: [u8; 32]) -> Vec<u8> {
         Request {
@@ -510,7 +548,8 @@ mod tests {
     }
 
     /// A payment shows its network, the amount it sends, the fee, the coin it spends and
-    /// each output, with the change to the spent coin's receiver marked as the user's own.
+    /// each output. The change to the spent coin's receiver shows as change, with its
+    /// address, and stays out of the amount.
     /// Its signature leaves in the reply, and a short seed can't sign it.
     #[test]
     fn shows_and_signs_a_payment() {
@@ -518,10 +557,10 @@ mod tests {
         let envelope = include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/one_coin.pczt");
         let request = payment(envelope, 1, wallet);
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0, None).unwrap();
+        let display = display(&request, &wallet, 0, &ufvk(&seed), None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
-            assert_eq!(recover_c_char(display.total_transfer_value), "0.0395 ZEC");
+            assert_eq!(recover_c_char(display.total_transfer_value), "0.001 ZEC");
             assert_eq!(recover_c_char(display.fee_value), "0.0005 ZEC");
             let transparent = &*display.transparent;
             assert_eq!((*transparent.from).size, 1);
@@ -531,8 +570,12 @@ mod tests {
             );
             assert_eq!((*transparent.to).size, 2);
             assert!(!(*(*transparent.to).data).is_mine);
-            assert!((*(*transparent.to).data.add(1)).is_mine);
-            assert!(!(*(*transparent.to).data.add(1)).is_change);
+            let change = &*(*transparent.to).data.add(1);
+            assert!(change.is_mine && change.is_change);
+            assert_eq!(
+                recover_c_char(change.address),
+                recover_c_char((*(*transparent.from).data).address)
+            );
             display.free();
         }
         let reply = sign(&request, &wallet, 0, &seed, false, false).unwrap();
@@ -541,7 +584,9 @@ mod tests {
         assert!(sign(&request, &wallet, 0, &seed, false, true).is_err());
     }
 
-    /// The QR review keeps the two shielded pools separate, including Orchard change.
+    /// The QR review keeps the two shielded pools separate. The Orchard output to the
+    /// account's internal address shows as change and stays out of the amount, as on the
+    /// screen for other PCZTs.
     #[test]
     fn shows_and_signs_a_migration() {
         let (seed, wallet) = payment_seed();
@@ -550,17 +595,20 @@ mod tests {
         let request = payment(envelope, 0, wallet);
         assert!(check(&request, &wallet, 0, true, false).is_err());
         check(&request, &wallet, 0, false, false).unwrap();
-        let display = display(&request, &wallet, 0, None).unwrap();
+        let display = display(&request, &wallet, 0, &ufvk(&seed), None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
-            assert_eq!(recover_c_char(display.total_transfer_value), "0.0068 ZEC");
+            assert_eq!(recover_c_char(display.total_transfer_value), "0.0058 ZEC");
             assert_eq!(recover_c_char(display.fee_value), "0.0002 ZEC");
             assert!(display.transparent.is_null());
             let orchard = &*display.orchard;
             assert_eq!((*orchard.from).size, 1);
             assert_eq!(recover_c_char((*(*orchard.from).data).value), "0.007 ZEC");
             assert_eq!((*orchard.to).size, 1);
-            assert_eq!(recover_c_char((*(*orchard.to).data).value), "0.001 ZEC");
+            let change = &*(*orchard.to).data;
+            assert_eq!(recover_c_char(change.value), "0.001 ZEC");
+            assert_eq!(recover_c_char(change.address), "<internal-address>");
+            assert!(change.is_change && change.is_mine);
             let ironwood = &*display.ironwood;
             assert_eq!((*ironwood.from).size, 0);
             assert_eq!((*ironwood.to).size, 1);
@@ -584,6 +632,7 @@ mod tests {
             amount_zat: 1,
             memo,
             mine: false,
+            change: false,
         };
         let review = |outputs: Vec<ReviewedCoin>, ironwood: Vec<ReviewedCoin>| Review {
             network: Network::Main,

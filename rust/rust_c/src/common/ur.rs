@@ -840,7 +840,11 @@ mod tests {
                 let borrowed = zcash_address_qr_text(parsed.data);
                 assert_eq!(cstr_core::CStr::from_ptr(borrowed).to_str().unwrap(), text);
                 assert!(matches!(
-                    verify_zcash_address(key.as_ptr() as PtrString, borrowed as PtrString),
+                    verify_zcash_address(
+                        key.as_ptr() as PtrString,
+                        core::ptr::null_mut(),
+                        borrowed as PtrString
+                    ),
                     ZcashAddressVerification::ZcashAddressOwned
                 ));
                 parsed.free();
@@ -860,7 +864,11 @@ mod tests {
                     cstr_core::CStr::from_ptr(borrowed).to_str().unwrap(),
                     candidate
                 );
-                let result = verify_zcash_address(key.as_ptr() as PtrString, borrowed as PtrString);
+                let result = verify_zcash_address(
+                    key.as_ptr() as PtrString,
+                    core::ptr::null_mut(),
+                    borrowed as PtrString,
+                );
                 if owned {
                     assert!(matches!(
                         result,
@@ -884,9 +892,46 @@ mod tests {
                 parsed.free();
             }
             assert!(matches!(
-                verify_zcash_address(core::ptr::null_mut(), core::ptr::null_mut()),
+                verify_zcash_address(
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut()
+                ),
                 ZcashAddressVerification::ZcashAddressKeyUnavailable
             ));
+        }
+    }
+
+    /// A vault QR, in either case, opens the address check and is checked against the
+    /// stored vault key rather than the UFVK.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn zcash_vault_text_qr_is_checked_against_the_vault() {
+        use crate::common::qrcode::parse_qrcode_text;
+        use crate::zcash::{verify_zcash_address, zcash_address_qr_text, ZcashAddressVerification};
+        use app_zcash_bonsai::{derive_regular_key, Network, Vault};
+        let public_key = derive_regular_key(&[1; 32], Network::Main, 0, 0)
+            .unwrap()
+            .public_key();
+        let vault = Vault::new(Network::Main, &public_key).unwrap().address();
+        let vault_key = CString::new(hex::encode(public_key)).unwrap();
+        let ufvk = CString::new("not a ufvk").unwrap();
+        for text in [vault.clone(), vault.to_ascii_uppercase()] {
+            let input = CString::new(text).unwrap();
+            unsafe {
+                let parsed = Box::from_raw(parse_qrcode_text(input.as_ptr() as PtrString));
+                assert_eq!(parsed.t, ViewType::ZcashAddressCheck);
+                let borrowed = zcash_address_qr_text(parsed.data);
+                assert!(matches!(
+                    verify_zcash_address(
+                        ufvk.as_ptr() as PtrString,
+                        vault_key.as_ptr() as PtrString,
+                        borrowed as PtrString
+                    ),
+                    ZcashAddressVerification::ZcashVaultOwned
+                ));
+                parsed.free();
+            }
         }
     }
     use alloc::vec;

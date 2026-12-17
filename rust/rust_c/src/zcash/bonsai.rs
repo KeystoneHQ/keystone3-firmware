@@ -4,7 +4,13 @@
 //! which decode it again at each step.
 
 use super::structs::DisplayPczt;
-use crate::common::utils::convert_c_char;
+use super::ZcashAddressVerification;
+use crate::common::{
+    structs::SimpleResponse,
+    types::{PtrBytes, PtrString},
+    utils::{check_recover_c_char_lossy, convert_c_char},
+};
+use crate::extract_array;
 use alloc::{
     format,
     string::{String, ToString},
@@ -16,10 +22,11 @@ use app_zcash::{
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
 use app_zcash_bonsai::{
-    Error, KeyRequest, LegacyKeys, Network, Request, Review, Reviewed, ReviewedCoin, ReviewedPool,
-    REPLY_CAPACITY,
+    check_vault_address, derive_regular_key, Error, KeyRequest, LegacyKeys, Network, Request,
+    Review, Reviewed, ReviewedCoin, ReviewedPool, Vault, VaultCheck, REPLY_CAPACITY,
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
+use cty::c_char;
 use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
 
 /// Whether a `zcash-pczt` payload is a Bonsai request rather than a PCZT.
@@ -48,14 +55,15 @@ pub(super) fn check(
 }
 
 /// The request in the form of the Zcash transaction screen, under its network. A payment
-/// lists the coins it spends under "From" and every output under "To", with shielded
-/// outputs to the account's `ufvk` marked as in [`ReviewedCoin`]. A key request names the
-/// receivers whose keys it shares.
+/// lists the coins it spends under "From" and every output under "To". It uses the
+/// account's `ufvk` to identify shielded outputs and `vault_key` to mark deposits to
+/// the device's vault. A key request names the receivers whose keys it shares.
 pub(super) fn display(
     data: &[u8],
     wallet: &[u8; 32],
     account: u32,
     ufvk: &str,
+    vault_key: Option<&str>,
 ) -> Result<DisplayPczt, ZcashError> {
     if data.starts_with(KeyRequest::MAGIC) {
         let request = key_request(data, wallet, account)?;
@@ -75,7 +83,10 @@ pub(super) fn display(
         ));
         return Ok(display);
     }
-    let reviewed = review(data, wallet, account, Some(ufvk))?;
+    let mut reviewed = review(data, wallet, account, Some(ufvk))?;
+    if let Some(vault) = vault_key.and_then(|key| vault(key).ok()) {
+        reviewed.mark_vault(&vault);
+    }
     let review = reviewed.review();
     let from = review
         .inputs
@@ -162,6 +173,62 @@ pub(super) fn sign(
     review(data, wallet, account, None)?
         .sign(seed, &mut SeedKeys(seed), &mut app_zcash::DeviceRng)
         .map_err(refused)
+}
+
+/// Derives the public key of the vault, Bonsai receiver 0 of account 0 on Mainnet, and
+/// returns its hex. The device stores it with the account's public info, only for a seed
+/// with 256 bits of entropy, to show and check the vault without the seed. A wiped
+/// (all-zero) seed is refused.
+#[no_mangle]
+pub unsafe extern "C" fn derive_zcash_bonsai_vault_key(
+    seed: PtrBytes,
+    seed_len: u32,
+) -> *mut SimpleResponse<c_char> {
+    let seed = extract_array!(seed, u8, seed_len as usize);
+    let key = if seed.iter().all(|b| *b == 0) {
+        Err(ZcashError::InvalidDataError("the seed was wiped".into()))
+    } else {
+        derive_regular_key(seed, Network::Main, 0, 0).map_err(refused)
+    };
+    match key {
+        Ok(key) => {
+            SimpleResponse::success(convert_c_char(hex::encode(key.public_key()))).simple_c_ptr()
+        }
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// The Mainnet vault whose key is `key_hex`, the hex public key the device stores.
+fn vault(key_hex: &str) -> Result<Vault, ZcashError> {
+    let key = hex::decode(key_hex)
+        .map_err(|_| ZcashError::InvalidDataError("the vault key isn't hex".into()))?;
+    Vault::new(Network::Main, &key).map_err(refused)
+}
+
+/// The vault address for `vault_key`, the hex public key the device stores for the vault.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_bonsai_vault_address(
+    vault_key: PtrString,
+) -> *mut SimpleResponse<c_char> {
+    let (_, key) = check_recover_c_char_lossy(vault_key);
+    match vault(&key) {
+        Ok(vault) => SimpleResponse::success(convert_c_char(vault.address())).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
+/// Checks `text`, a scanned Mainnet PQ address, against the vault whose stored key is
+/// `vault_key`, if the device has one.
+pub(super) fn verify_vault(vault_key: Option<&str>, text: &str) -> ZcashAddressVerification {
+    use ZcashAddressVerification::*;
+    let vault = vault_key.and_then(|key| vault(key).ok());
+    match check_vault_address(Network::Main, vault.as_ref(), text) {
+        VaultCheck::Owned => ZcashVaultOwned,
+        VaultCheck::NotOwned => ZcashVaultNotOwned,
+        VaultCheck::Unsupported => ZcashAddressUnsupported,
+        VaultCheck::Unavailable => ZcashVaultUnavailable,
+        VaultCheck::Invalid => ZcashAddressInvalid,
+    }
 }
 
 /// Refuses a Bonsai request over USB. See [`check`] for why.
@@ -349,6 +416,67 @@ mod tests {
     use app_zcash_bonsai::KeyReply;
     use keystore::algorithms::zcash::calculate_seed_fingerprint;
 
+    /// The vault key is the key a key request gets for receiver 0 of account 0 on Mainnet,
+    /// so the stored key matches what the device signs for. A wiped seed gets none.
+    #[test]
+    fn derives_the_vault_key() {
+        let seed = [42; 32];
+        let response = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32) };
+        let key = hex::decode(unsafe { recover_c_char((*response).data) }).unwrap();
+        let request = KeyRequest {
+            seed_fingerprint: calculate_seed_fingerprint(&seed).unwrap(),
+            network: Network::Main,
+            account: 0,
+            start: 0,
+            count: 1,
+        };
+        let reply = KeyReply::decode(&request.derive(&seed).unwrap()).unwrap();
+        assert_eq!(reply.public_keys, vec![key]);
+        let wiped = [0u8; 64];
+        let refused = unsafe { derive_zcash_bonsai_vault_key(wiped.as_ptr() as _, 64) };
+        assert!(unsafe { (*refused).data.is_null() });
+    }
+
+    /// The stored key gives the software wallet's vault address, which verifies as the
+    /// vault. Another key's address doesn't, and without a key nothing does.
+    #[test]
+    fn shows_and_verifies_the_vault() {
+        let seed = [42; 32];
+        let key = unsafe { derive_zcash_bonsai_vault_key(seed.as_ptr() as _, 32) };
+        let key = unsafe { recover_c_char((*key).data) };
+        let address = unsafe { zcash_bonsai_vault_address(convert_c_char(key.clone())) };
+        let address = unsafe { recover_c_char((*address).data) };
+        let expected = Vault::new(
+            Network::Main,
+            &derive_regular_key(&seed, Network::Main, 0, 0)
+                .unwrap()
+                .public_key(),
+        )
+        .unwrap()
+        .address();
+        assert_eq!(address, expected);
+        assert!(matches!(
+            verify_vault(Some(&key), &address),
+            ZcashAddressVerification::ZcashVaultOwned
+        ));
+        let other = Vault::new(
+            Network::Main,
+            &derive_regular_key(&seed, Network::Main, 0, 1)
+                .unwrap()
+                .public_key(),
+        )
+        .unwrap()
+        .address();
+        assert!(matches!(
+            verify_vault(Some(&key), &other),
+            ZcashAddressVerification::ZcashVaultNotOwned
+        ));
+        assert!(matches!(
+            verify_vault(None, &address),
+            ZcashAddressVerification::ZcashVaultUnavailable
+        ));
+    }
+
     /// A key request for the device's account shows its network and range, and is answered
     /// with that many keys. One for another account, over USB or from a short seed is
     /// refused.
@@ -365,7 +493,7 @@ mod tests {
         }
         .encode();
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0, "").unwrap();
+        let display = display(&request, &wallet, 0, "", None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Mainnet");
             assert_eq!(
@@ -429,7 +557,7 @@ mod tests {
         let envelope = include_bytes!("../../../apps/zcash_bonsai/tests/fixtures/one_coin.pczt");
         let request = payment(envelope, 1, wallet);
         assert!(handles(&request));
-        let display = display(&request, &wallet, 0, &ufvk(&seed)).unwrap();
+        let display = display(&request, &wallet, 0, &ufvk(&seed), None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
             assert_eq!(recover_c_char(display.total_transfer_value), "0.001 ZEC");
@@ -467,7 +595,7 @@ mod tests {
         let request = payment(envelope, 0, wallet);
         assert!(check(&request, &wallet, 0, true, false).is_err());
         check(&request, &wallet, 0, false, false).unwrap();
-        let display = display(&request, &wallet, 0, &ufvk(&seed)).unwrap();
+        let display = display(&request, &wallet, 0, &ufvk(&seed), None).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Testnet");
             assert_eq!(recover_c_char(display.total_transfer_value), "0.0058 ZEC");

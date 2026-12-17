@@ -33,11 +33,14 @@ pub unsafe extern "C" fn parse_qrcode_text(qr: PtrString) -> Ptr<URParseResult> 
         return URParseResult::from(RustCError::InvalidMessage).c_ptr();
     }
     #[cfg(feature = "cypherpunk")]
-    if ["u1", "utest1", "uregtest1"].iter().any(|prefix| {
-        value
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-    }) {
+    if ["u1", "utest1", "uregtest1", "tu1", "tutest1", "turegtest1"]
+        .iter()
+        .any(|prefix| {
+            value
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+    {
         if value.len() > 1024 {
             return URParseResult::from(RustCError::InvalidMessage).c_ptr();
         }

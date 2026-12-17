@@ -286,6 +286,8 @@ int32_t MigrateLegacyZcashPublicInfoToV3(uint8_t accountIndex, uint8_t *seed, in
     uint32_t ufvkOutLen);
 int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int seedLen,
                               const char *password);
+const char *GetCurrentAccountZcashBonsaiKey(void);
+int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, const uint8_t *cacheKey);
 #endif
 int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool newKey);
 int32_t TempAccountPublicInfo(uint8_t accountIndex, const char *password, bool set);

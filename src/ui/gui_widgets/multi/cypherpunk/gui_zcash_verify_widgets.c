@@ -73,7 +73,13 @@ void GuiZcashVerifyWidgetsInit(void)
     lv_label_set_long_mode(desc, LV_LABEL_LONG_WRAP);
     lv_obj_align_to(desc, title, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 16);
 
-    GuiCreateLearnMoreWidget(g_cont, desc);
+    lv_obj_t *vault = GuiCreateIllustrateLabel(g_cont,
+                      _("You can also scan your software wallet's Bonsai Transparent address."));
+    lv_obj_set_width(vault, ZCASH_VERIFY_CONTENT_WIDTH);
+    lv_label_set_long_mode(vault, LV_LABEL_LONG_WRAP);
+    lv_obj_align_to(vault, desc, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 16);
+
+    GuiCreateLearnMoreWidget(g_cont, vault);
     GuiCreateScanButtonWidget(g_cont);
 }
 

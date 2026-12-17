@@ -94,6 +94,20 @@ pub unsafe extern "C" fn generate_zcash_default_address(
     }
 }
 
+/// The legacy transparent address at external `index` of `ufvk_text`'s transparent key.
+#[no_mangle]
+#[cfg(feature = "cypherpunk")]
+pub unsafe extern "C" fn generate_zcash_transparent_address(
+    ufvk_text: PtrString,
+    index: u32,
+) -> *mut SimpleResponse<c_char> {
+    let ufvk_text = unsafe { recover_c_char(ufvk_text) };
+    match app_zcash::get_transparent_address(&MainNetwork, &ufvk_text, index) {
+        Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(

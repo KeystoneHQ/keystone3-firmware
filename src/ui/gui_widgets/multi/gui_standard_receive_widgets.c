@@ -31,6 +31,7 @@
 typedef enum {
     RECEIVE_TILE_QRCODE = 0,
     RECEIVE_TILE_SWITCH_ACCOUNT,
+    RECEIVE_TILE_ADDRESS_SETTINGS,
 
     RECEIVE_TILE_BUTT,
 } StandardReceiveTile;
@@ -74,6 +75,13 @@ typedef struct {
     lv_obj_t *inputAccountKeyboard;
     SwitchAddressWidgetsItem_t switchAddressWidgets[5];
     char arAddress[44];
+#ifdef CYPHERPUNK_VERSION
+    lv_obj_t *tileAddressSettings;
+    lv_obj_t *addressArrow;
+    lv_obj_t *noticeLabel;
+    lv_obj_t *confirmAddressTypeBtn;
+    PathWidgetsItem_t addressTypeWidgets[3];
+#endif
 } StandardReceiveWidgets_t;
 
 typedef struct {
@@ -95,7 +103,12 @@ static void GuiCreateSwitchAddressWidget(lv_obj_t *parent);
 static void GuiCreateSwitchAddressButtons(lv_obj_t *parent);
 #ifdef CYPHERPUNK_VERSION
 static void OpenZcashVerifyHandler(lv_event_t *e);
+static void OpenZcashAddressSettingsHandler(lv_event_t *e);
+static void GuiCreateZcashAddressSettingsWidget(lv_obj_t *parent);
+static void RefreshZcashAddressTypes(void);
+static void RefreshZcashAddressLines(void);
 #endif
+static bool IsZcashReceive(void);
 
 static void RefreshQrCode(void);
 static void RefreshSwitchAccount(void);
@@ -181,6 +194,22 @@ static uint32_t g_thorChainSelectIndex[3] = {0};
 
 static PageWidget_t *g_pageWidget;
 static bool g_inputAccountValid = true;
+
+#ifdef CYPHERPUNK_VERSION
+typedef enum {
+    ZCASH_ADDRESS_UNIFIED = 0,
+    ZCASH_ADDRESS_LEGACY,
+    ZCASH_ADDRESS_VAULT,
+
+    ZCASH_ADDRESS_TYPE_NUM,
+} ZcashAddressType;
+
+// The address type the QR shows, the one picked in Address Settings and the legacy index.
+// Only RAM holds them, and each visit to the screen starts over at the Unified Address.
+static ZcashAddressType g_zcashAddressType;
+static ZcashAddressType g_zcashSelectType;
+static uint32_t g_zcashLegacyIndex;
+#endif
 
 __attribute__((weak)) bool IsCosmosChain(HOME_WALLET_CARD_ENUM index)
 {
@@ -413,6 +442,10 @@ static void GuiCreateGotoAddressWidgets(lv_obj_t *parent)
 void GuiStandardReceiveInit(uint8_t chain, const char *address)
 {
     g_chainCard = chain;
+#ifdef CYPHERPUNK_VERSION
+    g_zcashAddressType = ZCASH_ADDRESS_UNIFIED;
+    g_zcashLegacyIndex = 0;
+#endif
     memset(g_standardReceiveWidgets.arAddress, 0, sizeof(g_standardReceiveWidgets.arAddress));
     if (address != NULL) {
         strcpy_s(g_standardReceiveWidgets.arAddress, sizeof(g_standardReceiveWidgets.arAddress), address);
@@ -425,11 +458,17 @@ void GuiStandardReceiveInit(uint8_t chain, const char *address)
     lv_obj_set_style_bg_opa(g_standardReceiveWidgets.tileView, LV_OPA_0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
     g_standardReceiveWidgets.tileQrCode = lv_tileview_add_tile(g_standardReceiveWidgets.tileView, RECEIVE_TILE_QRCODE, 0, LV_DIR_HOR);
     GuiCreateQrCodeWidget(g_standardReceiveWidgets.tileQrCode);
-    if (IsAccountSwitchable()) {
+    if (IsAccountSwitchable() || IsZcashReceive()) {
         g_standardReceiveWidgets.tileSwitchAccount = lv_tileview_add_tile(g_standardReceiveWidgets.tileView, RECEIVE_TILE_SWITCH_ACCOUNT, 0, LV_DIR_HOR);
         GuiCreateSwitchAddressWidget(g_standardReceiveWidgets.tileSwitchAccount);
         GuiCreateSwitchAddressButtons(g_standardReceiveWidgets.tileSwitchAccount);
     }
+#ifdef CYPHERPUNK_VERSION
+    if (IsZcashReceive()) {
+        g_standardReceiveWidgets.tileAddressSettings = lv_tileview_add_tile(g_standardReceiveWidgets.tileView, RECEIVE_TILE_ADDRESS_SETTINGS, 0, LV_DIR_HOR);
+        GuiCreateZcashAddressSettingsWidget(g_standardReceiveWidgets.tileAddressSettings);
+    }
+#endif
     lv_obj_clear_flag(g_standardReceiveWidgets.tileView, LV_OBJ_FLAG_SCROLLABLE);
 
     GuiStandardReceiveRefresh();
@@ -464,7 +503,8 @@ void GuiStandardReceiveRefresh(void)
         break;
     case RECEIVE_TILE_SWITCH_ACCOUNT:
         SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, ReturnHandler, NULL);
-        SetMidBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_MID_LABEL, _("switch_account"));
+        SetMidBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_MID_LABEL,
+                       IsZcashReceive() ? _("switch_address") : _("switch_account"));
         if (IsCosmosChain(g_chainCard)) {
             // only cosmos chain show the jump to account button
             SetNavBarRightBtn(g_pageWidget->navBarWidget, NVS_BAR_SKIP, JumpToAccountHandler, NULL);
@@ -487,6 +527,15 @@ void GuiStandardReceiveRefresh(void)
         }
         UpdateConfirmBtn();
         break;
+#ifdef CYPHERPUNK_VERSION
+    case RECEIVE_TILE_ADDRESS_SETTINGS:
+        SetNavBarLeftBtn(g_pageWidget->navBarWidget, NVS_BAR_RETURN, ReturnHandler, NULL);
+        SetMidBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_MID_LABEL, _("receive_btc_more_address_settings"));
+        SetNavBarRightBtn(g_pageWidget->navBarWidget, NVS_RIGHT_BUTTON_BUTT, NULL, NULL);
+        g_zcashSelectType = g_zcashAddressType;
+        RefreshZcashAddressTypes();
+        break;
+#endif
     default:
         break;
     }
@@ -501,12 +550,15 @@ static void GuiCreateMoreWidgets(lv_obj_t *parent)
 {
     lv_obj_t *cont, *btn, *img, *label;
 
-    g_standardReceiveWidgets.moreCont = GuiCreateHintBox(132);
+    g_standardReceiveWidgets.moreCont = GuiCreateHintBox(IsZcashReceive() ? 208 : 132);
     lv_obj_add_event_cb(lv_obj_get_child(g_standardReceiveWidgets.moreCont, 0), CloseHintBoxHandler, LV_EVENT_CLICKED, &g_standardReceiveWidgets.moreCont);
     cont = g_standardReceiveWidgets.moreCont;
 
 #ifdef CYPHERPUNK_VERSION
-    if (g_chainCard == HOME_WALLET_CARD_ZEC && IsZcashSupportedForCurrentMnemonic()) {
+    if (IsZcashReceive()) {
+        btn = GuiCreateSelectButton(cont, _("receive_btc_more_address_settings"), &imgAddressType,
+                                    OpenZcashAddressSettingsHandler, NULL, true);
+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 120 + 476);
         btn = GuiCreateSelectButton(cont, _("zcash_verify_entry"), &imgVerifyAddress,
                                     OpenZcashVerifyHandler, NULL, true);
         lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 120 + 572);
@@ -561,6 +613,149 @@ static void OpenZcashVerifyHandler(lv_event_t *e)
     GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont)
     GuiFrameOpenView(&g_zcashVerifyView);
 }
+
+/// Opens Address Settings, where the user picks which Zcash address the QR shows.
+static void OpenZcashAddressSettingsHandler(lv_event_t *e)
+{
+    GuiStandardReceiveGotoTile(RECEIVE_TILE_ADDRESS_SETTINGS);
+}
+
+/// Checks the address type the user tapped and unchecks the others.
+static void ZcashAddressTypeCheckHandler(lv_event_t *e)
+{
+    lv_obj_t *checkBox = lv_event_get_target(e);
+    for (uint32_t i = 0; i < ZCASH_ADDRESS_TYPE_NUM; i++) {
+        if (checkBox == g_standardReceiveWidgets.addressTypeWidgets[i].checkBox) {
+            g_zcashSelectType = i;
+        }
+    }
+    RefreshZcashAddressTypes();
+}
+
+/// Shows the picked address type on the QR.
+static void ConfirmZcashAddressTypeHandler(lv_event_t *e)
+{
+    if (g_zcashSelectType != g_zcashAddressType) {
+        g_zcashAddressType = g_zcashSelectType;
+        GuiStandardReceiveGotoTile(RECEIVE_TILE_QRCODE);
+    }
+}
+
+/// Marks the picked address type and enables the confirm button once it differs from the
+/// one the QR shows.
+static void RefreshZcashAddressTypes(void)
+{
+    for (uint32_t i = 0; i < ZCASH_ADDRESS_TYPE_NUM; i++) {
+        PathWidgetsItem_t *item = &g_standardReceiveWidgets.addressTypeWidgets[i];
+        bool checked = i == g_zcashSelectType;
+        if (checked) {
+            lv_obj_add_state(item->checkBox, LV_STATE_CHECKED);
+            lv_obj_clear_flag(item->checkedImg, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(item->uncheckedImg, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_state(item->checkBox, LV_STATE_CHECKED);
+            lv_obj_add_flag(item->checkedImg, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(item->uncheckedImg, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    lv_opa_t opa = g_zcashSelectType != g_zcashAddressType ? LV_OPA_COVER : LV_OPA_30;
+    lv_obj_set_style_bg_opa(g_standardReceiveWidgets.confirmAddressTypeBtn, opa, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(lv_obj_get_child(g_standardReceiveWidgets.confirmAddressTypeBtn, 0), opa, LV_PART_MAIN);
+}
+
+/// Builds Address Settings: the Unified Address, the legacy transparent address and the
+/// vault. A wallet without a stored vault key sees the vault row disabled, with the reason.
+/// Nothing is shown before the user confirms, so the vault address appears only after the
+/// page has said that payments to it are publicly linked.
+static void GuiCreateZcashAddressSettingsWidget(lv_obj_t *parent)
+{
+    bool hasVault = GetCurrentAccountZcashBonsaiKey() != NULL;
+    const char *titles[ZCASH_ADDRESS_TYPE_NUM] = {
+        _("Unified Address"), _("Legacy Transparent"), _("Bonsai Transparent"),
+    };
+    const char *subTitles[ZCASH_ADDRESS_TYPE_NUM] = {
+        _("Orchard + Transparent"), "P2PKH (m/44'/133'/0')",
+        hasVault ? _("Quantum-safe vault") : _("Needs 24 words, no passphrase"),
+    };
+    static lv_point_t points[2] = {{0, 0}, {360, 0}};
+
+    lv_obj_t *cont = GuiCreateContainerWithParent(parent, 408, 102 * ZCASH_ADDRESS_TYPE_NUM);
+    lv_obj_align(cont, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_color(cont, WHITE_COLOR, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(cont, LV_OPA_10 + LV_OPA_2, LV_PART_MAIN);
+    lv_obj_set_style_radius(cont, 24, LV_PART_MAIN);
+    for (uint32_t i = 0; i < ZCASH_ADDRESS_TYPE_NUM; i++) {
+        bool enabled = i != ZCASH_ADDRESS_VAULT || hasVault;
+        lv_obj_t *title = GuiCreateTextLabel(cont, titles[i]);
+        lv_obj_align(title, LV_ALIGN_TOP_LEFT, 24, 20 + 103 * i);
+        lv_obj_t *subTitle = GuiCreateNoticeLabel(cont, subTitles[i]);
+        lv_obj_align(subTitle, LV_ALIGN_TOP_LEFT, 24, 56 + 103 * i);
+        if (i + 1 < ZCASH_ADDRESS_TYPE_NUM) {
+            lv_obj_t *line = GuiCreateLine(cont, points, 2);
+            lv_obj_align(line, LV_ALIGN_TOP_LEFT, 24, 102 * (i + 1));
+        }
+
+        PathWidgetsItem_t *item = &g_standardReceiveWidgets.addressTypeWidgets[i];
+        item->checkBox = lv_btn_create(cont);
+        lv_obj_set_size(item->checkBox, 408, 82);
+        lv_obj_align(item->checkBox, LV_ALIGN_TOP_LEFT, 0, 10 + 102 * i);
+        lv_obj_set_style_bg_opa(item->checkBox, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(item->checkBox, LV_OPA_TRANSP, LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(item->checkBox, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_outline_width(item->checkBox, 0, LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(item->checkBox, 0, LV_PART_MAIN);
+        item->checkedImg = GuiCreateImg(item->checkBox, &imgMessageSelect);
+        lv_obj_align(item->checkedImg, LV_ALIGN_CENTER, 162, 0);
+        item->uncheckedImg = GuiCreateImg(item->checkBox, &imgUncheckCircle);
+        lv_obj_align(item->uncheckedImg, LV_ALIGN_CENTER, 162, 0);
+        if (enabled) {
+            lv_obj_add_flag(item->checkBox, LV_OBJ_FLAG_CHECKABLE);
+            lv_obj_add_event_cb(item->checkBox, ZcashAddressTypeCheckHandler, LV_EVENT_CLICKED, NULL);
+        } else {
+            lv_obj_set_style_text_opa(title, LV_OPA_56, LV_PART_MAIN);
+            lv_obj_set_style_img_opa(item->uncheckedImg, LV_OPA_30, LV_PART_MAIN);
+        }
+    }
+
+    lv_obj_t *notice = GuiCreateIllustrateLabel(parent,
+                       _("A Bonsai Transparent address is quantum-safe, but it never changes, so anyone who sees two payments to it can tell they went to the same wallet."));
+    lv_obj_set_width(notice, 408);
+    lv_label_set_long_mode(notice, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_opa(notice, LV_OPA_80, LV_PART_MAIN);
+    lv_obj_align_to(notice, cont, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 24);
+
+    lv_obj_t *btn = GuiCreateBtn(parent, USR_SYMBOL_CHECK);
+    lv_obj_align(btn, LV_ALIGN_BOTTOM_RIGHT, -36, -24);
+    lv_obj_add_event_cb(btn, ConfirmZcashAddressTypeHandler, LV_EVENT_CLICKED, NULL);
+    g_standardReceiveWidgets.confirmAddressTypeBtn = btn;
+}
+
+/// Lays out the lines under the QR for the address type shown. A Unified Address is cut to
+/// fit, while the legacy address and the vault are shown in full, so the lines below the
+/// address move down to fit it. The vault also gets its publicly linked notice.
+static void RefreshZcashAddressLines(void)
+{
+    lv_obj_update_layout(g_standardReceiveWidgets.addressLabel);
+    lv_coord_t y = lv_obj_get_y(g_standardReceiveWidgets.addressLabel) +
+                   lv_obj_get_height(g_standardReceiveWidgets.addressLabel) + 16;
+    lv_obj_align(g_standardReceiveWidgets.addressCountLabel, LV_ALIGN_TOP_LEFT, 36, y);
+    lv_obj_align(g_standardReceiveWidgets.addressButton, LV_ALIGN_TOP_MID, 0, y);
+    if (g_zcashAddressType == ZCASH_ADDRESS_LEGACY) {
+        lv_obj_clear_flag(g_standardReceiveWidgets.addressArrow, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_standardReceiveWidgets.addressArrow, LV_OBJ_FLAG_HIDDEN);
+    }
+    y += 36;
+    if (g_zcashAddressType == ZCASH_ADDRESS_VAULT) {
+        lv_obj_clear_flag(g_standardReceiveWidgets.noticeLabel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(g_standardReceiveWidgets.noticeLabel, LV_ALIGN_TOP_MID, 0, y + 8);
+        lv_obj_update_layout(g_standardReceiveWidgets.noticeLabel);
+        y += 8 + lv_obj_get_height(g_standardReceiveWidgets.noticeLabel);
+    } else {
+        lv_obj_add_flag(g_standardReceiveWidgets.noticeLabel, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_height(g_standardReceiveWidgets.qrCodeCont, LV_MAX(524, y + 24));
+}
 #endif
 
 static void GuiCreateQrCodeWidget(lv_obj_t *parent)
@@ -599,12 +794,25 @@ static void GuiCreateQrCodeWidget(lv_obj_t *parent)
     lv_obj_set_style_border_width(g_standardReceiveWidgets.addressButton, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_outline_width(g_standardReceiveWidgets.addressButton, 0, LV_PART_MAIN);
     lv_obj_set_style_shadow_width(g_standardReceiveWidgets.addressButton, 0, LV_PART_MAIN);
-    if (IsAccountSwitchable()) {
+    if (IsAccountSwitchable() || IsZcashReceive()) {
         lv_obj_add_event_cb(g_standardReceiveWidgets.addressButton, OpenSwitchAddressHandler, LV_EVENT_CLICKED, NULL);
         tempObj = GuiCreateImg(g_standardReceiveWidgets.addressButton, &imgArrowRight);
         lv_obj_set_style_img_opa(tempObj, LV_OPA_80, LV_PART_MAIN);
         lv_obj_align(tempObj, LV_ALIGN_CENTER, 150, 0);
+#ifdef CYPHERPUNK_VERSION
+        g_standardReceiveWidgets.addressArrow = tempObj;
+#endif
     }
+#ifdef CYPHERPUNK_VERSION
+    if (IsZcashReceive()) {
+        g_standardReceiveWidgets.noticeLabel = GuiCreateIllustrateLabel(g_standardReceiveWidgets.qrCodeCont,
+                                               _("Payments to this address are publicly linked."));
+        lv_obj_set_width(g_standardReceiveWidgets.noticeLabel, 336);
+        lv_label_set_long_mode(g_standardReceiveWidgets.noticeLabel, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_color(g_standardReceiveWidgets.noticeLabel, ORANGE_COLOR, LV_PART_MAIN);
+        lv_obj_add_flag(g_standardReceiveWidgets.noticeLabel, LV_OBJ_FLAG_HIDDEN);
+    }
+#endif
 
     const char* coin = GetCoinCardByIndex(g_chainCard)->coin;
     if (!GetFirstReceive(coin)) {
@@ -673,7 +881,10 @@ static void GuiCreateSwitchAddressWidget(lv_obj_t *parent)
 
         index++;
     }
-    RefreshSwitchAccount();
+    // Zcash fills the list when the user opens it, for the legacy address only.
+    if (!IsZcashReceive()) {
+        RefreshSwitchAccount();
+    }
 }
 
 static bool IsSelectChanged()
@@ -749,7 +960,11 @@ static void RefreshQrCode(void)
 #ifdef CYPHERPUNK_VERSION
     if (g_chainCard == HOME_WALLET_CARD_ZEC) {
         char addressString[256];
-        CutAndFormatString(addressString, sizeof(addressString), addressDataItem.address, 56);
+        if (g_zcashAddressType == ZCASH_ADDRESS_UNIFIED) {
+            CutAndFormatString(addressString, sizeof(addressString), addressDataItem.address, 56);
+        } else {
+            strcpy_s(addressString, sizeof(addressString), addressDataItem.address);
+        }
         lv_label_set_text(g_standardReceiveWidgets.addressLabel, addressString);
     }
 #endif
@@ -774,6 +989,16 @@ static void RefreshQrCode(void)
     }
 #endif
     lv_label_set_text_fmt(g_standardReceiveWidgets.addressCountLabel, "%s-%u", _("account_head"), (unsigned int)addressDataItem.index);
+#ifdef CYPHERPUNK_VERSION
+    if (IsZcashReceive()) {
+        if (g_zcashAddressType == ZCASH_ADDRESS_LEGACY) {
+            lv_label_set_text_fmt(g_standardReceiveWidgets.addressCountLabel, "%s-%u", _("Address"), (unsigned int)addressDataItem.index);
+        } else if (g_zcashAddressType == ZCASH_ADDRESS_VAULT) {
+            lv_label_set_text(g_standardReceiveWidgets.addressCountLabel, _("Bonsai Transparent"));
+        }
+        RefreshZcashAddressLines();
+    }
+#endif
 }
 
 static void RefreshSwitchAccount(void)
@@ -792,7 +1017,8 @@ static void RefreshSwitchAccount(void)
             continue;
         }
         ModelGetAddress(index, &addressDataItem);
-        lv_label_set_text_fmt(g_standardReceiveWidgets.switchAddressWidgets[i].addressCountLabel, "%s-%u", _("account_head"), (unsigned int)addressDataItem.index);
+        lv_label_set_text_fmt(g_standardReceiveWidgets.switchAddressWidgets[i].addressCountLabel, "%s-%u",
+                              IsZcashReceive() ? _("Address") : _("account_head"), (unsigned int)addressDataItem.index);
         CutAndFormatString(string, sizeof(string), addressDataItem.address, 24);
         lv_label_set_text(g_standardReceiveWidgets.switchAddressWidgets[i].addressLabel, string);
         lv_obj_clear_flag(g_standardReceiveWidgets.switchAddressWidgets[i].addressCountLabel, LV_OBJ_FLAG_HIDDEN);
@@ -913,6 +1139,13 @@ static bool IsAccountSwitchable()
 
 static bool HasMoreBtn()
 {
+    return IsZcashReceive();
+}
+
+/// Whether this is the Zcash receive screen of a wallet that can derive Zcash keys, which
+/// has Address Settings and Verify Unified Address.
+static bool IsZcashReceive(void)
+{
 #ifdef CYPHERPUNK_VERSION
     return g_chainCard == HOME_WALLET_CARD_ZEC && IsZcashSupportedForCurrentMnemonic();
 #else
@@ -940,6 +1173,12 @@ static void SwitchAddressHandler(lv_event_t *e)
 
 static void OpenSwitchAddressHandler(lv_event_t *e)
 {
+#ifdef CYPHERPUNK_VERSION
+    // Only the legacy transparent address has an index to switch.
+    if (IsZcashReceive() && g_zcashAddressType != ZCASH_ADDRESS_LEGACY) {
+        return;
+    }
+#endif
     GuiStandardReceiveGotoTile(RECEIVE_TILE_SWITCH_ACCOUNT);
     RefreshSwitchAccount();
 }
@@ -952,11 +1191,23 @@ static void ModelGetAddress(uint32_t index, AddressDataItem_t *item)
 
 #ifdef CYPHERPUNK_VERSION
     if (g_chainCard == HOME_WALLET_CARD_ZEC) {
-        char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
-        if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) == SUCCESS_CODE && ufvk[0] != '\0') {
-            result = generate_zcash_default_address(ufvk);
+        const char *vaultKey = GetCurrentAccountZcashBonsaiKey();
+        if (g_zcashAddressType == ZCASH_ADDRESS_VAULT && vaultKey != NULL) {
+            result = zcash_bonsai_vault_address((char *)vaultKey);
+        } else {
+            // The vault key goes with the wallet's public info, so fall back to the Unified
+            // Address rather than fail the assert below if it is gone.
+            if (g_zcashAddressType == ZCASH_ADDRESS_VAULT) {
+                g_zcashAddressType = ZCASH_ADDRESS_UNIFIED;
+            }
+            char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
+            if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) == SUCCESS_CODE && ufvk[0] != '\0') {
+                result = g_zcashAddressType == ZCASH_ADDRESS_LEGACY ?
+                         generate_zcash_transparent_address(ufvk, index) :
+                         generate_zcash_default_address(ufvk);
+            }
+            memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
         }
-        memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     }
 #endif
 
@@ -1164,6 +1415,13 @@ void GuiResetAllStandardAddressIndex(void)
 
 static void SetCurrentSelectIndex(uint32_t selectIndex)
 {
+#ifdef CYPHERPUNK_VERSION
+    // The legacy index lives in RAM only, so the screen writes nothing to flash.
+    if (IsZcashReceive()) {
+        g_zcashLegacyIndex = selectIndex;
+        return;
+    }
+#endif
 #ifdef WEB3_VERSION
     switch (g_chainCard) {
     case HOME_WALLET_CARD_SUI:
@@ -1197,6 +1455,11 @@ static void SetCurrentSelectIndex(uint32_t selectIndex)
 
 static uint32_t GetCurrentSelectIndex()
 {
+#ifdef CYPHERPUNK_VERSION
+    if (IsZcashReceive()) {
+        return g_zcashAddressType == ZCASH_ADDRESS_LEGACY ? g_zcashLegacyIndex : 0;
+    }
+#endif
     if (!IsAccountSwitchable()) {
         return 0;
     }

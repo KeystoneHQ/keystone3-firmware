@@ -94,6 +94,20 @@ pub unsafe extern "C" fn generate_zcash_default_address(
     }
 }
 
+/// The legacy transparent address at external `index` of `ufvk_text`'s transparent key.
+#[no_mangle]
+#[cfg(feature = "cypherpunk")]
+pub unsafe extern "C" fn generate_zcash_transparent_address(
+    ufvk_text: PtrString,
+    index: u32,
+) -> *mut SimpleResponse<c_char> {
+    let ufvk_text = unsafe { recover_c_char(ufvk_text) };
+    match app_zcash::get_transparent_address(&MainNetwork, &ufvk_text, index) {
+        Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
+        Err(e) => SimpleResponse::from(e).simple_c_ptr(),
+    }
+}
+
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
@@ -184,6 +198,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     checked_pczt: Ptr<ZcashCheckedPczt>,
     ufvk: PtrString,
     seed_fingerprint: PtrBytes,
+    vault_key: PtrString,
 ) -> Ptr<TransactionParseResult<DisplayPczt>> {
     if checked_pczt.is_null() {
         return TransactionParseResult::from(RustCError::InvalidData(
@@ -201,7 +216,8 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        return match bonsai::display(bytes, seed_fingerprint, 0) {
+        let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
+        return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };
@@ -1596,6 +1612,9 @@ pub enum ZcashAddressVerification {
     ZcashAddressInvalid,
     ZcashAddressUnsupported,
     ZcashAddressKeyUnavailable,
+    ZcashVaultOwned,
+    ZcashVaultNotOwned,
+    ZcashVaultUnavailable,
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -1607,10 +1626,14 @@ pub unsafe extern "C" fn zcash_address_qr_text(data: PtrUR) -> *const c_char {
     (&*(data as *const cstr_core::CString)).as_ptr()
 }
 
+/// Checks a scanned Mainnet address against the account. A Unified Address is checked
+/// against `ufvk`. A PQ address, which starts with `tu`, is checked against the vault whose
+/// stored key is `vault_key`, which may be null.
 #[cfg(feature = "cypherpunk")]
 #[no_mangle]
 pub unsafe extern "C" fn verify_zcash_address(
     ufvk: PtrString,
+    vault_key: PtrString,
     address: PtrString,
 ) -> ZcashAddressVerification {
     use app_zcash::address_verification::VerificationResult;
@@ -1628,6 +1651,15 @@ pub unsafe extern "C" fn verify_zcash_address(
     }
     if !address_ok {
         return ZcashAddressInvalid;
+    }
+    if text
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("tu"))
+    {
+        let vault_key = (!vault_key.is_null())
+            .then(|| crate::common::utils::check_recover_c_char_lossy(vault_key))
+            .and_then(|(ok, key)| ok.then_some(key));
+        return bonsai::verify_vault(vault_key.as_deref(), &text);
     }
     match app_zcash::address_verification::verify(&MainNetwork, &key, &text) {
         VerificationResult::Owned => ZcashAddressOwned,

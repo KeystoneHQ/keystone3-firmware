@@ -3,7 +3,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ptr::null_mut;
-use ur_registry::ethereum::eth_batch_sign_requests::EthBatchSignRequest;
 
 use cstr_core::CString;
 use cty::c_char;
@@ -418,8 +417,6 @@ pub enum QRCodeType {
     KeystoneSignRequest,
     #[cfg(feature = "ethereum")]
     EthSignRequest,
-    #[cfg(feature = "ethereum")]
-    EthBatchSignRequest,
     #[cfg(feature = "solana")]
     SolSignRequest,
     #[cfg(feature = "tron")]
@@ -491,8 +488,6 @@ impl QRCodeType {
             InnerURType::KeystoneSignRequest(_) => Ok(QRCodeType::KeystoneSignRequest),
             #[cfg(feature = "ethereum")]
             InnerURType::EthSignRequest(_) => Ok(QRCodeType::EthSignRequest),
-            #[cfg(feature = "ethereum")]
-            InnerURType::EthBatchSignRequest(_) => Ok(QRCodeType::EthBatchSignRequest),
             #[cfg(feature = "solana")]
             InnerURType::SolSignRequest(_) => Ok(QRCodeType::SolSignRequest),
             #[cfg(feature = "tron")]
@@ -630,10 +625,6 @@ unsafe fn free_ur(ur_type: &QRCodeType, data: PtrUR) {
         #[cfg(feature = "ethereum")]
         QRCodeType::EthSignRequest => {
             free_ptr_with_type!(data, EthSignRequest);
-        }
-        #[cfg(feature = "ethereum")]
-        QRCodeType::EthBatchSignRequest => {
-            free_ptr_with_type!(data, EthBatchSignRequest);
         }
         #[cfg(feature = "solana")]
         QRCodeType::SolSignRequest => {
@@ -938,6 +929,51 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "ethereum")]
+    #[test]
+    fn eth_sign_requests_are_accepted_individually_and_rejected_in_a_batch() {
+        use ur_registry::crypto_key_path::CryptoKeyPath;
+        use ur_registry::ethereum::eth_batch_sign_requests::EthBatchSignRequest;
+        use ur_registry::ethereum::eth_sign_request::DataType;
+
+        let path =
+            CryptoKeyPath::from_path("m/44'/60'/0'/0/0".into(), Some([0x73, 0xc5, 0xda, 0x0a]))
+                .unwrap();
+        let transfer =
+            hex::decode("df8001825208949858effd232b4033e47d90003d41ec34ecaeda940180018080")
+                .unwrap();
+        let typed_data = br#"{"types":{"EIP712Domain":[],"Note":[{"name":"text","type":"string"}]},"domain":{},"primaryType":"Note","message":{"text":"test"}}"#;
+        let mut requests = Vec::new();
+        for (data, data_type, expected_view) in [
+            (transfer, DataType::Transaction, ViewType::EthTx),
+            (
+                typed_data.to_vec(),
+                DataType::TypedData,
+                ViewType::EthTypedData,
+            ),
+        ] {
+            let request =
+                EthSignRequest::new(None, data, data_type, Some(1), path.clone(), None, None);
+            let single = minicbor::to_vec(&request).unwrap();
+            let parsed = decode_ur(ur::encode(&single, "eth-sign-request"));
+            assert_eq!(parsed.error_code, ErrorCodes::Success as u32);
+            assert_eq!(parsed.t, expected_view);
+            unsafe { parsed.free() };
+            requests.push(request);
+        }
+        let batch = minicbor::to_vec(EthBatchSignRequest::new(requests)).unwrap();
+        let kind = "eth-batch-sign-request";
+        let mut encoder = ur::Encoder::new(&batch, 16, kind).unwrap();
+        assert!(encoder.fragment_count() > 1);
+        for input in [ur::encode(&batch, kind), encoder.next_part().unwrap()] {
+            let parsed = decode_ur(input);
+            assert_eq!(parsed.error_code, ErrorCodes::NotSupportURTypeError as u32);
+            assert!(parsed.data.is_null());
+            assert!(parsed.decoder.is_null());
+            unsafe { parsed.free() };
+        }
+    }
+
     #[test]
     fn test_encode_full_response_returns_complete_ur_when_capped_encoder_would_fragment() {
         let capped_result = UREncodeResult::encode(
@@ -1141,8 +1177,6 @@ pub fn decode_ur(ur: String) -> URParseResult {
         QRCodeType::KeystoneSignRequest => _decode_ur::<KeystoneSignRequest>(ur, ur_type),
         #[cfg(feature = "ethereum")]
         QRCodeType::EthSignRequest => _decode_ur::<EthSignRequest>(ur, ur_type),
-        #[cfg(feature = "ethereum")]
-        QRCodeType::EthBatchSignRequest => _decode_ur::<EthBatchSignRequest>(ur, ur_type),
         #[cfg(feature = "solana")]
         QRCodeType::SolSignRequest => _decode_ur::<SolSignRequest>(ur, ur_type),
         #[cfg(feature = "tron")]
@@ -1253,8 +1287,6 @@ fn receive_ur(ur: String, decoder: &mut KeystoneURDecoder) -> URParseMultiResult
         QRCodeType::KeystoneSignRequest => _receive_ur::<KeystoneSignRequest>(ur, ur_type, decoder),
         #[cfg(feature = "ethereum")]
         QRCodeType::EthSignRequest => _receive_ur::<EthSignRequest>(ur, ur_type, decoder),
-        #[cfg(feature = "ethereum")]
-        QRCodeType::EthBatchSignRequest => _receive_ur::<EthBatchSignRequest>(ur, ur_type, decoder),
         #[cfg(feature = "solana")]
         QRCodeType::SolSignRequest => _receive_ur::<SolSignRequest>(ur, ur_type, decoder),
         #[cfg(feature = "tron")]

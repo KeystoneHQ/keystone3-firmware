@@ -9,8 +9,10 @@
 #include "user_delay.h"
 #include "user_utils.h"
 #include "drv_parallel8080.h"
+#include "drv_trng.h"
 
 uint8_t g_c7param = 0x44;
+static uint32_t g_windowOrderState;
 
 static void Ili9806WriteCmd(uint8_t cmd);
 static void Ili9806WriteData(uint8_t data);
@@ -33,6 +35,11 @@ static void Ili9806WriteData(uint8_t data)
 
 void Ili9806Init(void)
 {
+    if (g_windowOrderState == 0U) {
+        uint32_t seed;
+        TrngGet(&seed, sizeof(seed));
+        g_windowOrderState = seed == 0U ? 1U : seed;
+    }
     Parallel8080Init();
     UserDelay(50);
     Parallel8080Reset();
@@ -40,19 +47,30 @@ void Ili9806Init(void)
     Ili9806InitSequence();
 }
 
+static void Ili9806WriteAddressRange(uint8_t cmd, uint16_t start, uint16_t end)
+{
+    Ili9806WriteCmd(cmd);
+    Ili9806WriteData(start >> 8);
+    Ili9806WriteData(start);
+    Ili9806WriteData(end >> 8);
+    Ili9806WriteData(end);
+}
+
 static void Ili9806SetWindow(uint16_t xStart, uint16_t yStart, uint16_t xEnd, uint16_t yEnd)
 {
-    Ili9806WriteCmd(0x2A);
-    Ili9806WriteData(xStart >> 8);
-    Ili9806WriteData(xStart);
-    Ili9806WriteData(xEnd >> 8);
-    Ili9806WriteData(xEnd);
+    uint32_t order = g_windowOrderState;
+    order ^= order << 13;
+    order ^= order >> 17;
+    order ^= order << 5;
+    g_windowOrderState = order;
 
-    Ili9806WriteCmd(0x2B);
-    Ili9806WriteData(yStart >> 8);
-    Ili9806WriteData(yStart);
-    Ili9806WriteData(yEnd >> 8);
-    Ili9806WriteData(yEnd);
+    if ((order & 1U) == 0U) {
+        Ili9806WriteAddressRange(0x2A, xStart, xEnd);
+        Ili9806WriteAddressRange(0x2B, yStart, yEnd);
+    } else {
+        Ili9806WriteAddressRange(0x2B, yStart, yEnd);
+        Ili9806WriteAddressRange(0x2A, xStart, xEnd);
+    }
 
     Ili9806WriteCmd(0x2C);
 }

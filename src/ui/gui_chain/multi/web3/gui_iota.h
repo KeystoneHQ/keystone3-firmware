@@ -4,8 +4,9 @@
 void GuiSetIotaUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi);
 void *GuiGetIotaData(void);
 void *GuiGetIotaSignMessageHashData(void);
-void GuiShowIotaSignMessageHashOverview(lv_obj_t *parent, void *totalData);
-void GuiShowIotaSignMessageHashDetails(lv_obj_t *parent, void *totalData);
+void GuiShowIotaSignMessageHash(lv_obj_t *parent, void *totalData);
+void GuiIotaHashReviewDisplayed(const DisplayIotaSignMessageHash *data);
+bool GuiIotaHashReviewReady(void);
 PtrT_TransactionCheckResult GuiGetIotaCheckResult(void);
 PtrT_TransactionCheckResult GuiGetIotaSignHashCheckResult(void);
 void FreeIotaMemory(void);

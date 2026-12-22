@@ -92,10 +92,9 @@ typedef struct {
 
     uint8_t  SpecVersion;
     uint8_t  Class;
-    uint16_t BlockSize;
 
     uint32_t TransferRate;
-    uint32_t DeviceSize;
+    uint64_t SectorCount;
 
     uint16_t CardStatus;
     uint16_t RCA;
@@ -417,10 +416,10 @@ SD_Error SD_StopTransfer(void);
 SD_Error SD_GetCardInfo(SDCardInfoStruct* cardinfo);
 SD_Error SD_SelectDeselect(uint32_t addr);
 SD_Error SD_EnableWideBusOperation(uint32_t WideMode);
-SD_Error SD_ReadBlock(uint8_t* readbuff, uint32_t ReadAddr, uint16_t BlockSize);
+SD_Error SD_ReadBlock(uint8_t* readbuff, uint32_t sector, uint16_t BlockSize);
 SD_Error SD_WaitReadOperation(void);
 SD_Error SD_WaitWriteOperation(void);
-SD_Error SD_WriteBlock(uint8_t* writebuff, uint32_t WriteAddr, uint16_t BlockSize);
+SD_Error SD_WriteBlock(uint8_t* writebuff, uint32_t sector, uint16_t BlockSize);
 
 SDTransferState SD_GetStatus(void);
 
@@ -434,12 +433,12 @@ extern bool SDCardSetup(void);
 
 extern bool SDCardErase(uint32_t startAddress, uint32_t endAddress);
 
-extern bool SDCardTransferBlock(bool isWrite, uint32_t address, uint8_t* buffer, uint32_t blockCount);
+extern bool SDCardTransferBlock(bool isWrite, uint32_t sector, uint8_t* buffer, uint32_t blockCount);
 
 bool SdCardInsert(void);
 void SdCardIntHandler(void);
 
 uint32_t SdCardGetSectorSize(void);
-uint32_t SdCardGetSectorCount(void);
+uint64_t SdCardGetSectorCount(void);
 
 #endif /* _DRV_SDCARD_H */

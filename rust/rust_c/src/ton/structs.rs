@@ -8,11 +8,12 @@ use crate::common::{
     utils::convert_c_char,
 };
 use crate::{check_and_free_ptr, free_str_ptr, impl_c_ptr, make_free_method};
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use app_ton::structs::{TonMessage, TonProof, TonTransaction};
 
 #[repr(C)]
 pub struct DisplayTonMessage {
+    mode_description: PtrString,
     amount: PtrString,
     action: PtrString,
     to: PtrString,
@@ -23,6 +24,8 @@ pub struct DisplayTonMessage {
 
 #[repr(C)]
 pub struct DisplayTonTransaction {
+    pub(super) signing_hash: [u8; 32],
+    pub(super) from: PtrString,
     raw_data: PtrString,
     messages: PtrT<VecFFI<DisplayTonMessage>>,
 }
@@ -30,38 +33,32 @@ pub struct DisplayTonTransaction {
 impl_c_ptr!(DisplayTonMessage);
 impl_c_ptr!(DisplayTonTransaction);
 
-impl From<&TonMessage> for DisplayTonMessage {
-    fn from(message: &TonMessage) -> Self {
+impl From<TonMessage> for DisplayTonMessage {
+    fn from(message: TonMessage) -> Self {
         DisplayTonMessage {
-            amount: convert_c_char(message.amount.clone()),
-            action: convert_c_char(message.action.clone()),
-            to: convert_c_char(message.to.clone()),
-            comment: message
-                .comment
-                .clone()
-                .map(convert_c_char)
-                .unwrap_or(null_mut()),
-            data_view: message
-                .data_view
-                .clone()
-                .map(convert_c_char)
-                .unwrap_or(null_mut()),
+            mode_description: convert_c_char(message.mode_description),
+            amount: convert_c_char(message.amount),
+            action: convert_c_char(message.action),
+            to: convert_c_char(message.to),
+            comment: message.comment.map(convert_c_char).unwrap_or(null_mut()),
+            data_view: message.data_view.map(convert_c_char).unwrap_or(null_mut()),
             contract_data: message
                 .contract_data
-                .clone()
                 .map(convert_c_char)
                 .unwrap_or(null_mut()),
         }
     }
 }
 
-impl From<&TonTransaction> for DisplayTonTransaction {
-    fn from(tx: &TonTransaction) -> Self {
+impl DisplayTonTransaction {
+    pub(super) fn new(tx: TonTransaction, from: String) -> Self {
         DisplayTonTransaction {
-            raw_data: convert_c_char(tx.raw_data.clone()),
+            signing_hash: tx.signing_hash,
+            from: convert_c_char(from),
+            raw_data: convert_c_char(tx.raw_data),
             messages: VecFFI::from(
                 tx.messages
-                    .iter()
+                    .into_iter()
                     .map(DisplayTonMessage::from)
                     .collect::<Vec<_>>(),
             )
@@ -72,6 +69,7 @@ impl From<&TonTransaction> for DisplayTonTransaction {
 
 impl Free for DisplayTonMessage {
     unsafe fn free(&self) {
+        free_str_ptr!(self.mode_description);
         free_str_ptr!(self.amount);
         free_str_ptr!(self.action);
         free_str_ptr!(self.to);
@@ -83,6 +81,7 @@ impl Free for DisplayTonMessage {
 
 impl Free for DisplayTonTransaction {
     unsafe fn free(&self) {
+        free_str_ptr!(self.from);
         free_str_ptr!(self.raw_data);
         check_and_free_ptr!(self.messages);
     }
@@ -92,6 +91,7 @@ make_free_method!(TransactionParseResult<DisplayTonTransaction>);
 
 #[repr(C)]
 pub struct DisplayTonProof {
+    pub(super) reviewed_hash: [u8; 32],
     pub domain: PtrString,
     pub payload: PtrString,
     pub address: PtrString,
@@ -100,9 +100,10 @@ pub struct DisplayTonProof {
 
 impl_c_ptr!(DisplayTonProof);
 
-impl From<&TonProof> for DisplayTonProof {
-    fn from(tx: &TonProof) -> Self {
+impl DisplayTonProof {
+    pub(super) fn new(tx: &TonProof, reviewed_hash: [u8; 32]) -> Self {
         DisplayTonProof {
+            reviewed_hash,
             domain: convert_c_char(tx.domain.clone()),
             payload: convert_c_char(tx.payload.clone()),
             address: convert_c_char(tx.address.clone()),

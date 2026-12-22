@@ -11,18 +11,32 @@ pub fn parse_transaction(serial: &[u8]) -> Result<TonTransaction> {
 }
 
 pub fn buffer_to_sign(serial: &[u8]) -> Result<Vec<u8>> {
-    let boc = BagOfCells::parse(serial)?;
-    let root = boc.single_root()?;
-
-    let buffer_to_sign = root.cell_hash();
-    Ok(buffer_to_sign.to_vec())
+    let review = TonTransaction::parse(BagOfCells::parse(serial)?)?;
+    Ok(review.signing_hash.to_vec())
 }
 
 pub fn sign_transaction(serial: &[u8], sk: [u8; 32]) -> Result<[u8; 64]> {
-    let tx = buffer_to_sign(serial)?;
-    let (keypair, _) = ed25519::keypair(&sk);
-    let signature = ed25519::signature(&tx, &keypair);
-    Ok(signature)
+    let hash = buffer_to_sign(serial)?;
+    Ok(sign_hash(&hash, &sk))
+}
+
+pub fn sign_reviewed_transaction(
+    serial: &[u8],
+    sk: [u8; 32],
+    reviewed_hash: &[u8; 32],
+) -> Result<[u8; 64]> {
+    let hash = buffer_to_sign(serial)?;
+    if hash.as_slice() != reviewed_hash {
+        return Err(crate::errors::TonError::InvalidTransaction(
+            "TON request changed after review".into(),
+        ));
+    }
+    Ok(sign_hash(&hash, &sk))
+}
+
+fn sign_hash(hash: &[u8], sk: &[u8; 32]) -> [u8; 64] {
+    let (keypair, _) = ed25519::keypair(sk);
+    ed25519::signature(hash, &keypair)
 }
 
 pub fn parse_proof(serial: &[u8]) -> Result<TonProof> {

@@ -163,9 +163,6 @@ static void EApduRequestHandler(EAPDURequestPayload_t *request)
     case CMD_ECHO_TEST:
         EchoService(request);
         break;
-    case CMD_RESOLVE_UR:
-        ProcessURService(request);
-        break;
     case CMD_CHECK_LOCK_STATUS:
         CheckDeviceLockStatusService(request);
         break;
@@ -278,17 +275,30 @@ void EApduProtocolParse(const uint8_t *frame, uint32_t len)
     request.commandType = framingResult.command_type;
     request.cla = framingResult.cla;
     printf("request->dataLen=%u\nrequestID=%u\ncommandType=%u\ncla=%u\n", (unsigned int)request.dataLen, request.requestID, request.commandType, request.cla);
-    if ((request.commandType == CMD_RESOLVE_UR) &&
-            (framingResult.ur_validation_status != MPU_SANDBOX_UR_OK)) {
-        ProcessURValidationError(&request,
-                                 MpuSandboxUrValidationMessage(
-                                     framingResult.ur_validation_status));
+    if (request.commandType == CMD_RESOLVE_UR) {
+        if (framingResult.ur_validation_status != MPU_SANDBOX_UR_OK) {
+            ProcessURValidationError(&request,
+                                     MpuSandboxUrValidationMessage(framingResult.ur_validation_status));
+            (void)MpuSandboxReleaseEapduResult(sandboxRequestId, true);
+            g_eapduRcvCount = 0;
+            return;
+        }
+        struct URParseResult *decoded = DecodeURRequest(&request);
+        if (!MpuSandboxReleaseEapduResult(sandboxRequestId, true)) {
+            if (decoded != NULL) {
+                free_ur_parse_result(decoded);
+            }
+            __DSB();
+            NVIC_SystemReset();
+            return;
+        }
+        if (decoded != NULL) {
+            ProcessURService(decoded);
+        }
+    } else {
+        EApduRequestHandler(&request);
         (void)MpuSandboxReleaseEapduResult(sandboxRequestId, true);
-        g_eapduRcvCount = 0;
-        return;
     }
-    EApduRequestHandler(&request);
-    (void)MpuSandboxReleaseEapduResult(sandboxRequestId, true);
     g_eapduRcvCount = 0;
 }
 

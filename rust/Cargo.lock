@@ -479,6 +479,7 @@ version = "0.1.0"
 dependencies = [
  "bitcoin",
  "paste",
+ "serde_json",
  "unicode-blocks",
 ]
 

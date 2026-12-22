@@ -1,24 +1,23 @@
 use crate::common::errors::RustCError;
-use crate::common::structs::TransactionParseResult;
 use crate::common::structs::{ExtendedPublicKey, SimpleResponse};
+use crate::common::structs::{TransactionCheckResult, TransactionParseResult};
 use crate::common::types::{PtrBytes, PtrString, PtrT, PtrUR};
 use crate::common::ur::{UREncodeResult, FRAGMENT_MAX_LENGTH_DEFAULT};
 use crate::common::utils::{convert_c_char, recover_c_char};
 use crate::extract_ptr_with_type;
 use crate::sui::get_public_key;
 use crate::{extract_array, extract_array_mut};
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use alloc::{
-    string::{String, ToString},
-    vec,
-};
 use app_sui::errors::SuiError;
 use app_sui::types::intent::{IntentMessage, PersonalMessage};
-use app_sui::Intent;
+use app_sui::IotaIntent as Intent;
 use app_utils::normalize_path;
 use cty::c_char;
+use hex::FromHex;
 use structs::DisplayIotaIntentData;
 use structs::DisplayIotaSignMessageHash;
+use ur_registry::crypto_key_path::CryptoKeyPath;
 use ur_registry::iota::iota_signature::IotaSignature;
 use ur_registry::iota::{
     iota_sign_hash_request::IotaSignHashRequest, iota_sign_request::IotaSignRequest,
@@ -39,19 +38,21 @@ fn extract_personal_message_bytes(intent: &[u8]) -> Result<Vec<u8>, SuiError> {
         .map_err(SuiError::from)
 }
 
-fn signing_path(request: &IotaSignRequest) -> Result<String, SuiError> {
-    request
-        .get_derivation_paths()
+fn signing_path(paths: &[CryptoKeyPath]) -> Result<String, SuiError> {
+    let path = paths
         .first()
+        .filter(|path| path.get_depth().is_none_or(|depth| depth == 5))
         .and_then(|path| path.get_path())
         .map(|path| normalize_path(&path))
-        .ok_or_else(|| SuiError::InvalidData("Invalid signing path".to_string()))
+        .ok_or_else(|| SuiError::InvalidData("Invalid signing path".to_string()))?;
+    app_sui::HashSigningChain::Iota.validate_path(&path)?;
+    Ok(path)
 }
 
-fn verified_message_address(request: &IotaSignRequest, pubkey: &str) -> Result<String, SuiError> {
+fn verified_address(addresses: Option<Vec<Vec<u8>>>, pubkey: &str) -> Result<String, SuiError> {
     let address = app_iota::address::get_address_from_pubkey(pubkey.to_string())
         .map_err(|e| SuiError::InvalidData(e.to_string()))?;
-    if let Some(addresses) = request.get_addresses() {
+    if let Some(addresses) = addresses {
         let supplied = addresses
             .first()
             .filter(|address| address.len() == 32)
@@ -63,6 +64,19 @@ fn verified_message_address(request: &IotaSignRequest, pubkey: &str) -> Result<S
         }
     }
     Ok(address)
+}
+
+unsafe fn device_pubkey(keys: &[ExtendedPublicKey], path: &str) -> Result<String, SuiError> {
+    keys.iter()
+        .find(|key| {
+            !key.path.is_null()
+                && !key.xpub.is_null()
+                && normalize_path(&recover_c_char(key.path)) == path
+        })
+        .map(|key| recover_c_char(key.xpub))
+        .ok_or_else(|| {
+            SuiError::InvalidData("Missing device key for IOTA signing path".to_string())
+        })
 }
 
 #[no_mangle]
@@ -99,79 +113,208 @@ unsafe fn parse_iota_request(
     keys: &[ExtendedPublicKey],
 ) -> Result<DisplayIotaIntentData, SuiError> {
     let sign_data = sign_request.get_intent_message();
+    let path = signing_path(&sign_request.get_derivation_paths())?;
+    let address = verified_address(sign_request.get_addresses(), &device_pubkey(keys, &path)?)?;
 
     if sign_data.first() == Some(&3) {
         let message = extract_personal_message_bytes(&sign_data)?;
-        let path = signing_path(sign_request)?;
-        let key = keys
-            .iter()
-            .find(|key| {
-                !key.path.is_null()
-                    && !key.xpub.is_null()
-                    && normalize_path(&recover_c_char(key.path)) == path
-            })
-            .ok_or_else(|| {
-                SuiError::InvalidData(
-                    "Unsupported IOTA signing path or missing device key".to_string(),
-                )
-            })?;
-        let address = verified_message_address(sign_request, &recover_c_char(key.xpub))?;
         return Ok(DisplayIotaIntentData::personal_message(&message, address));
     }
-    match app_sui::parse_intent(&sign_data)? {
-        data @ Intent::TransactionData(_) => Ok(DisplayIotaIntentData::from(data)),
-        _ => Err(SuiError::InvalidData("Invalid intent".to_string())),
+    Ok(DisplayIotaIntentData::from(verified_transaction(
+        &sign_data, &address,
+    )?))
+}
+
+fn verified_transaction(bytes: &[u8], address: &str) -> Result<Intent, SuiError> {
+    let intent = app_sui::parse_iota_intent(bytes)?;
+    let Intent::TransactionData(transaction) = &intent else {
+        return Err(SuiError::InvalidData(
+            "Invalid transaction intent".to_string(),
+        ));
+    };
+    let sender = hex::encode(transaction.value.sender().as_slice());
+    if address.strip_prefix("0x") != Some(sender.as_str()) {
+        return Err(SuiError::InvalidData(
+            "Transaction sender does not match signing path".to_string(),
+        ));
     }
+    Ok(intent)
+}
+
+fn validate_signing_intent(intent: &[u8], address: &str) -> Result<(), SuiError> {
+    if intent.first() == Some(&3) {
+        extract_personal_message_bytes(intent)?;
+    } else {
+        verified_transaction(intent, address)?;
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn iota_check_request(
+    ptr: PtrUR,
+    master_fingerprint: PtrBytes,
+    length: u32,
+    keys: PtrT<ExtendedPublicKey>,
+    keys_len: u32,
+) -> PtrT<TransactionCheckResult> {
+    let Some(request) = (ptr as *const IotaSignRequest).as_ref() else {
+        return TransactionCheckResult::from(RustCError::InvalidData(
+            "Missing IOTA request".to_string(),
+        ))
+        .c_ptr();
+    };
+    let result = check_request_address(
+        &request.get_derivation_paths(),
+        request.get_addresses(),
+        master_fingerprint,
+        length,
+        keys,
+        keys_len,
+    )
+    .and_then(|address| {
+        validate_signing_intent(&request.get_intent_message(), &address)
+            .map_err(|e| RustCError::InvalidData(e.to_string()))
+    });
+    match result {
+        Ok(()) => TransactionCheckResult::new(),
+        Err(e) => TransactionCheckResult::from(e),
+    }
+    .c_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn iota_check_sign_hash_request(
+    ptr: PtrUR,
+    master_fingerprint: PtrBytes,
+    length: u32,
+    keys: PtrT<ExtendedPublicKey>,
+    keys_len: u32,
+) -> PtrT<TransactionCheckResult> {
+    let Some(request) = (ptr as *const IotaSignHashRequest).as_ref() else {
+        return TransactionCheckResult::from(RustCError::InvalidData(
+            "Missing IOTA request".to_string(),
+        ))
+        .c_ptr();
+    };
+    if let Err(e) = hash_digest(request) {
+        return TransactionCheckResult::from(e).c_ptr();
+    }
+    match check_request_address(
+        &request.get_derivation_paths(),
+        hash_addresses(request),
+        master_fingerprint,
+        length,
+        keys,
+        keys_len,
+    ) {
+        Ok(_) => TransactionCheckResult::new(),
+        Err(e) => TransactionCheckResult::from(e),
+    }
+    .c_ptr()
+}
+
+unsafe fn check_request_address(
+    paths: &[CryptoKeyPath],
+    addresses: Option<Vec<Vec<u8>>>,
+    master_fingerprint: PtrBytes,
+    length: u32,
+    keys: PtrT<ExtendedPublicKey>,
+    keys_len: u32,
+) -> Result<String, RustCError> {
+    if master_fingerprint.is_null() || length != 4 {
+        return Err(RustCError::InvalidMasterFingerprint);
+    }
+    let path = paths.first().ok_or(RustCError::InvalidHDPath)?;
+    if path
+        .get_source_fingerprint()
+        .as_ref()
+        .map(|fp| fp.as_slice())
+        != Some(extract_array!(master_fingerprint, u8, 4))
+    {
+        return Err(RustCError::MasterFingerprintMismatch);
+    }
+    let path = signing_path(paths).map_err(|_| RustCError::InvalidHDPath)?;
+    device_signing_address(addresses, &path, keys, keys_len)
+        .map_err(|e| RustCError::InvalidData(e.to_string()))
+}
+
+unsafe fn device_signing_address(
+    addresses: Option<Vec<Vec<u8>>>,
+    path: &str,
+    keys: PtrT<ExtendedPublicKey>,
+    keys_len: u32,
+) -> Result<String, SuiError> {
+    let keys = if keys.is_null() || keys_len == 0 {
+        &[]
+    } else {
+        extract_array!(keys, ExtendedPublicKey, keys_len)
+    };
+    verified_address(addresses, &device_pubkey(keys, path)?)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn iota_parse_sign_message_hash(
     ptr: PtrUR,
+    keys: PtrT<ExtendedPublicKey>,
+    keys_len: u32,
 ) -> PtrT<TransactionParseResult<DisplayIotaSignMessageHash>> {
     let sign_hash_request = extract_ptr_with_type!(ptr, IotaSignHashRequest);
-    let message = sign_hash_request.get_message_hash();
-
-    // Check derivation paths is not empty
-    let paths = sign_hash_request.get_derivation_paths();
-    let path = if paths.is_empty() {
-        "No Path".to_string()
-    } else {
-        paths[0].get_path().unwrap_or("No Path".to_string())
+    let digest = match hash_digest(sign_hash_request) {
+        Ok(digest) => digest,
+        Err(e) => return TransactionParseResult::from(e).c_ptr(),
+    };
+    let Ok(path) = signing_path(&sign_hash_request.get_derivation_paths()) else {
+        return TransactionParseResult::from(RustCError::InvalidHDPath).c_ptr();
     };
 
-    let network = "IOTA".to_string();
-    let address = sign_hash_request.get_addresses().unwrap_or(vec![]);
-    let address_hex = if address.is_empty() {
-        "".to_string()
-    } else {
-        hex::encode(&address[0])
-    };
+    let address =
+        match device_signing_address(hash_addresses(sign_hash_request), &path, keys, keys_len) {
+            Ok(address) => address,
+            Err(e) => return TransactionParseResult::from(e).c_ptr(),
+        };
 
     TransactionParseResult::success(
-        DisplayIotaSignMessageHash::new(network, path, message, address_hex).c_ptr(),
+        DisplayIotaSignMessageHash::new("IOTA".to_string(), path, hex::encode(digest), address)
+            .c_ptr(),
     )
     .c_ptr()
 }
 
-unsafe fn iota_sign_internal<F>(
+fn hash_digest(request: &IotaSignHashRequest) -> Result<[u8; 32], RustCError> {
+    <[u8; 32]>::from_hex(request.get_message_hash())
+        .map_err(|_| RustCError::InvalidData("Expected a 32-byte hexadecimal digest".to_string()))
+}
+
+fn hash_addresses(request: &IotaSignHashRequest) -> Option<Vec<Vec<u8>>> {
+    request
+        .get_addresses()
+        .filter(|addresses| !addresses.is_empty())
+}
+
+fn iota_sign_internal<F>(
     seed: &mut [u8],
-    path: &str,
+    paths: &[CryptoKeyPath],
+    addresses: Option<Vec<Vec<u8>>>,
     sign_fn: F,
 ) -> Result<([u8; 64], Vec<u8>), UREncodeResult>
 where
-    F: FnOnce(&[u8], &str) -> Result<[u8; 64], SuiError>,
+    F: FnOnce(&[u8], &String, &str) -> Result<[u8; 64], SuiError>,
 {
-    let signature = sign_fn(seed, path).map_err(|e| {
+    let path = signing_path(paths).map_err(|_| {
+        seed.zeroize();
+        UREncodeResult::from(RustCError::InvalidHDPath)
+    })?;
+    let sign = || -> Result<_, SuiError> {
+        let pub_key = get_public_key(seed, &path)?;
+        let address = verified_address(addresses, &hex::encode(&pub_key))?;
+        let signature = sign_fn(seed, &path, &address)?;
+        Ok((signature, pub_key))
+    };
+    sign().map_err(|e| {
         seed.zeroize();
         UREncodeResult::from(e)
-    })?;
-
-    let pub_key = get_public_key(seed, &path.to_string()).map_err(|e| {
-        seed.zeroize();
-        UREncodeResult::from(e)
-    })?;
-
-    Ok((signature, pub_key))
+    })
 }
 
 unsafe fn build_iota_signature_result(
@@ -205,39 +348,45 @@ pub unsafe extern "C" fn iota_sign_hash(
     ptr: PtrUR,
     seed: PtrBytes,
     seed_len: u32,
+    review: *const DisplayIotaSignMessageHash,
 ) -> PtrT<UREncodeResult> {
-    let mut seed = extract_array_mut!(seed, u8, seed_len as usize);
+    let seed = extract_array_mut!(seed, u8, seed_len as usize);
     let sign_request = extract_ptr_with_type!(ptr, IotaSignHashRequest);
 
-    // Extract and validate path
-    let paths = sign_request.get_derivation_paths();
-    if paths.is_empty() {
-        seed.zeroize();
-        return UREncodeResult::from(RustCError::InvalidHDPath).c_ptr();
-    }
-    let path = match paths[0].get_path() {
-        Some(p) => p,
-        None => {
-            seed.zeroize();
-            return UREncodeResult::from(SuiError::SignFailure(
-                "invalid derivation path".to_string(),
-            ))
-            .c_ptr();
-        }
-    };
-
-    let hash = sign_request.get_message_hash();
-    let hash_bytes = match hex::decode(hash) {
-        Ok(bytes) => bytes,
+    let digest = match hash_digest(sign_request) {
+        Ok(digest) => digest,
         Err(e) => {
             seed.zeroize();
-            return UREncodeResult::from(RustCError::InvalidHex(e.to_string())).c_ptr();
+            return UREncodeResult::from(e).c_ptr();
         }
     };
+    let Some(review) = review.as_ref() else {
+        seed.zeroize();
+        return UREncodeResult::from(RustCError::InvalidData(
+            "Missing IOTA hash review".to_string(),
+        ))
+        .c_ptr();
+    };
 
-    let (signature, pub_key) = match iota_sign_internal(seed, &path, |s, p| {
-        app_sui::sign_hash(s, &p.to_string(), &hash_bytes)
-    }) {
+    let (signature, pub_key) = match iota_sign_internal(
+        seed,
+        &sign_request.get_derivation_paths(),
+        hash_addresses(sign_request),
+        |seed, path, address| {
+            if review.path.is_null()
+                || review.from_address.is_null()
+                || review.message.is_null()
+                || *path != recover_c_char(review.path)
+                || address != recover_c_char(review.from_address)
+                || hex::encode(digest) != recover_c_char(review.message)
+            {
+                return Err(SuiError::InvalidData(
+                    "IOTA signing request differs from review".to_string(),
+                ));
+            }
+            app_sui::HashSigningChain::Iota.sign_digest(seed, path, &digest)
+        },
+    ) {
         Ok(result) => result,
         Err(err) => return err.c_ptr(),
     };
@@ -251,35 +400,20 @@ pub unsafe extern "C" fn iota_sign_intent(
     seed: PtrBytes,
     seed_len: u32,
 ) -> PtrT<UREncodeResult> {
-    let mut seed = extract_array_mut!(seed, u8, seed_len as usize);
+    let seed = extract_array_mut!(seed, u8, seed_len as usize);
     let sign_request = extract_ptr_with_type!(ptr, IotaSignRequest);
-
-    let paths = sign_request.get_derivation_paths();
-    if paths.is_empty() {
-        seed.zeroize();
-        return UREncodeResult::from(RustCError::InvalidHDPath).c_ptr();
-    }
-    let path = match paths[0].get_path() {
-        Some(p) => p,
-        None => {
-            seed.zeroize();
-            return UREncodeResult::from(SuiError::SignFailure(
-                "invalid derivation path".to_string(),
-            ))
-            .c_ptr();
-        }
-    };
 
     let sign_data = sign_request.get_intent_message();
 
-    let (signature, pub_key) = match iota_sign_internal(seed, &path, |s, p| {
-        if sign_data.first() == Some(&3) {
-            extract_personal_message_bytes(&sign_data)?;
-            let pubkey = get_public_key(s, &p.to_string())?;
-            verified_message_address(sign_request, &hex::encode(pubkey))?;
-        }
-        app_sui::sign_intent(s, &p.to_string(), &sign_data.to_vec())
-    }) {
+    let (signature, pub_key) = match iota_sign_internal(
+        seed,
+        &sign_request.get_derivation_paths(),
+        sign_request.get_addresses(),
+        |s, p, address| {
+            validate_signing_intent(&sign_data, address)?;
+            app_sui::sign_intent(s, p, &sign_data)
+        },
+    ) {
         Ok(result) => result,
         Err(err) => return err.c_ptr(),
     };

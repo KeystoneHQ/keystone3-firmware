@@ -1,7 +1,6 @@
 //! Some convenient serde helpers
 
 use core::{
-    borrow::Borrow,
     convert::{TryFrom, TryInto},
     str::FromStr,
 };
@@ -11,8 +10,6 @@ use serde::{Deserialize, Deserializer};
 use alloc::string::ToString;
 use alloc::{borrow::ToOwned, string::String};
 use serde_json;
-
-use crate::crypto::keccak256;
 
 /// Helper type to parse both `u64` and `U256`
 #[derive(Copy, Clone, Deserialize)]
@@ -62,22 +59,17 @@ impl TryFrom<StringifiedNumeric> for i128 {
     type Error = String;
 
     fn try_from(value: StringifiedNumeric) -> Result<Self, Self::Error> {
+        let invalid = || "Value outside int128 range".to_string();
         match value {
-            StringifiedNumeric::U256(n) => Ok(n.as_u128() as i128),
-            StringifiedNumeric::Num(n) => Ok(n.as_i64().unwrap() as i128),
-            StringifiedNumeric::String(s) => {
-                if let Ok(val) = s.parse::<i128>() {
-                    Ok(val)
-                } else if s.starts_with("0x") {
-                    U256::from_str(&s)
-                        .map(|n| n.as_u128() as i128)
-                        .map_err(|err| err.to_string())
-                } else {
-                    U256::from_dec_str(&s)
-                        .map(|n| n.as_u128() as i128)
-                        .map_err(|err| err.to_string())
-                }
-            }
+            StringifiedNumeric::U256(n) => u128::try_from(n)
+                .ok()
+                .and_then(|n| i128::try_from(n).ok())
+                .ok_or_else(invalid),
+            StringifiedNumeric::Num(n) => n.to_string().parse().map_err(|_| invalid()),
+            StringifiedNumeric::String(s) => match s.strip_prefix("0x") {
+                Some(hex) => i128::from_str_radix(hex, 16).map_err(|_| invalid()),
+                None => s.parse().map_err(|_| invalid()),
+            },
         }
     }
 }
@@ -161,22 +153,6 @@ where
     D: Deserializer<'de>,
 {
     if let Some(num) = Option::<StringifiedNumeric>::deserialize(deserializer)? {
-        num.try_into().map(Some).map_err(serde::de::Error::custom)
-    } else {
-        Ok(None)
-    }
-}
-
-pub fn deserialize_salt_opt<'de, D>(deserializer: D) -> Result<Option<[u8; 32]>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    if let Some(num) = Option::<StringifiedNumeric>::deserialize(deserializer)? {
-        if let StringifiedNumeric::String(s) = num.borrow() {
-            if !s.starts_with("0x") {
-                return Ok(Some(U256::from(keccak256(s.as_bytes())).into()));
-            }
-        }
         num.try_into().map(Some).map_err(serde::de::Error::custom)
     } else {
         Ok(None)

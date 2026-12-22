@@ -1,14 +1,12 @@
 #include "drv_sdio.h"
 #include "drv_sdcard.h"
+#include "drv_rtc.h"
+#include "assert.h"
 #include "mhscpu_sdio.h"
 
-#define SDIO_DEBUG          0
-
-#if SDIO_DEBUG == 1
-#define SDIO_PRINTF(fmt, args...)                printf(fmt, ##args)
-#else
-#define SDIO_PRINTF(fmt, args...)
-#endif
+#define SDIO_TIMEOUT_SECONDS 3U
+#define SDIO_COMMAND_ERRORS (SDIO_IT_CRE | SDIO_IT_HLE)
+#define SDIO_TRANSFER_ERRORS (SDIO_COMMAND_ERRORS | SDIO_IT_DTE | SDIO_IT_FRUN | SDIO_IT_HTO)
 
 static void SDIODMAConfig(DMA_TypeDef* dmaChannel, bool isWrite, uint32_t* buffer, uint32_t size)
 {
@@ -36,7 +34,24 @@ static void SDIODMAConfig(DMA_TypeDef* dmaChannel, bool isWrite, uint32_t* buffe
     DMA_ChannelCmd(dmaChannel, ENABLE);
 }
 
-void SDIOClockConfig(uint32_t clockInKHZ, bool isQuadBus, bool isClockLowPower)
+static bool SDIOWait(volatile const uint32_t *reg, uint32_t mask, uint32_t expected,
+                     uint32_t errors, uint32_t start)
+{
+    for (;;) {
+        uint32_t value = *reg;
+        if ((SDIO->RINTSTS & errors) || !SdCardInsert()) {
+            return false;
+        }
+        if ((value & mask) == expected) {
+            return true;
+        }
+        if (GetRtcCounter() - start >= SDIO_TIMEOUT_SECONDS) {
+            return false;
+        }
+    }
+}
+
+bool SDIOClockConfig(uint32_t clockInKHZ, bool isQuadBus, bool isClockLowPower)
 {
     bool isLowSpeed = clockInKHZ <= 400;
 
@@ -49,7 +64,7 @@ void SDIOClockConfig(uint32_t clockInKHZ, bool isQuadBus, bool isClockLowPower)
     SDIO->CLKENA = isClockLowPower << 16 | BIT0;
 
     SDIO->CMD = 0x80200000;
-    while (SDIO->CMD & BIT31) {}
+    return SDIOWait(&SDIO->CMD, BIT31, 0, SDIO_IT_HLE, GetRtcCounter());
 }
 
 bool SDIOExecuteCommand(uint8_t cmdIndex, uint32_t argument, SDIOResponseTypeEnum responseType, uint32_t* response)
@@ -65,22 +80,17 @@ bool SDIOExecuteCommand(uint8_t cmdIndex, uint32_t argument, SDIOResponseTypeEnu
     command.UseHoldReg          = 1;
 
     // Start Command
+    uint32_t start = GetRtcCounter();
+    SDIO->RINTSTS = SDIO_IT_ALL;
     SDIO->CMDARG = argument;
     SDIO->CMD    = command.Parameter;
 
     // Wait Command Done & Check Command Error
-    while (!(SDIO->RINTSTS & SDIO_IT_CD)) {
-        if (!SdCardInsert()) {
-            return false;
-        }
-    }
-    uint16_t error = SDIO->RINTSTS;
-
-    SDIO->RINTSTS = SDIO_IT_ALL;
-    if (error & SDIO_IT_CRE) {
-        SDIO_PRINTF("CMD%d error %04X\n", cmdIndex, error);
+    if (!SDIOWait(&SDIO->RINTSTS, SDIO_IT_CD, SDIO_IT_CD, SDIO_COMMAND_ERRORS, start)) {
+        SDIO->RINTSTS = SDIO_IT_ALL;
         return false;
     }
+    SDIO->RINTSTS = SDIO_IT_ALL;
 
     // Get Response
     if (responseType && response) {
@@ -94,11 +104,7 @@ bool SDIOExecuteCommand(uint8_t cmdIndex, uint32_t argument, SDIOResponseTypeEnu
 
     // Wait Busy
     if (responseType == SDIOResponseR1b) {
-        while (SDIO->STATUS & (BIT9)) {
-            if (!SdCardInsert()) {
-                return false;
-            }
-        }
+        return SDIOWait(&SDIO->STATUS, BIT9, 0, SDIO_COMMAND_ERRORS, start);
     }
 
     return true;
@@ -124,49 +130,61 @@ bool SDIOTransferBlock(uint8_t cmdIndex, uint32_t argument, bool isWrite, uint8_
 
     SDIO->BLKSIZ = blockLength;
     SDIO->BYTCNT = blockLength * blockCount;
+    SDIO->RINTSTS = SDIO_IT_ALL;
     SDIODMAConfig(CONFIG_SDIO_DMA_CHANNEL, isWrite, (uint32_t*)buffer, blockLength * blockCount);
 
     // Start Command
+    uint32_t start = GetRtcCounter();
     SDIO->CMDARG = argument;
     SDIO->CMD    = command.Parameter;
 
-    // Wait Command Done & Check Command Error
-    while (!(SDIO->RINTSTS & SDIO_IT_CD)) {
-        if (!SdCardInsert()) {
-            return false;
+    uint32_t done = SDIO_IT_CD | SDIO_IT_DTO;
+    uint32_t errors = SDIO_TRANSFER_ERRORS | (isWrite ? SDIO_IT_EBE : 0U);
+    const char *stage;
+    if (!SDIOWait(&SDIO->RINTSTS, done, done, errors, start)) {
+        stage = "transfer";
+        goto abort_transfer;
+    }
+    if (isWrite && !SDIOWait(&SDIO->STATUS, BIT9 | BIT10, 0, errors, start)) {
+        stage = "write-busy";
+        goto abort_transfer;
+    }
+    while (DMA_IsChannelEnabled(CONFIG_SDIO_DMA_CHANNEL)) {
+        if (!SdCardInsert() || GetRtcCounter() - start >= SDIO_TIMEOUT_SECONDS) {
+            stage = "dma-wait";
+            goto abort_transfer;
         }
     }
-    uint16_t error = SDIO->RINTSTS;
-    if (error & SDIO_IT_CRE) {
-        SDIO->RINTSTS = SDIO_IT_ALL;
-        SDIO_PRINTF("CMD%d error %04X\n", cmdIndex, error);
-        return error;
+    uint32_t finalStatus = SDIO->RINTSTS;
+    if ((finalStatus & errors) || DMA_GetRawStatus(CONFIG_SDIO_DMA_CHANNEL, DMA_IT_Error)) {
+        stage = "final-status";
+        goto abort_transfer;
     }
-
-    // Wait Data End & Check Data Error
-    while (!(SDIO->RINTSTS & SDIO_IT_DTO)) {
-        if (!SdCardInsert()) {
-            return false;
-        }
+    if (!isWrite && (finalStatus & SDIO_IT_EBE) && !DMA_GetRawStatus(CONFIG_SDIO_DMA_CHANNEL, DMA_IT_DMATransferComplete)) {
+        stage = "read-dma-incomplete";
+        goto abort_transfer;
     }
     GPIO_ResetBits(GPIOD, GPIO_Pin_6);
-
-    error = SDIO->RINTSTS;
-
     SDIO->RINTSTS = SDIO_IT_ALL;
-    if (error & SDIO_IT_DTE) {
-        SDIO_PRINTF("Data error %04X\n", error);
-        return false;
-    }
-
-    // Wait Busy (Write)
-    if (isWrite) {
-        while (SDIO->STATUS & (BIT9 | BIT10)) {
-            if (!SdCardInsert()) {
-                return false;
-            }
-        }
-    }
-
     return true;
+
+abort_transfer: {
+    uint32_t interrupts = SDIO->RINTSTS;
+    uint32_t status = SDIO->STATUS;
+    unsigned int dmaError = DMA_GetRawStatus(CONFIG_SDIO_DMA_CHANNEL, DMA_IT_Error);
+    unsigned int dmaEnabled = DMA_IsChannelEnabled(CONFIG_SDIO_DMA_CHANNEL);
+    unsigned int present = SdCardInsert();
+    unsigned int elapsed = GetRtcCounter() - start;
+    SDIO_DMACmd(DISABLE);
+    DMA_ChannelCmd(CONFIG_SDIO_DMA_CHANNEL, DISABLE);
+    start = GetRtcCounter();
+    while (DMA_IsChannelEnabled(CONFIG_SDIO_DMA_CHANNEL)) {
+        ASSERT(GetRtcCounter() - start < SDIO_TIMEOUT_SECONDS);
+    }
+    SDIO_DeInit();
+    printf("SDIO fail: stage=%s cmd=%u arg=%u RINTSTS=0x%04X STATUS=0x%08X dmaErr=%u dmaEn=%u card=%u elapsedSec=%u\n",
+           stage, (unsigned int)cmdIndex, (unsigned int)argument, (unsigned int)interrupts,
+           (unsigned int)status, dmaError, dmaEnabled, present, elapsed);
+    return false;
+}
 }

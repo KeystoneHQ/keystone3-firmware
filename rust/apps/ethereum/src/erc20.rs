@@ -1,10 +1,9 @@
 extern crate alloc;
+use crate::normalizer::normalize_units;
 use alloc::format;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
+use alloc::string::String;
 use ethereum_types::{H160, U256};
 use hex;
-use rsa::BigUint;
 
 pub struct ParsedErc20Transaction {
     pub to: String,
@@ -88,30 +87,25 @@ fn decode_address_from_calldata(input: &str) -> Result<String, &'static str> {
 
 fn parse_amount_from_calldata(input: &str, decimal: u32) -> Result<String, &'static str> {
     let value_hex = &input[AMOUNT_START..];
-    let value_biguint = BigUint::parse_bytes(value_hex.as_bytes(), 16)
-        .ok_or("Failed to parse 'value' as a big uint")?;
-
-    let decimal_biguint = BigUint::from(10u64.pow(decimal));
-    let value_decimal = &value_biguint / &decimal_biguint;
-    let remainder = &value_biguint % &decimal_biguint;
-
-    let value = if remainder != BigUint::new(Vec::new()) {
-        let remainder_decimal = remainder.to_string();
-        let padded_remainder = format!("{:0>width$}", remainder_decimal, width = decimal as usize);
-        format!("{value_decimal}.{padded_remainder}")
-            .trim_end_matches('0')
-            .to_string()
-    } else {
-        value_decimal.to_string()
-    };
-
-    Ok(value)
+    let value = U256::from_str_radix(value_hex, 16).map_err(|_| "Invalid ERC20 amount")?;
+    let decimals = u8::try_from(decimal).map_err(|_| "Invalid ERC20 decimals")?;
+    Ok(normalize_units(value, usize::from(decimals)))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::keccak256;
+    use alloc::string::ToString;
     use core::str::FromStr;
+
+    #[test]
+    fn test_transfer_with_24_decimals() {
+        let amount = U256::from_dec_str("1000000000000000000000001").unwrap();
+        let input = encode_erc20_transfer_calldata(H160::zero(), amount);
+        let parsed = parse_erc20_transfer(&input, 24).unwrap();
+        assert_eq!(parsed.value, "1.000000000000000000000001");
+    }
 
     #[test]
     fn test_parse_erc20() {

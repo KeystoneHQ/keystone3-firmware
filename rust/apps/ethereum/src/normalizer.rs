@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use ethereum_types::U256;
 
-fn normalize_units(value: U256, decimals: usize) -> String {
+pub(crate) fn normalize_units(value: U256, decimals: usize) -> String {
     let value_str = value.to_string();
     if value_str == "0" {
         return "0".to_string();

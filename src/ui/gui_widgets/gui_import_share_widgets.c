@@ -42,6 +42,13 @@ static PageWidget_t *g_pageWidget;
 static BackupConfirmationHintBox_t g_backupConfirmation;
 static bool g_backupConfirmationAccepted = false;
 
+#ifdef CYPHERPUNK_VERSION
+static void DismissZcashWarning(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_noticeWindow)
+}
+#endif
+
 static void BackupConfirmationHandler(lv_event_t *e)
 {
     g_backupConfirmationAccepted = true;
@@ -182,6 +189,11 @@ void GuiImportShareInit(uint8_t wordsCnt)
     g_importShareTileView.cont = cont;
 
     lv_obj_set_tile_id(g_importShareTileView.tileView, g_importShareTileView.currentTile, 0, LV_ANIM_OFF);
+#ifdef CYPHERPUNK_VERSION
+    if (g_phraseCnt == SLIP39_MNEMONIC_20_WORDS) {
+        g_noticeWindow = GuiCreateZcashShareWarning(ContinueStopCreateHandler, DismissZcashWarning);
+    }
+#endif
 }
 
 int8_t GuiImportShareNextTile(const char *passphrase)

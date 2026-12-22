@@ -103,6 +103,7 @@ pub struct DisplayCardanoFrom {
     transaction_id: PtrString,
     index: u32,
     known: bool,
+    address_verified: bool,
 }
 
 #[repr(C)]
@@ -415,6 +416,7 @@ fn append_hex(output: &mut String, bytes: &[u8]) {
 
 impl From<CardanoFrom> for DisplayCardanoFrom {
     fn from(value: CardanoFrom) -> Self {
+        let address_verified = value.get_address_verified();
         let (address, amount, path, transaction_id, index, known) = value.into_display_parts();
         Self {
             address: convert_c_char(address),
@@ -424,6 +426,7 @@ impl From<CardanoFrom> for DisplayCardanoFrom {
             transaction_id: convert_c_char(transaction_id),
             index,
             known,
+            address_verified,
         }
     }
 }

@@ -43,10 +43,13 @@ impl_c_ptr!(PsbtSignResult);
 
 make_free_method!(Response<PsbtSignResult>);
 
+pub(super) struct BitcoinPsbtReview(pub(super) app_bitcoin::PsbtReview);
+
 #[repr(C)]
 pub struct DisplayTx {
     overview: *mut DisplayTxOverview,
     detail: *mut DisplayTxDetail,
+    pub(super) review: *mut BitcoinPsbtReview,
 }
 
 #[repr(C)]
@@ -106,6 +109,9 @@ pub struct DisplayTxDetailInput {
     is_mine: bool,
     path: PtrString,
     is_external: bool,
+    need_sign: bool,
+    wallet_signed: bool,
+    has_required_signatures: bool,
 }
 
 #[repr(C)]
@@ -129,6 +135,7 @@ impl From<ParsedTx> for DisplayTx {
         DisplayTx {
             overview: DisplayTxOverview::from(value.overview).c_ptr(),
             detail: DisplayTxDetail::from(value.detail).c_ptr(),
+            review: null_mut(),
         }
     }
 }
@@ -230,6 +237,9 @@ impl From<ParsedInput> for DisplayTxDetailInput {
             is_mine: value.path.is_some(),
             path: value.path.map(convert_c_char).unwrap_or(null_mut()),
             is_external: value.is_external,
+            need_sign: value.need_sign,
+            wallet_signed: value.wallet_signed,
+            has_required_signatures: value.has_required_signatures,
         }
     }
 }
@@ -248,6 +258,9 @@ impl From<ParsedOutput> for DisplayTxDetailOutput {
 
 impl Free for DisplayTx {
     unsafe fn free(&self) {
+        if !self.review.is_null() {
+            drop(Box::from_raw(self.review));
+        }
         let x = Box::from_raw(self.overview);
         let y = Box::from_raw(self.detail);
         x.free();

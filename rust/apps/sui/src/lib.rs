@@ -15,6 +15,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use bitcoin::bip32::{ChildNumber::Hardened, DerivationPath};
 use blake2::{
     digest::{Update, VariableOutput},
     Blake2bVar,
@@ -31,9 +32,9 @@ pub mod errors;
 pub mod types;
 
 #[derive(Debug, Serialize, Deserialize)]
-pub enum Intent {
-    TransactionData(IntentMessage<TransactionData>),
-    TransactionEffects(IntentMessage<TransactionData>),
+pub enum Intent<T = types::transaction::SuiTransactionData> {
+    TransactionData(IntentMessage<T>),
+    TransactionEffects(IntentMessage<T>),
     PersonalMessage(IntentMessage<PersonalMessageUtf8>),
 }
 
@@ -58,13 +59,22 @@ pub fn generate_address(pub_key: &str) -> Result<String> {
 }
 
 pub fn parse_intent(intent: &[u8]) -> Result<Intent> {
+    decode_intent(intent)
+}
+
+pub type IotaIntent = Intent<TransactionData>;
+
+pub fn parse_iota_intent(intent: &[u8]) -> Result<IotaIntent> {
+    decode_intent(intent)
+}
+
+fn decode_intent<T: serde::de::DeserializeOwned>(intent: &[u8]) -> Result<Intent<T>> {
     if intent.is_empty() {
         return Err(SuiError::InvalidData("intent is empty".to_string()));
     }
     match IntentScope::try_from(intent[0])? {
         IntentScope::TransactionData | IntentScope::TransactionEffects => {
-            let tx: IntentMessage<TransactionData> =
-                bcs::from_bytes(intent).map_err(SuiError::from)?;
+            let tx: IntentMessage<T> = bcs::from_bytes(intent).map_err(SuiError::from)?;
             Ok(Intent::TransactionData(tx))
         }
         IntentScope::PersonalMessage => {
@@ -125,9 +135,43 @@ pub fn sign_intent(seed: &[u8], path: &String, intent: &[u8]) -> Result<[u8; 64]
     Ok(sig)
 }
 
+#[derive(Clone, Copy)]
+pub enum HashSigningChain {
+    Sui,
+    Iota,
+}
+
+impl HashSigningChain {
+    pub fn validate_path(self, path: &String) -> Result<()> {
+        let path = DerivationPath::from_str(&app_utils::normalize_path(path))
+            .map_err(|e| SuiError::InvalidData(e.to_string()))?;
+        match (self, path.as_ref()) {
+            (
+                Self::Sui,
+                [Hardened { index: 44 }, Hardened { index: 784 }, Hardened { .. }, Hardened { .. }, Hardened { .. }],
+            ) => Ok(()),
+            (
+                Self::Iota,
+                [Hardened { index: 44 }, Hardened { index: 4218 }, Hardened { index: 0..=9 }, Hardened { index: 0 }, Hardened { index: 0 }],
+            ) => Ok(()),
+            _ => Err(SuiError::InvalidData(
+                "Unsupported signing path".to_string(),
+            )),
+        }
+    }
+
+    pub fn sign_digest(self, seed: &[u8], path: &String, digest: &[u8; 32]) -> Result<[u8; 64]> {
+        self.validate_path(path)?;
+        keystore::algorithms::ed25519::slip10_ed25519::sign_message_by_seed(seed, path, digest)
+            .map_err(|e| SuiError::SignFailure(e.to_string()))
+    }
+}
+
 pub fn sign_hash(seed: &[u8], path: &String, hash: &[u8]) -> Result<[u8; 64]> {
-    keystore::algorithms::ed25519::slip10_ed25519::sign_message_by_seed(seed, path, hash)
-        .map_err(|e| errors::SuiError::SignFailure(e.to_string()))
+    let digest = hash
+        .try_into()
+        .map_err(|_| SuiError::InvalidData("Expected a 32-byte digest".to_string()))?;
+    HashSigningChain::Sui.sign_digest(seed, path, digest)
 }
 
 #[cfg(test)]
@@ -276,6 +320,31 @@ mod tests {
         let signature = sign_hash(&seed, &hd_path, &hash).unwrap();
         let expected_signature = hex::decode("f4b79835417490958c72492723409289b444f3af18274ba484a9eeaca9e760520e453776e5975df058b537476932a45239685f694fc6362fe5af6ba714da6505").unwrap();
         assert_eq!(expected_signature, signature);
+    }
+
+    #[test]
+    fn hash_signing_checks_digest_and_chain_path() {
+        let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
+        let sui = "m/44'/784'/1'/0'/0'".to_string();
+        let iota = "m/44'/4218'/1'/0'/0'".to_string();
+        for size in [0, 31, 33] {
+            assert!(sign_hash(&seed, &sui, &vec![0xaa; size]).is_err());
+        }
+        for path in [
+            &iota[..],
+            "m/44'/784'/1'/0/0'",
+            "m/44'/784'/1'",
+            "m/44'/784'/1'/0'/0'/0'",
+        ] {
+            assert!(sign_hash(&seed, &path.to_string(), &[0xaa; 32]).is_err());
+        }
+        assert!(sign_hash(&seed, &sui, &[0xaa; 32]).is_ok());
+        assert!(HashSigningChain::Iota
+            .sign_digest(&seed, &iota, &[0xaa; 32])
+            .is_ok());
+        assert!(HashSigningChain::Iota
+            .sign_digest(&seed, &sui, &[0xaa; 32])
+            .is_err());
     }
 
     #[test]

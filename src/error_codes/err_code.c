@@ -84,6 +84,9 @@ static const ErrCodeDesc_t g_faults[] = {
     {ERR_EXPORT_FILE_TO_MICRO_CARD_FAILED, "export file to micro card failed"},
     {ERR_SIGN_MESSAGE_INVALID_CHARACTERS, "sign message has invalid characters"},
 
+    {ERR_GD25_BUSY_TIMEOUT, "GD25 Busy Timeout"},
+    {ERR_GD25_LOCK, "GD25 Lock Failed"},
+    {ERR_INVALID_PSBT_FILE, "Invalid PSBT file"},
     {ERR_END, "Unknown Error"},
 };
 

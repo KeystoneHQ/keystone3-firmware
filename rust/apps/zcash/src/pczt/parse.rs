@@ -34,6 +34,7 @@ use zcash_vendor::{
         ConversionError, TryFromAddress,
     },
     zcash_keys::keys::UnifiedFullViewingKey,
+    zip32::Scope,
 };
 
 #[cfg(feature = "cypherpunk")]
@@ -522,15 +523,18 @@ fn parse_transparent_output<P: consensus::Parameters>(
             })?;
 
             let zec_value = format_zec_value(output.value().into_u64() as f64);
-            let is_change = match pubkey {
-                Some(pubkey) => match output.bip32_derivation().get(pubkey) {
-                    Some(bip32_derivation) => {
-                        seed_fingerprint == bip32_derivation.seed_fingerprint()
-                    }
-                    None => false,
-                },
-                None => false,
+            let origin = pubkey
+                .and_then(|key| output.bip32_derivation().get(key))
+                .filter(|d| seed_fingerprint == d.seed_fingerprint());
+            #[cfg(feature = "cypherpunk")]
+            let (is_mine, is_change) = match origin.map(|d| d.derivation_path().as_slice()) {
+                Some([_, _, _, scope, index]) if scope.0 <= 2 && !index.is_hardened() => {
+                    (true, scope.0 != 0)
+                }
+                _ => (false, false),
             };
+            #[cfg(not(feature = "cypherpunk"))]
+            let (is_mine, is_change) = (origin.is_some(), origin.is_some());
             Ok(ParsedTo::new(
                 address,
                 zec_value,
@@ -538,7 +542,7 @@ fn parse_transparent_output<P: consensus::Parameters>(
                 is_change,
                 false,
                 None,
-                is_change,
+                is_mine,
             ))
         }
         Some(TransparentAddress::ScriptHash(_hash)) => {
@@ -622,17 +626,65 @@ pub(crate) fn is_wallet_orchard_address(
     keys: &WalletKeys,
     address: &Address,
 ) -> Result<bool, ZcashError> {
-    let (external, internal) = keys.address_scope_flags(address);
-    Ok(external || internal)
+    Ok(keys.incoming.scope(address).is_some())
 }
 
-/// Wallet viewing material derived once per check/parse entry and reused across
-/// Orchard and Ironwood actions. Deriving the incoming viewing keys requires
-/// Sinsemilla commitments; the derived fields are invariant for a given UFVK.
+#[cfg(feature = "cypherpunk")]
+pub struct ShieldedViewingKeys {
+    external: orchard::keys::IncomingViewingKey,
+    internal: orchard::keys::IncomingViewingKey,
+}
+
+#[cfg(feature = "cypherpunk")]
+impl ShieldedViewingKeys {
+    pub fn new(fvk: &orchard::keys::FullViewingKey) -> Self {
+        Self {
+            external: fvk.to_ivk(Scope::External),
+            internal: fvk.to_ivk(Scope::Internal),
+        }
+    }
+
+    pub fn scope(&self, address: &Address) -> Option<Scope> {
+        if self.internal.diversifier_index(address).is_some() {
+            Some(Scope::Internal)
+        } else if self.external.diversifier_index(address).is_some() {
+            Some(Scope::External)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(feature = "cypherpunk")]
+impl ParsedTo {
+    pub fn shielded(
+        scope: Option<Scope>,
+        address: impl FnOnce() -> String,
+        value: String,
+        amount: u64,
+        is_dummy: bool,
+        memo: Option<String>,
+    ) -> Self {
+        let change = scope == Some(Scope::Internal);
+        Self::new(
+            if change {
+                "<internal-address>".into()
+            } else {
+                address()
+            },
+            value,
+            amount,
+            change,
+            is_dummy,
+            memo,
+            scope.is_some(),
+        )
+    }
+}
+
 #[cfg(feature = "cypherpunk")]
 pub(crate) struct WalletKeys {
-    external_ivk: orchard::keys::IncomingViewingKey,
-    internal_ivk: orchard::keys::IncomingViewingKey,
+    incoming: ShieldedViewingKeys,
     external_ovk: OutgoingViewingKey,
     internal_ovk: OutgoingViewingKey,
     transparent_internal_ovk: Option<OutgoingViewingKey>,
@@ -647,29 +699,17 @@ impl WalletKeys {
         let fvk = ufvk.orchard().ok_or(ZcashError::InvalidDataError(
             "orchard is not present in ufvk".to_string(),
         ))?;
-        let external_ivk = fvk.to_ivk(zcash_vendor::zip32::Scope::External);
-        let internal_ivk = fvk.to_ivk(zcash_vendor::zip32::Scope::Internal);
         let external_ovk = fvk.to_ovk(zcash_vendor::zip32::Scope::External).clone();
         let internal_ovk = fvk.to_ovk(zcash_vendor::zip32::Scope::Internal).clone();
         let transparent_internal_ovk = ufvk
             .p2pkh()
             .map(|k| orchard::keys::OutgoingViewingKey::from(k.internal_ovk().as_bytes()));
         Ok(Self {
-            external_ivk,
-            internal_ivk,
+            incoming: ShieldedViewingKeys::new(fvk),
             external_ovk,
             internal_ovk,
             transparent_internal_ovk,
         })
-    }
-
-    /// Returns whether `address` belongs to the wallet's external and internal
-    /// IVK scopes.
-    fn address_scope_flags(&self, address: &Address) -> (bool, bool) {
-        (
-            self.external_ivk.diversifier_index(address).is_some(),
-            self.internal_ivk.diversifier_index(address).is_some(),
-        )
     }
 }
 
@@ -741,9 +781,8 @@ pub(crate) fn parse_orchard_output<P: consensus::Parameters>(
                     validate_orchard_user_address(params, user_address, &address)?;
                 }
 
-                let (is_external, is_internal) = keys.address_scope_flags(&address);
-                let belongs_to_wallet = is_external || is_internal;
-                if is_internal_ovk && !belongs_to_wallet {
+                let scope = keys.incoming.scope(&address);
+                if is_internal_ovk && scope.is_none() {
                     return Err(ZcashError::InvalidPczt(alloc::format!(
                         "{pool} output was recoverable with an internal OVK but does not belong to this wallet"
                     )));
@@ -753,18 +792,13 @@ pub(crate) fn parse_orchard_output<P: consensus::Parameters>(
                     None => matches!((action.output().user_address(), value), (None, 0)),
                 };
 
-                Ok(Some(ParsedTo::new(
-                    if is_internal {
-                        "<internal-address>".to_string()
-                    } else {
-                        user_address.clone().unwrap_or(ua)
-                    },
+                Ok(Some(ParsedTo::shielded(
+                    scope,
+                    || user_address.clone().unwrap_or(ua),
                     zec_value,
                     note.value().inner(),
-                    is_internal,
                     is_dummy,
                     memo,
-                    belongs_to_wallet,
                 )))
             }
             // We couldn't decrypt.
@@ -1010,24 +1044,19 @@ mod legacy_tests {
 fn decode_memo(memo_bytes: [u8; 512]) -> Result<Option<String>, ZcashError> {
     let first = memo_bytes[0];
 
-    //decode as utf8.
     if first <= 0xF4 {
-        let mut temp_memo = memo_bytes.to_vec();
-        temp_memo.reverse();
-        let mut result = vec![];
-        let mut found = false;
-        for i in temp_memo.iter() {
-            if *i != 0 && !found {
-                found = true;
-            }
-            if found {
-                result.push(*i);
-            }
+        let end = memo_bytes
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
+        let text = &memo_bytes[..end];
+        if text.contains(&0) {
+            return Err(ZcashError::InvalidPczt(
+                "text memo contains a NUL byte".to_string(),
+            ));
         }
-        result.reverse();
 
-        // ZIP 302 requires text-tagged memos to contain valid UTF-8.
-        return String::from_utf8(result)
+        return String::from_utf8(text.to_vec())
             .map(Some)
             .map_err(|_| ZcashError::InvalidPczt("text memo is not valid UTF-8".to_string()));
     }

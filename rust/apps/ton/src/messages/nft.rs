@@ -2,10 +2,11 @@ use alloc::{
     format,
     string::{String, ToString},
 };
-use hex;
 use serde::Serialize;
 
-use super::{traits::ParseCell, Comment};
+use super::{
+    read_custom_payload, read_forward_payload, serialize_optional_address, traits::ParseCell,
+};
 
 pub const NFT_TRANSFER: u32 = 0x5fcc3d14;
 
@@ -35,8 +36,9 @@ impl ParseCell for NFTMessage {
 #[derive(Clone, Debug, Serialize)]
 pub struct NFTTransferMessage {
     pub query_id: String,
-    pub new_owner_address: String,
-    pub response_address: String,
+    pub new_owner_address: Option<String>,
+    #[serde(serialize_with = "serialize_optional_address")]
+    pub response_address: Option<String>,
     pub custom_payload: Option<String>,
     pub forward_ton_amount: String,
     pub forward_payload: Option<String>,
@@ -51,26 +53,16 @@ impl ParseCell for NFTTransferMessage {
         cell.parse_fully(|parser| {
             let _op_code = parser.load_u32(32)?;
             let query_id = parser.load_u64(64)?.to_string();
-            let new_owner_address = parser.load_address()?.to_base64_url_flags(true, false);
-            let response_address = parser.load_address()?.to_base64_url_flags(true, false);
-            let mut ref_index = 0;
-            let custom_payload = if parser.load_bit()? {
-                let payload = Some(hex::encode(cell.reference(ref_index)?.data.clone()));
-                ref_index += 1;
-                payload
-            } else {
-                None
-            };
+            let new_owner_address = parser
+                .load_optional_address()?
+                .map(|address| address.to_base64_url_flags(true, false));
+            let response_address = parser
+                .load_optional_address()?
+                .map(|address| address.to_base64_url_flags(true, false));
+            let custom_payload = read_custom_payload(cell, parser)?;
+            let ref_index = usize::from(custom_payload.is_some());
             let forward_ton_amount = parser.load_coins()?.to_string();
-            let (forward_payload, comment) = if parser.load_bit()? {
-                let child = cell.reference(ref_index)?;
-                let comment = Comment::parse(child);
-
-                let payload = Some(hex::encode(child.data.clone()));
-                (payload, comment.ok())
-            } else {
-                (None, None)
-            };
+            let (forward_payload, comment) = read_forward_payload(cell, parser, ref_index)?;
 
             Ok(Self {
                 query_id,
@@ -148,11 +140,11 @@ mod tests {
         assert_eq!(parsed.query_id, "9");
         assert_eq!(
             parsed.new_owner_address,
-            test_address(1).to_base64_url_flags(true, false)
+            Some(test_address(1).to_base64_url_flags(true, false))
         );
         assert_eq!(
             parsed.response_address,
-            test_address(2).to_base64_url_flags(true, false)
+            Some(test_address(2).to_base64_url_flags(true, false))
         );
         assert_eq!(
             parsed.custom_payload,

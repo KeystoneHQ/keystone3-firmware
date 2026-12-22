@@ -213,6 +213,9 @@ pub enum ErrorCodes {
     ZcashGenerateAddressError = 1500,
     ZcashSigningError,
     ZcashInvalidPczt,
+    ZcashBonsaiInsufficientEntropy,
+    ZcashUnsupportedMnemonic,
+    ZcashBonsaiPassphraseKeyRequest,
 
     // Monero
     MoneroUnknownError = 1600,
@@ -584,6 +587,9 @@ impl From<&ZcashError> for ErrorCodes {
             ZcashError::SigningError(_) => Self::ZcashSigningError,
             ZcashError::InvalidPczt(_) => Self::ZcashInvalidPczt,
             ZcashError::PcztNoMyInputs => Self::MasterFingerprintMismatch,
+            ZcashError::BonsaiInsufficientEntropy => Self::ZcashBonsaiInsufficientEntropy,
+            ZcashError::UnsupportedMnemonic => Self::ZcashUnsupportedMnemonic,
+            ZcashError::BonsaiPassphraseKeyRequest => Self::ZcashBonsaiPassphraseKeyRequest,
         }
     }
 }

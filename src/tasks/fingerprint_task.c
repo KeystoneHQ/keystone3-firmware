@@ -10,7 +10,6 @@
 #include "timers.h"
 
 extern EventGroupHandle_t g_fpEventGroup;
-extern char g_intrRecvBuffer[RCV_MSG_MAX_LEN];
 static void FingerprintTask(void *pvParameter);
 osThreadId_t g_fingerprintTaskId;
 osTimerId_t g_fingerInitTimer = NULL;
@@ -48,7 +47,7 @@ void FpRecognizeHandle(void *argument)
 
 static void FingerprintTask(void *pvParameter)
 {
-    uint8_t len = 0;
+    char frame[RCV_MSG_MAX_LEN];
     osTimerId_t fpFpRecognizeTimer = NULL;
 
     FingerprintRestart();
@@ -57,24 +56,25 @@ static void FingerprintTask(void *pvParameter)
     osTimerId_t getAesKeyTimer = osTimerNew(FpGetAesStateHandle, osTimerOnce, NULL, NULL);
     osTimerStart(getAesKeyTimer, 100);
     while (1) {
-        EventBits_t bit = xEventGroupWaitBits(g_fpEventGroup, FINGER_PRINT_ALL_EVENT, pdTRUE, pdFALSE, portMAX_DELAY);
-        switch (bit) {
-        case FINGER_PRINT_EVENT_UART_RECV:
-            len = g_intrRecvBuffer[2] * 256 + g_intrRecvBuffer[1];
-            FingerprintRcvMsgHandle(g_intrRecvBuffer, len + 3);
-            memset_s(g_intrRecvBuffer, sizeof(g_intrRecvBuffer), 0, sizeof(g_intrRecvBuffer));
-            break;
-        case FINGER_PRINT_EVENT_RESTART:
+        EventBits_t bit = xEventGroupWaitBits(g_fpEventGroup, FINGER_PRINT_ALL_EVENT, pdTRUE, pdFALSE, FpSleepWaitTicks());
+        if (bit & FINGER_PRINT_EVENT_RESTART) {
+            FpResetSleepHandshake();
             FpResponseHandleStop();
             FingerprintRestart();
             if (fpFpRecognizeTimer == NULL) {
                 fpFpRecognizeTimer = osTimerNew(FpRecognizeHandle, osTimerOnce, NULL, NULL);
             }
             osTimerStart(fpFpRecognizeTimer, 150);
-            break;
-        case FINGER_PRINT_EVENT_LOW_POWER:
-            SetFpLowPowerMode();
-            break;
+            continue;
+        }
+        if (bit & FINGER_PRINT_EVENT_UART_RECV) {
+            uint16_t len;
+            while ((len = FpTakeReceivedFrame(frame)) != 0) {
+                FingerprintRcvMsgHandle(frame, len);
+            }
+        }
+        if (bit & FINGER_PRINT_EVENT_LOW_POWER) {
+            FpStartSleepHandshake();
         }
     }
 }

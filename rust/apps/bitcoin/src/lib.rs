@@ -31,6 +31,7 @@ use crate::errors::{BitcoinError, Result};
 use crate::parsed_tx::{ParseContext, ParsedTx, TxParser};
 #[allow(deprecated)]
 use crate::transactions::legacy::TxData;
+use crate::transactions::psbt::signatures::SignatureScheme;
 use crate::transactions::psbt::wrapped_psbt::WrappedPsbt;
 use crate::transactions::tx_checker::TxChecker;
 
@@ -45,8 +46,8 @@ pub struct PsbtSignStatus {
     pub is_completed: bool,
 }
 
-pub fn sign_psbt(psbt_hex: Vec<u8>, seed: &[u8], mfp: Fingerprint) -> Result<Vec<u8>> {
-    sign_psbt_no_serialize(psbt_hex, seed, mfp).map(|v| v.serialize())
+fn sign_psbt(psbt_hex: Vec<u8>, seed: &[u8], mfp: Fingerprint) -> Result<Vec<u8>> {
+    sign_psbt_no_serialize(&psbt_hex, seed, mfp).map(|v| v.serialize())
 }
 
 pub fn sign_psbt_extend(
@@ -66,31 +67,24 @@ pub fn sign_psbt_extend(
     sign_psbt(psbt, seed, mfp)
 }
 
-pub fn sign_psbt_no_serialize(psbt_hex: Vec<u8>, seed: &[u8], mfp: Fingerprint) -> Result<Psbt> {
-    let psbt =
-        Psbt::deserialize(&psbt_hex).map_err(|e| BitcoinError::InvalidPsbt(e.to_string()))?;
+fn sign_psbt_no_serialize(psbt_hex: &[u8], seed: &[u8], mfp: Fingerprint) -> Result<Psbt> {
+    let psbt = Psbt::deserialize(psbt_hex).map_err(|e| BitcoinError::InvalidPsbt(e.to_string()))?;
     let mut wpsbt = WrappedPsbt { psbt };
     wpsbt.sign(seed, mfp)
 }
 
 pub fn parse_psbt_hex_sign_status(psbt: &[u8]) -> Result<PsbtSignStatus> {
-    let psbt = match deserialize_psbt(psbt.to_vec()) {
+    let (psbt, scheme) = match deserialize_psbt(psbt) {
         Ok(decoded) => decoded,
         Err(error) => return transactions::psbt::dash::sign_status(psbt).map_err(|_| error),
     };
     let wpsbt = WrappedPsbt { psbt };
-    Ok(PsbtSignStatus {
-        sign_status: wpsbt.get_overall_sign_status(),
-        is_completed: wpsbt.is_sign_completed(),
-    })
+    Ok(wpsbt.verified_sign_status(scheme))
 }
 
-pub fn parse_psbt_sign_status(psbt: Psbt) -> PsbtSignStatus {
+pub fn parse_psbt_sign_status(psbt: Psbt) -> Result<PsbtSignStatus> {
     let wpsbt = WrappedPsbt { psbt };
-    PsbtSignStatus {
-        sign_status: wpsbt.get_overall_sign_status(),
-        is_completed: wpsbt.is_sign_completed(),
-    }
+    Ok(wpsbt.verified_sign_status(SignatureScheme::Bitcoin))
 }
 
 pub fn sign_msg(msg: &str, seed: &[u8], path: &String) -> Result<Vec<u8>> {
@@ -129,7 +123,16 @@ pub fn parse_psbt_extend(
     let psbt = decode_psbt_extend(&bytes, coin_id)?;
     let network = transactions::psbt::extend::validate(&psbt, coin_id)?;
     let wrapper = WrappedPsbt { psbt };
-    wrapper.parse_in_network(Some(&context), network, false)
+    wrapper.parse_in_network(
+        Some(&context),
+        network,
+        false,
+        if coin_id == Some(145) {
+            SignatureScheme::BitcoinCash
+        } else {
+            SignatureScheme::Bitcoin
+        },
+    )
 }
 
 pub fn check_psbt_extend(
@@ -145,16 +148,55 @@ pub fn check_psbt_extend(
     WrappedPsbt { psbt }.check(Left(&context))
 }
 
+pub use transactions::psbt::review::PsbtReview;
+
+#[derive(Clone, Copy)]
+pub enum PsbtNetworkPolicy {
+    MainnetOnly,
+    AllowTestnet,
+}
+
+impl PsbtNetworkPolicy {
+    fn network(self, wrapper: &WrappedPsbt) -> Result<network::Network> {
+        let network = wrapper.determine_network()?;
+        if matches!(self, Self::MainnetOnly) {
+            wrapper.check_mainnet_metadata(&network)?;
+        }
+        Ok(network)
+    }
+
+    pub fn check(self, bytes: &[u8], context: ParseContext) -> Result<()> {
+        let (tx, _) = self.review(bytes, context)?;
+        if !tx.detail.from.iter().any(|input| input.path.is_some()) {
+            return Err(BitcoinError::NoMyInputs);
+        }
+        Ok(())
+    }
+
+    pub fn review(self, bytes: &[u8], context: ParseContext) -> Result<(ParsedTx, PsbtReview)> {
+        let (psbt, scheme) = deserialize_psbt(bytes)?;
+        let wrapper = WrappedPsbt { psbt };
+        if wrapper.psbt.inputs.is_empty() {
+            return Err(BitcoinError::NoInputs);
+        }
+        let network = self.network(&wrapper)?;
+        wrapper.check_outputs(&context)?;
+        let mut tx = wrapper.parse_in_network(Some(&context), network, true, scheme)?;
+        let review = PsbtReview::new(bytes, &wrapper, &context, &mut tx, scheme)?;
+        Ok((tx, review))
+    }
+}
+
+pub fn review_psbt(bytes: &[u8], context: ParseContext) -> Result<(ParsedTx, PsbtReview)> {
+    PsbtNetworkPolicy::AllowTestnet.review(bytes, context)
+}
+
 pub fn parse_psbt(psbt_hex: Vec<u8>, context: ParseContext) -> Result<ParsedTx> {
-    let psbt = deserialize_psbt(psbt_hex)?;
-    let wpsbt = WrappedPsbt { psbt };
-    wpsbt.parse(Some(&context))
+    review_psbt(&psbt_hex, context).map(|(tx, _)| tx)
 }
 
 pub fn check_psbt(psbt_hex: Vec<u8>, context: ParseContext) -> Result<()> {
-    let psbt = deserialize_psbt(psbt_hex)?;
-    let wpsbt = WrappedPsbt { psbt };
-    wpsbt.check(Left(&context))
+    PsbtNetworkPolicy::AllowTestnet.check(&psbt_hex, context)
 }
 
 #[allow(
@@ -192,11 +234,11 @@ pub fn check_raw_tx(raw_tx: protoc::Payload, context: keystone::ParseContext) ->
     tx_data.check(Right(&context))
 }
 
-fn deserialize_psbt(psbt_hex: Vec<u8>) -> Result<Psbt> {
-    match Psbt::deserialize(&psbt_hex) {
-        Ok(psbt) => Ok(psbt),
+fn deserialize_psbt(psbt_hex: &[u8]) -> Result<(Psbt, SignatureScheme)> {
+    match Psbt::deserialize(psbt_hex) {
+        Ok(psbt) => Ok((psbt, SignatureScheme::Bitcoin)),
         Err(error) => {
-            if let Ok(psbt) = transactions::psbt::bch::deserialize(&psbt_hex) {
+            if let Ok(psbt) = transactions::psbt::bch::deserialize(psbt_hex) {
                 let has_key_origin = !psbt.xpub.is_empty()
                     || psbt
                         .inputs
@@ -204,7 +246,7 @@ fn deserialize_psbt(psbt_hex: Vec<u8>) -> Result<Psbt> {
                         .any(|input| !input.bip32_derivation.is_empty());
                 if has_key_origin && transactions::psbt::extend::validate(&psbt, Some(145)).is_ok()
                 {
-                    return Ok(psbt);
+                    return Ok((psbt, SignatureScheme::BitcoinCash));
                 }
             }
             Err(BitcoinError::InvalidPsbt(error.to_string()))
@@ -281,7 +323,9 @@ mod test {
                 is_multisig: false,
                 is_external: false,
                 need_sign: true,
-                sign_status: (0, 1),
+                wallet_signed: false,
+                has_required_signatures: false,
+                sign_status: Some((0, 1)),
                 ecdsa_sighash_type: 0x1,
             }
         };
@@ -768,12 +812,12 @@ mod test {
     fn test_deserialize_psbt_invalid() {
         // Test with invalid PSBT data
         let invalid_psbt = vec![0x00, 0x01, 0x02, 0x03];
-        let result = deserialize_psbt(invalid_psbt);
+        let result = deserialize_psbt(&invalid_psbt);
         assert!(result.is_err());
 
         // Test with empty data
         let empty_psbt = vec![];
-        let result = deserialize_psbt(empty_psbt);
+        let result = deserialize_psbt(&empty_psbt);
         assert!(result.is_err());
     }
 
@@ -782,7 +826,7 @@ mod test {
         // Valid PSBT from wrapped_psbt tests
         let psbt_hex = "70736274ff01005202000000016d41e6873468f85aff76d7709a93b47180ea0784edaac748228d2c474396ca550000000000fdffffff01a00f0000000000001600146623828c1f87be7841a9b1cc360d38ae0a8b6ed0000000000001011f6817000000000000160014d0c4a3ef09e997b6e99e397e518fe3e41a118ca1220602e7ab2537b5d49e970309aae06e9e49f36ce1c9febbd44ec8e0d1cca0b4f9c3191873c5da0a54000080010000800000008000000000000000000000";
         let psbt_bytes = Vec::from_hex(psbt_hex).unwrap();
-        let result = deserialize_psbt(psbt_bytes);
+        let result = deserialize_psbt(&psbt_bytes);
         assert!(result.is_ok());
     }
 
@@ -812,7 +856,7 @@ mod test {
         let psbt_bytes = Vec::from_hex(psbt_hex).unwrap();
         let psbt = Psbt::deserialize(&psbt_bytes).unwrap();
 
-        let status = parse_psbt_sign_status(psbt);
+        let status = parse_psbt_sign_status(psbt).unwrap();
         assert!(status.sign_status.is_some());
     }
 

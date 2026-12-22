@@ -28,6 +28,6 @@ void SetGpioFloat(GPIO_TypeDef *GpioX, uint32_t pin);
 void SetGpioPullUp(GPIO_TypeDef *GpioX, uint32_t pin);
 void SetGpioLow(GPIO_TypeDef *GpioX, uint32_t pin);
 void SetGpioHigh(GPIO_TypeDef *GpioX, uint32_t pin);
-void LowerPowerTimerStart(void);
+bool LowerPowerTimerStart(void);
 
 #endif

@@ -172,6 +172,29 @@ fn signature_hash(tx: &Transaction, index: usize, output: &TxOut) -> Result<sha2
     Ok(sha256d::Hash::hash(&data))
 }
 
+pub(super) fn verify_input_signatures<C: bitcoin::secp256k1::Verification>(
+    tx: &Transaction,
+    input: &bitcoin::psbt::Input,
+    index: usize,
+    output: &TxOut,
+    secp: &Secp256k1<C>,
+) -> Result<()> {
+    if input.tap_key_sig.is_some() || !input.tap_script_sigs.is_empty() {
+        return Err(invalid("unexpected Taproot signature in BCH input"));
+    }
+    if !input.partial_sigs.is_empty() {
+        let message = Message::from_digest(signature_hash(tx, index, output)?.to_byte_array());
+        for (key, sig) in &input.partial_sigs {
+            if ScriptBuf::new_p2pkh(&key.pubkey_hash()) != output.script_pubkey {
+                return Err(invalid("BCH signature public key mismatch"));
+            }
+            secp.verify_ecdsa(&message, &sig.signature, &key.inner)
+                .map_err(|_| invalid("invalid existing BCH signature"))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Result<Vec<u8>> {
     let mut psbt = deserialize(bytes)?;
     let secp = Secp256k1::new();
@@ -186,16 +209,10 @@ pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Resul
             return Err(invalid("unsupported BCH input script fields"));
         }
         let output = prevout(&psbt, index)?;
+        verify_input_signatures(&psbt.unsigned_tx, input, index, output, &secp)?;
         let script = output.script_pubkey.clone();
         let message =
             Message::from_digest(signature_hash(&psbt.unsigned_tx, index, output)?.to_byte_array());
-        for (key, sig) in &input.partial_sigs {
-            if ScriptBuf::new_p2pkh(&key.pubkey_hash()) != script {
-                return Err(invalid("BCH signature public key mismatch"));
-            }
-            secp.verify_ecdsa(&message, &sig.signature, &key.inner)
-                .map_err(|_| invalid("invalid existing BCH signature"))?;
-        }
         let derivations = input.bip32_derivation.clone();
         for (key, (fp, path)) in derivations {
             if fp != fingerprint {

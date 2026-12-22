@@ -25,7 +25,6 @@ static void ShortPressHandler(void);
 static void ReleaseHandler(void);
 static void LockScreen(void);
 static void LockScreenTimerFunc(void *argument);
-void SetFpLowPowerMode(void);
 
 static volatile bool g_pageLockScreenEnable;
 static volatile bool g_lockScreenEnable;
@@ -52,18 +51,23 @@ void ScreenManagerInit(void)
 void SetPageLockScreen(bool enable)
 {
     g_pageLockScreenEnable = enable;
+    if (!enable) {
+        ClearLockScreenTime();
+    }
 }
 
 void SetLockScreen(bool enable)
 {
     g_lockScreenEnable = enable;
-    if (enable) {
-        LcdBacklightOn();
-        GuiApiEmitSignal(SIG_STATUS_BAR_REFRESH, NULL, 0);
-#ifdef BTC_ONLY
-        GuiApiEmitSignal(SIG_STATUS_BAR_TEST_NET, NULL, 0);
-#endif
+    if (!enable) {
+        ClearLockScreenTime();
+        return;
     }
+    LcdBacklightOn();
+    GuiApiEmitSignal(SIG_STATUS_BAR_REFRESH, NULL, 0);
+#ifdef BTC_ONLY
+    GuiApiEmitSignal(SIG_STATUS_BAR_TEST_NET, NULL, 0);
+#endif
 }
 
 void SetLockTimeState(bool enable)
@@ -114,6 +118,8 @@ static void LockScreen(void)
         return;
     }
 
+    LcdBacklightOff();
+
     // Session boundary: the device is locking (inactivity timer or power button both reach here).
     SE_DisarmProvisionRecovery();
     ClearSecretCache();
@@ -121,12 +127,8 @@ static void LockScreen(void)
     static uint16_t single = SIG_LOCK_VIEW_VERIFY_PIN;
     uint8_t accountNum = 1;
 
-    if (FpModuleIsExist()) {
-        SetFpLowPowerMode();
-    }
     ClearLockScreenTime();
     ClearShutdownTime();
-    LcdBacklightOff();
     GuiApiEmitSignal(SIG_INIT_CLOSE_CURRENT_MSG_BOX, NULL, 0);
     GetExistAccountNum(&accountNum);
     if (accountNum > 0 && !g_lockTimeState) {
@@ -143,7 +145,9 @@ static void LockScreen(void)
         GuiEmitSignal(SIG_LOCK_VIEW_SCREEN_CLEAR_ALL_TOP, NULL, 0);
     }
 
-    if (!FpModuleIsExist()) {
+    if (FpModuleIsExist()) {
+        SetFpLowPowerMode();
+    } else {
         uint32_t wakeUpCount = EnterLowPower();
         RecoverFromLowPower();
         ClearLockScreenTime();
@@ -154,6 +158,9 @@ static void LockScreen(void)
 
 static void LockScreenTimerFunc(void *argument)
 {
+    if (!g_pageLockScreenEnable || !g_lockScreenEnable) {
+        return;
+    }
     g_lockScreenTick += LOCK_SCREEN_TICK;
     if (g_lockScreenTick >= g_lockTimeOut && g_lockTimeOut != 0) {
         LockScreen();

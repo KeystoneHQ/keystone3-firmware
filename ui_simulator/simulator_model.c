@@ -2,6 +2,7 @@
 #include "librust_c.h"
 #include "gui.h"
 #include "gui_framework.h"
+#include "gui_api.h"
 #include "gui_home_widgets.h"
 #include "gui_views.h"
 #include "cjson/cJSON.h"
@@ -583,6 +584,14 @@ int32_t prepare_qrcode(const char *path)
     return readBytes;
 }
 
+static void report_qr_error(uint32_t code, const char *message)
+{
+    printf("error code: %u\r\n", (unsigned)code);
+    printf("error message: %s\r\n", message != NULL ? message : "(none)");
+    UrViewType_t failure = {.viewType = code, .urType = code};
+    GuiApiEmitSignal(SIG_QRCODE_VIEW_SCAN_FAIL, &failure, sizeof(failure));
+}
+
 #define SCREEN_QR_MAX_LOOP_COUNT 512
 static struct URParseResult *urResult;
 static UrViewType_t viewType;
@@ -626,6 +635,9 @@ static bool on_qr_detected(const char *qrString)
                 firstQrFlag = false;
                 decoder = urResult->decoder;
             }
+        } else {
+            report_qr_error(urResult->error_code, urResult->error_message);
+            return true;
         }
     } else {
         struct URParseMultiResult *MultiurResult = receive(qrString, decoder);
@@ -642,8 +654,7 @@ static bool on_qr_detected(const char *qrString)
                 return true;
             }
         } else {
-            printf("error code: %d\r\n", MultiurResult->error_code);
-            printf("error message: %s\r\n", MultiurResult->error_message);
+            report_qr_error(MultiurResult->error_code, MultiurResult->error_message);
             free_ur_parse_multi_result(MultiurResult);
             return true;
         }
@@ -712,8 +723,7 @@ static int32_t read_qrcode_from_file(const char *path)
     }
     else
     {
-        printf("error code: %d\r\n", urResult->error_code);
-        printf("error message: %s\r\n", urResult->error_message);
+        report_qr_error(urResult->error_code, urResult->error_message);
         free_ur_parse_result(urResult);
         return -1;
     }
@@ -725,6 +735,7 @@ static int32_t read_qrcode_from_file(const char *path)
         if (loopTime++ >= 1000)
         {
             printf("qrcode decode loop time exceeded\r\n");
+            report_qr_error(URDecodeError, "Incomplete QR code");
             break;
         }
         i = i % qrcode_size;
@@ -741,14 +752,15 @@ static int32_t read_qrcode_from_file(const char *path)
                 firstQrFlag = true;
                 viewType.viewType = MultiurResult->t;
                 viewType.urType = MultiurResult->ur_type;
+                free_ur_parse_result(urResult);
                 handleURResult(NULL, MultiurResult, viewType, true);
                 return 0;
             }
         }
         else
         {
-            printf("error code: %d\r\n", MultiurResult->error_code);
-            printf("error message: %s\r\n", MultiurResult->error_message);
+            report_qr_error(MultiurResult->error_code, MultiurResult->error_message);
+            free_ur_parse_multi_result(MultiurResult);
             break;
         }
         if (!(MultiurResult->is_complete))
@@ -758,22 +770,23 @@ static int32_t read_qrcode_from_file(const char *path)
 
         i++;
     }
+    free_ur_parse_result(urResult);
+    return -1;
 }
 
 /// The default path `read_qrcode` reads fragments from.
 #define DEFAULT_QR_DATA_PATH "C:/assets/qrcode_data.txt"
 
-/// Fakes a scan, since the simulator has no camera.
-///
-/// Searches the host's own display for a QR code by default. If `KEYSTONE_SIMULATOR_QR_FILE` is
-/// set, then fragments are read from a file instead.
-int32_t read_qrcode()
+int32_t read_qrcode(void)
 {
     const char *fromFile = getenv("KEYSTONE_SIMULATOR_QR_FILE");
-    if (fromFile == NULL || fromFile[0] == '\0') {
+    if (fromFile == NULL || fromFile[0] == '\0' || strcmp(fromFile, "1") == 0) {
+        return read_qrcode_from_file(DEFAULT_QR_DATA_PATH);
+    }
+    if (strcmp(fromFile, "0") == 0) {
         return read_qrcode_from_screen();
     }
-    return read_qrcode_from_file(strcmp(fromFile, "1") == 0 ? DEFAULT_QR_DATA_PATH : fromFile);
+    return read_qrcode_from_file(fromFile);
 }
 
 bool GetEnsName(const char *addr, char *name)

@@ -18,11 +18,9 @@ static void *g_parseResult = NULL;
 
 void GuiSetAptosUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi)
 {
-#ifndef COMPILE_SIMULATOR
     g_urResult = urResult;
     g_urMultiResult = urMultiResult;
     g_isMulti = multi;
-#endif
 }
 
 #define CHECK_FREE_PARSE_RESULT(result)                                                                 \
@@ -64,22 +62,25 @@ void FreeAptosMemory(void)
 int GetAptosDetailLen(void *param)
 {
     DisplayAptosTx *tx = (DisplayAptosTx *)param;
-    return strlen(tx->detail) + 1;
+    return strlen(tx->detail);
 }
 
 void GetAptosDetail(void *indata, void *param, uint32_t maxLen)
 {
     DisplayAptosTx *tx = (DisplayAptosTx *)param;
-    strcpy_s((char *)indata, maxLen, tx->detail);
+    size_t size = strlen(tx->detail) + 1;
+    if (size <= maxLen) {
+        memcpy(indata, tx->detail, size);
+    }
 }
 
 bool IsAptosMsg(ViewType viewType)
 {
-    if (viewType != AptosTx) {
+    if (viewType != AptosTx || g_parseResult == NULL) {
         return false;
     }
-    DisplayAptosTx *tx = ((PtrT_TransactionParseResult_DisplayAptosTx)g_parseResult)->data;
-    return tx->is_msg;
+    PtrT_TransactionParseResult_DisplayAptosTx result = (PtrT_TransactionParseResult_DisplayAptosTx)g_parseResult;
+    return result->data != NULL && result->data->is_msg;
 }
 
 UREncodeResult *GuiGetAptosSignQrCodeData(void)

@@ -78,7 +78,7 @@ impl ParsedSolanaTx {
         }
         let additional_overviews = Self::build_additional_overviews(&display_type, &raw_details)?;
         let unknown_programs = Self::collect_additional_unknown_programs(&raw_details);
-        let parsed_detail = Self::compact_byte_arrays(&message.to_message_json()?);
+        let parsed_detail = app_utils::compact_byte_arrays(&message.to_message_json()?);
         let overview_order = Self::build_overview_order(&display_type, &raw_details);
         Ok(Self {
             display_type,
@@ -91,54 +91,6 @@ impl ParsedSolanaTx {
             network: "Solana / Cluster not encoded".to_string(),
         })
     }
-    fn compact_byte_arrays(json: &str) -> String {
-        let bytes = json.as_bytes();
-        let mut output = String::with_capacity(json.len());
-        let (mut cursor, mut copied, mut quoted, mut escaped) = (0, 0, false, false);
-        while cursor < bytes.len() {
-            let byte = bytes[cursor];
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = false;
-                }
-            } else if byte == b'"' {
-                quoted = true;
-            } else if byte == b'[' {
-                let mut end = cursor + 1;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_whitespace()
-                        || bytes[end].is_ascii_digit()
-                        || bytes[end] == b',')
-                {
-                    end += 1;
-                }
-                if end < bytes.len() && bytes[end] == b']' {
-                    if let Ok(values) = serde_json::from_str::<Vec<u8>>(&json[cursor..=end]) {
-                        output.push_str(&json[copied..cursor]);
-                        output.push('[');
-                        for (index, value) in values.iter().enumerate() {
-                            if index > 0 {
-                                output.push_str(", ");
-                            }
-                            output.push_str(&value.to_string());
-                        }
-                        output.push(']');
-                        cursor = end + 1;
-                        copied = cursor;
-                        continue;
-                    }
-                }
-            }
-            cursor += 1;
-        }
-        output.push_str(&json[copied..]);
-        output
-    }
-
     fn build_overview_order(
         display_type: &SolanaTxDisplayType,
         details: &[SolanaDetail],
@@ -697,6 +649,11 @@ impl ParsedSolanaTx {
                     if item.to_in_lookup_table {
                         item.to_lookup_table_reference = value.to.clone();
                     }
+                }
+                ProgramDetail::TokenWithdrawExcessLamports(value) => {
+                    item.source = value.source_account.clone();
+                    item.destination = value.recipient.clone();
+                    item.authority = value.authority.clone();
                 }
                 ProgramDetail::TokenTransfer(value) => {
                     item.amount = format!("{} raw units", value.amount);
@@ -1516,26 +1473,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn compact_byte_arrays_preserves_json_and_strings() {
-        let original = json!({
-            "transaction_message": [1, 0, 255, 42],
-            "nested": [{"bytes": [2, 3]}],
-            "memo": "Keep [1, 2] and escaped \"quotes\" / 中文 unchanged",
-            "not_bytes": [256, -1, 1.5],
-            "empty": []
-        });
-        let pretty = serde_json::to_string_pretty(&original).unwrap();
-        let compact = ParsedSolanaTx::compact_byte_arrays(&pretty);
-        assert!(compact.contains("[1, 0, 255, 42]"));
-        assert!(compact.contains("[2, 3]"));
-        assert!(compact.contains("\"nested\": [\n"));
-        assert!(compact.contains("\"not_bytes\": [\n"));
-        assert_eq!(serde_json::from_str::<Value>(&compact).unwrap(), original);
-        assert_eq!(ParsedSolanaTx::compact_byte_arrays(&compact), compact);
-        assert!(compact.len() < pretty.len());
     }
 
     #[test]
@@ -2763,6 +2700,31 @@ mod tests {
     }
 
     #[test]
+    fn standalone_withdrawal_shows_recipient_and_authority_separately() {
+        use crate::solana_lib::spl::token::instruction::TokenInstruction;
+
+        let withdrawal = crate::resolvers::token::resolve(
+            TokenInstruction::WithdrawExcessLamports,
+            vec!["source".into(), "recipient".into(), "authority".into()],
+        )
+        .unwrap();
+        let details = [withdrawal];
+        let display_type = ParsedSolanaTx::detect_display_type(&details);
+        let SolanaOverview::General(cards) =
+            ParsedSolanaTx::build_overview(&display_type, &details).unwrap()
+        else {
+            panic!("expected a withdrawal card");
+        };
+        let [card] = cards.as_slice() else {
+            panic!("expected one instruction");
+        };
+        assert_eq!(card.source, "source");
+        assert_eq!(card.destination, "recipient");
+        assert_eq!(card.authority, "authority");
+        assert!(card.amount.is_empty());
+    }
+
+    #[test]
     fn test_parse_transaction_13() {
         // ComputeBudget + Unknown + Token.WithdrawExcessLamports + System.Transfer
         // https://solscan.io/tx/3FYRujLD87PhT98yU7H7r4GYKhEutK33PswevktPYYKhsohVsSpgHj4n4iHehtiMoWrc8Vkh1t3Jd1SNYdotLBdF
@@ -2783,8 +2745,27 @@ mod tests {
                 );
                 assert_eq!("SOL Transfer".to_string(), overview.main_action);
             }
-            _ => println!("program overview parse error!"),
+            _ => panic!("expected the system transfer as the primary overview"),
         };
+        let withdrawal = parsed
+            .additional_overviews
+            .iter()
+            .find(|item| item.method == "WithdrawExcessLamports")
+            .expect("expected a separate withdrawal card");
+        assert_eq!(withdrawal.instruction_index, 4);
+        assert_eq!(
+            withdrawal.source,
+            "9EjMjosWXAmHRHUkofkWQT2wsoEeq8MANp89yN48XoGS"
+        );
+        assert_eq!(
+            withdrawal.destination,
+            "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe"
+        );
+        assert_eq!(
+            withdrawal.authority,
+            "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe"
+        );
+        assert!(withdrawal.amount.is_empty());
         let parsed_detail: Value =
             serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
                 .unwrap();

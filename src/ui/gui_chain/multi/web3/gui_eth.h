@@ -7,6 +7,8 @@
 void GuiSetEthUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi);
 void *GuiGetEthData(void);
 PtrT_TransactionCheckResult GuiGetEthCheckResult(void);
+PtrT_TransactionCheckResult GuiGetEthTypedDataCheckResult(void);
+void GuiEthTypedDataDomain(lv_obj_t *card, void *param);
 void GuiEthTxOverview(lv_obj_t *parent, void *totalData);
 void GuiEthTxDetails(lv_obj_t *parent, void *totalData);
 
@@ -16,11 +18,7 @@ void GetEthTypeDomainPos(uint16_t *x, uint16_t *y, void *param);
 void GetEthMessagePos(uint16_t *x, uint16_t *y, void *param);
 bool GetEthTypeDataHashExist(void *indata, void *param);
 bool GetEthContractFromInternal(char *address, char *inputData);
-bool GetEthTypeDataChainExist(void *indata, void *param);
-bool GetEthTypeDataVersionExist(void *indata, void *param);
 bool GetEthContractFromExternal(char *address, char *selectorId, uint64_t chainId, char *inputData);
-void GetEthGetSignerAddress(void *indata, void *param, uint32_t maxLen);
-void GetEthTypeDomainSize(uint16_t *width, uint16_t *height, void *param);
 bool GetEthMessageFromExist(void *indata, void *param);
 bool GetEthMessageFromNotExist(void *indata, void *param);
 bool GetEthPermitWarningExist(void *indata, void *param);
@@ -35,15 +33,9 @@ void GuiShowEthMessagePaged(lv_obj_t *parent, void *param, bool raw);
 void EthContractCheckRawDataCallback(void);
 
 void *GuiGetEthTypeData(void);
-void GetEthTypedDataDomianName(void *indata, void *param, uint32_t maxLen);
 void GetEthTypedDataDomainHash(void *indata, void *param, uint32_t maxLen);
 void GetEthTypedDataMessageHash(void *indata, void *param, uint32_t maxLen);
 void GetEthTypedDataSafeTxHash(void *indata, void *param, uint32_t maxLen);
-void GetEthTypedDataDomianVersion(void *indata, void *param, uint32_t maxLen);
-void GetEthTypedDataDomianChainId(void *indata, void *param, uint32_t maxLen);
-void GetEthTypedDataDomianVerifyContract(void *indata, void *param, uint32_t maxLen);
-void GetEthTypedDataDomianSalt(void *indata, void *param, uint32_t maxLen);
-void GetEthTypedDataPrimayType(void *indata, void *param, uint32_t maxLen);
 void GetEthTypedDataMessage(void *indata, void *param, uint32_t maxLen);
 int GetEthTypedDataMessageLen(void *param);
 void GetEthTypedDataFrom(void *indata, void *param, uint32_t maxLen);

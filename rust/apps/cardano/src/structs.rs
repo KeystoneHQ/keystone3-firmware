@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use app_utils::{impl_internal_struct, impl_public_struct};
 use bech32::{Bech32, Hrp};
 use cardano_serialization_lib::{
-    Address, BaseAddress, CredKind, Credential, DRep, DRepKind, EnterpriseAddress,
+    Address, BaseAddress, CredKind, Credential, DRep, DRepKind, Ed25519KeyHash, EnterpriseAddress,
     FixedTransaction as Transaction, GovernanceActionKind, MIRKind, MIRPot, MultiAsset,
     NetworkIdKind, PlutusData, PlutusDataKind, RewardAddress, TransactionOutput, VoteKind, Voter,
     VoterKind,
@@ -153,7 +153,8 @@ impl_internal_struct!(ParsedCardanoInput {
     index: u32,
     value: Option<u64>,
     address: Option<String>,
-    path: Option<String>
+    path: Option<String>,
+    address_verified: bool
 });
 
 impl_public_struct!(CardanoFrom {
@@ -163,6 +164,7 @@ impl_public_struct!(CardanoFrom {
     transaction_id: String,
     index: u32,
     known: bool,
+    address_verified: bool,
     value: u64
 });
 
@@ -1667,6 +1669,7 @@ impl ParsedCardanoTx {
                         .value
                         .map(normalize_coin)
                         .unwrap_or_else(|| "Details unavailable".to_string()),
+                    address_verified: input.address_verified,
                     path: input.path,
                     transaction_id: input.transaction_id,
                     index: input.index,
@@ -1702,32 +1705,146 @@ impl ParsedCardanoTx {
     }
 
     pub fn verify(tx: Transaction, context: ParseContext) -> Result<()> {
-        let network_id = Self::judge_network_id(&tx, &context)?;
-        let parsed_inputs = Self::parse_inputs(&tx, &context, network_id)?;
+        Self::signing_paths(&tx, &context).map(|_| ())
+    }
 
-        let mfp = hex::encode(context.get_master_fingerprint());
-        let has_my_signer = context
-            .get_cert_keys()
-            .iter()
-            .filter(|v| hex::encode(v.get_master_fingerprint()).eq(&mfp))
-            .any(|cur| hex::encode(cur.get_master_fingerprint()).eq(&mfp));
-
-        if has_my_signer {
-            return Ok(());
-        }
-
-        if parsed_inputs
-            .iter()
-            .filter(|v| v.address.is_some())
-            .collect::<Vec<&ParsedCardanoInput>>()
-            .is_empty()
+    pub(crate) fn signing_paths(tx: &Transaction, context: &ParseContext) -> Result<Vec<String>> {
+        let network_id = Self::judge_network_id(tx, context)?;
+        let mut paths: Vec<_> = Self::parse_inputs(tx, context, network_id)?
+            .into_iter()
+            .filter(|input| input.address_verified)
+            .filter_map(|input| input.path)
+            .collect();
+        if let Some(xpub) = context
+            .cardano_xpub
+            .as_ref()
+            .filter(|_| !context.cert_keys.is_empty())
         {
+            let signers = Self::body_signer_hashes(tx);
+            let account_root = Self::account_root(context);
+            for key in &context.cert_keys {
+                let [Hardened { index: 1852 }, Hardened { index: 1815 }, Hardened { .. }, Normal { index: role }, Normal { index }] =
+                    key.path.as_ref()
+                else {
+                    continue;
+                };
+                if key.master_fingerprint != context.master_fingerprint
+                    || key.path.as_ref().get(..3) != account_root
+                {
+                    continue;
+                }
+                let Ok(hash) = <[u8; 28]>::try_from(key.key_hash.as_slice()) else {
+                    continue;
+                };
+                if signers.contains(&Ed25519KeyHash::from(hash))
+                    && derive_pubkey_hash(xpub.clone(), *role, *index)? == hash
+                {
+                    paths.push(key.path.to_string());
+                }
+            }
+        }
+        if paths.is_empty() {
             return Err(CardanoError::InvalidTransaction(
-                "no input related to this account".to_string(),
+                "no verified signer related to this account".to_string(),
             ));
         }
-        Self::parse_certificates(&tx, network_id)?;
-        Ok(())
+        Self::parse_certificates(tx, network_id)?;
+        Ok(paths)
+    }
+
+    fn body_signer_hashes(tx: &Transaction) -> cardano_serialization_lib::Ed25519KeyHashes {
+        let body = tx.body_ref();
+        let mut signers = body
+            .required_signers()
+            .unwrap_or_else(cardano_serialization_lib::Ed25519KeyHashes::new);
+        if let Some(withdrawals) = body.withdrawals() {
+            for (address, _) in withdrawals.iter() {
+                if let Some(key) = address.payment_cred().to_keyhash() {
+                    signers.add(&key);
+                }
+            }
+        }
+        if let Some(votes) = body.voting_procedures_ref() {
+            for (voter, _, _) in votes.iter() {
+                if let Some(key) = voter.to_key_hash() {
+                    signers.add(&key);
+                }
+            }
+        }
+        if let Some(certs) = body.certs_ref() {
+            for cert in certs {
+                if let Some(registration) = cert.as_pool_registration_ref() {
+                    let pool = registration.pool_params_ref();
+                    signers.add(&pool.operator());
+                    for owner in &pool.pool_owners() {
+                        signers.add(owner);
+                    }
+                } else if let Some(retirement) = cert.as_pool_retirement_ref() {
+                    signers.add(&retirement.pool_keyhash());
+                }
+                let credential = cert
+                    .as_reg_cert()
+                    .map(|c| c.stake_credential())
+                    .or_else(|| {
+                        cert.as_stake_deregistration_ref()
+                            .map(|c| c.stake_credential())
+                    })
+                    .or_else(|| cert.as_stake_delegation_ref().map(|c| c.stake_credential()))
+                    .or_else(|| {
+                        cert.as_stake_and_vote_delegation_ref()
+                            .map(|c| c.stake_credential())
+                    })
+                    .or_else(|| cert.as_vote_delegation_ref().map(|c| c.stake_credential()))
+                    .or_else(|| {
+                        cert.as_stake_registration_and_delegation_ref()
+                            .map(|c| c.stake_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_vote_registration_and_delegation_ref()
+                            .map(|c| c.stake_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_stake_vote_registration_and_delegation_ref()
+                            .map(|c| c.stake_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_committee_hot_auth_ref()
+                            .map(|c| c.committee_cold_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_committee_cold_resign_ref()
+                            .map(|c| c.committee_cold_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_drep_registration_ref()
+                            .map(|c| c.voting_credential())
+                    })
+                    .or_else(|| {
+                        cert.as_drep_deregistration_ref()
+                            .map(|c| c.voting_credential())
+                    })
+                    .or_else(|| cert.as_drep_update_ref().map(|c| c.voting_credential()));
+                if let Some(key) = credential.and_then(|c| c.to_keyhash()) {
+                    signers.add(&key);
+                }
+            }
+        }
+        signers
+    }
+
+    fn account_root(context: &ParseContext) -> Option<&[bitcoin::bip32::ChildNumber]> {
+        context
+            .cert_keys
+            .first()
+            .map(|key| &key.path)
+            .filter(|path| {
+                matches!(
+                    path.as_ref(),
+                    [Hardened { index: 1852 }, Hardened { index: 1815 }, _, _, ..]
+                )
+            })
+            .or_else(|| context.utxos.first().map(|utxo| &utxo.path))
+            .and_then(|path| path.as_ref().get(..3))
     }
 
     fn parse_inputs(
@@ -1736,6 +1853,8 @@ impl ParsedCardanoTx {
         _network_id: Option<u8>,
     ) -> Result<Vec<ParsedCardanoInput>> {
         let mut parsed_inputs: Vec<ParsedCardanoInput> = vec![];
+        let account_root = Self::account_root(context);
+        let mut stake_credential = None;
         for input in tx.body_ref().inputs() {
             let hash = input.transaction_id_ref().to_hex();
             let input_index = input.index();
@@ -1746,92 +1865,57 @@ impl ParsedCardanoTx {
             match m {
                 //known utxo
                 Some(utxo) => {
-                    let mut iter = utxo.path.into_iter();
-                    let _root = match iter.next() {
-                        Some(Hardened { index: 1852 }) => Ok(1852u32),
-                        _ => Err(CardanoError::DerivationError(
+                    let [Hardened { index: 1852 }, Hardened { index: 1815 }, Hardened { .. }, Normal { index: role }, Normal { index }, tail @ ..] =
+                        utxo.path.as_ref()
+                    else {
+                        return Err(CardanoError::DerivationError(
                             "invalid derivation path".to_string(),
-                        )),
-                    }?;
-                    let _coin_type = match iter.next() {
-                        Some(Hardened { index: 1815 }) => Ok(1815u32),
-                        _ => Err(CardanoError::DerivationError(
-                            "invalid derivation path".to_string(),
-                        )),
-                    }?;
-                    let _account = match iter.next() {
-                        Some(Hardened { index: _i }) => Ok(_i),
-                        _ => Err(CardanoError::DerivationError(
-                            "invalid derivation path".to_string(),
-                        )),
-                    }?;
-                    let change = match iter.next() {
-                        Some(Normal { index: _i }) => Ok(_i),
-                        _ => Err(CardanoError::DerivationError(
-                            "invalid derivation path".to_string(),
-                        )),
-                    }?;
-                    let index = match iter.next() {
-                        Some(Normal { index: _i }) => Ok(_i),
-                        _ => Err(CardanoError::DerivationError(
-                            "invalid derivation path".to_string(),
-                        )),
-                    }?;
-
-                    let address = utxo.address.clone();
+                        ));
+                    };
 
                     let addr_in_utxo = Address::from_bech32(&utxo.address)
                         .map_err(|e| CardanoError::InvalidTransaction(e.to_string()))?;
 
-                    let xpub = context.get_cardano_xpub();
-                    if xpub.is_none() {
-                        parsed_inputs.push(ParsedCardanoInput {
-                            transaction_id: hash.clone(),
-                            index: input_index,
-                            value: Some(utxo.value),
-                            address: Some(address),
-                            path: Some(utxo.path.to_string()),
-                        });
-                        continue;
-                    }
+                    let address_verified = if let Some(xpub) = &context.cardano_xpub {
+                        let payment_hash = derive_pubkey_hash(xpub.clone(), *role, *index)?;
+                        let payment = Credential::from_keyhash(&Ed25519KeyHash::from(payment_hash));
+                        let local_path = utxo.master_fingerprint == context.master_fingerprint
+                            && utxo.path.as_ref().get(..3) == account_root
+                            && *role <= 1
+                            && tail.is_empty();
 
-                    let mut pubkey_hash_paired = false;
-
-                    //check utxo address with payment keyhash;
-                    let my_pubkey_hash = hex::encode(derive_pubkey_hash(
-                        context.get_cardano_xpub().unwrap(),
-                        *change,
-                        *index,
-                    )?);
-
-                    if let Some(addr) = BaseAddress::from_address(&addr_in_utxo) {
-                        if let Some(keyhash) = addr.payment_cred().to_keyhash() {
-                            if my_pubkey_hash.eq(&keyhash.to_hex()) {
-                                pubkey_hash_paired = true;
+                        if let Some(base) = BaseAddress::from_address(&addr_in_utxo) {
+                            if base.payment_cred() != payment {
+                                return Err(CardanoError::InvalidTransaction(
+                                    "invalid address".to_string(),
+                                ));
                             }
-                        }
-                    }
-
-                    if let Some(addr) = EnterpriseAddress::from_address(&addr_in_utxo) {
-                        if let Some(keyhash) = addr.payment_cred().to_keyhash() {
-                            if my_pubkey_hash.eq(&keyhash.to_hex()) {
-                                pubkey_hash_paired = true;
+                            if stake_credential.is_none() {
+                                let hash = derive_pubkey_hash(xpub.clone(), 2, 0)?;
+                                stake_credential =
+                                    Some(Credential::from_keyhash(&Ed25519KeyHash::from(hash)));
                             }
+                            local_path && stake_credential.as_ref() == Some(&base.stake_cred())
+                        } else if EnterpriseAddress::from_address(&addr_in_utxo)
+                            .is_some_and(|addr| addr.payment_cred() == payment)
+                        {
+                            local_path
+                        } else {
+                            return Err(CardanoError::InvalidTransaction(
+                                "invalid address".to_string(),
+                            ));
                         }
-                    }
-
-                    if !pubkey_hash_paired {
-                        return Err(CardanoError::InvalidTransaction(
-                            "invalid address".to_string(),
-                        ));
-                    }
+                    } else {
+                        false
+                    };
 
                     parsed_inputs.push(ParsedCardanoInput {
                         transaction_id: hash,
                         index: input_index,
                         value: Some(utxo.value),
-                        address: Some(address),
+                        address: Some(utxo.address.to_ascii_lowercase()),
                         path: Some(utxo.path.to_string()),
+                        address_verified,
                     })
                 }
                 None => parsed_inputs.push(ParsedCardanoInput {
@@ -1840,6 +1924,7 @@ impl ParsedCardanoTx {
                     value: None,
                     address: None,
                     path: None,
+                    address_verified: false,
                 }),
             }
         }
@@ -2313,6 +2398,135 @@ mod tests {
     }
 
     #[test]
+    fn change_requires_a_fully_derived_wallet_address() {
+        use crate::address::{derive_address, AddressType};
+        use crate::transaction::calc_icarus_master_key;
+        use keystore::algorithms::ed25519::bip32_ed25519::derive_extended_pubkey_by_xprv;
+
+        let master = calc_icarus_master_key(&[0; 16], b"").unwrap();
+        let account = derive_extended_pubkey_by_xprv(&master, &"m/1852'/1815'/0'".into()).unwrap();
+        let xpub = hex::encode(account.as_ref());
+        let base = derive_address(xpub.clone(), 0, 1, 0, AddressType::Base, 1).unwrap();
+        let other_stake = derive_address(xpub.clone(), 0, 1, 1, AddressType::Base, 1).unwrap();
+        let enterprise = derive_address(xpub.clone(), 0, 1, 0, AddressType::Enterprise, 1).unwrap();
+        let other_payment =
+            derive_address(xpub.clone(), 0, 2, 0, AddressType::Enterprise, 1).unwrap();
+        let path = DerivationPath::from_str("m/1852'/1815'/0'/0/1").unwrap();
+        let mfp = vec![0x73, 0xc5, 0xda, 0x0a];
+        let hash = TransactionHash::from_bytes(vec![1; 32]).unwrap();
+        let mut inputs = TransactionInputs::new();
+        inputs.add(&TransactionInput::new(&hash, 0));
+        let review = |address: &str, key: Option<&String>, fingerprint: &[u8], certificates| {
+            let utxo = CardanoUtxo::new(
+                fingerprint.to_vec(),
+                address.into(),
+                path.clone(),
+                2_000_000,
+                hash.to_bytes(),
+                0,
+            );
+            let context = ParseContext::new(vec![utxo], certificates, key.cloned(), mfp.clone());
+            let mut outputs = TransactionOutputs::new();
+            outputs.add(&TransactionOutput::new(
+                &Address::from_bech32(address).unwrap(),
+                &Value::new(&1_800_000u64.into()),
+            ));
+            let body = TransactionBody::new_tx_body(&inputs, &outputs, &200_000u64.into());
+            let tx = Transaction::new(
+                &body.to_bytes(),
+                &TransactionWitnessSet::new().to_bytes(),
+                true,
+            )
+            .unwrap();
+            let checked = crate::transaction::check_tx(tx.to_bytes(), context.clone());
+            let signed =
+                crate::transaction::sign_tx(tx.to_bytes(), context.clone(), master.clone());
+            let parsed = ParsedCardanoTx::from_cardano_tx(tx, context)?;
+            assert_eq!(parsed.from[0].address, parsed.to[0].address);
+            assert!(parsed.from[0].path.is_some());
+            let witness_count = usize::from(parsed.from[0].address_verified);
+            assert_eq!(checked.is_ok(), witness_count > 0);
+            assert_eq!(signed.is_ok(), witness_count > 0);
+            if let Ok(bytes) = signed {
+                let witnesses = TransactionWitnessSet::from_bytes(bytes).unwrap();
+                assert_eq!(witnesses.vkeys().unwrap().len(), witness_count);
+            }
+            Ok::<_, CardanoError>(parsed.from[0].address_verified)
+        };
+        assert!(review(&base, Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(review(&enterprise, Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(review(&base.to_ascii_uppercase(), Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(review(&enterprise.to_ascii_uppercase(), Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(!review(&other_stake.to_ascii_uppercase(), Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(!review(&base, None, &mfp, vec![]).unwrap());
+        assert!(!review(&other_stake, Some(&xpub), &mfp, vec![]).unwrap());
+        assert!(!review(&enterprise, Some(&xpub), &[0; 4], vec![]).unwrap());
+        assert!(review(&other_payment, Some(&xpub), &mfp, vec![]).is_err());
+        let other_account = CardanoCertKey::new(
+            mfp.clone(),
+            vec![],
+            DerivationPath::from_str("m/1852'/1815'/1'/2/0").unwrap(),
+        );
+        assert!(!review(&base, Some(&xpub), &mfp, vec![other_account]).unwrap());
+    }
+
+    #[test]
+    fn certificate_signing_requires_a_derived_key_and_a_body_signer() {
+        use crate::transaction::{calc_icarus_master_key, check_tx, sign_tx};
+        use cardano_serialization_lib::StakeDelegation;
+        use keystore::algorithms::ed25519::bip32_ed25519::derive_extended_pubkey_by_xprv;
+
+        let master = calc_icarus_master_key(&[0; 16], b"").unwrap();
+        let account = derive_extended_pubkey_by_xprv(&master, &"m/1852'/1815'/0'".into()).unwrap();
+        let xpub = hex::encode(account.as_ref());
+        let path = DerivationPath::from_str("m/1852'/1815'/0'/2/0").unwrap();
+        let hash = Ed25519KeyHash::from(derive_pubkey_hash(xpub.clone(), 2, 0).unwrap());
+        let external = Ed25519KeyHash::from([7; 28]);
+        let fingerprint = vec![1, 2, 3, 4];
+        let check = |stake: &Ed25519KeyHash,
+                     pool: &Ed25519KeyHash,
+                     claimed: &Ed25519KeyHash,
+                     account_key: Option<String>,
+                     expected: bool| {
+            let mut certs = Certificates::new();
+            certs.add(&Certificate::new_stake_delegation(&StakeDelegation::new(
+                &Credential::from_keyhash(stake),
+                pool,
+            )));
+            let mut body = TransactionBody::new_tx_body(
+                &TransactionInputs::new(),
+                &TransactionOutputs::new(),
+                &100u64.into(),
+            );
+            body.set_certs(&certs);
+            let tx = Transaction::new(
+                &body.to_bytes(),
+                &TransactionWitnessSet::new().to_bytes(),
+                true,
+            )
+            .unwrap()
+            .to_bytes();
+            let key = CardanoCertKey::new(fingerprint.clone(), claimed.to_bytes(), path.clone());
+            let context = ParseContext::new(vec![], vec![key], account_key, fingerprint.clone());
+            assert_eq!(check_tx(tx.clone(), context.clone()).is_ok(), expected);
+            let result = sign_tx(tx, context, master.clone());
+            assert_eq!(result.is_ok(), expected);
+            if let Ok(bytes) = result {
+                let witnesses = TransactionWitnessSet::from_bytes(bytes)
+                    .unwrap()
+                    .vkeys()
+                    .unwrap();
+                assert_eq!(witnesses.len(), 1);
+                assert_eq!(witnesses.get(0).vkey().public_key().hash(), hash);
+            }
+        };
+        check(&hash, &external, &hash, Some(xpub.clone()), true);
+        check(&hash, &external, &hash, None, false);
+        check(&external, &hash, &hash, Some(xpub.clone()), false);
+        check(&external, &hash, &external, Some(xpub), false);
+    }
+
+    #[test]
     fn test_conflicting_output_networks_are_rejected() {
         let key_hash = Ed25519KeyHash::from_bytes(vec![7u8; 28]).unwrap();
         let credential = Credential::from_keyhash(&key_hash);
@@ -2569,6 +2783,7 @@ mod tests {
             transaction_id: "00".repeat(32),
             index: 0,
             known: true,
+            address_verified: true,
             value: 1000000,
         };
         assert_eq!(from.get_address(), "addr1...");
@@ -2708,6 +2923,7 @@ mod tests {
             transaction_id: "00".repeat(32),
             index: 0,
             known: false,
+            address_verified: false,
             value: 1000000,
         };
         assert_eq!(from.get_path(), None);
@@ -2764,6 +2980,7 @@ mod tests {
             Some("1852'/1815'/0'/0/0".to_string()),
             "aa".repeat(32),
             1,
+            true,
             true,
             10_000_000,
         );
@@ -2970,6 +3187,7 @@ mod tests {
             Some(1_000_000),
             Some("addr_test1_input".to_string()),
             Some("1852'/1815'/0'/0/0".to_string()),
+            false,
         );
         assert_eq!(input.get_transaction_id(), "aa".repeat(32));
         assert_eq!(input.get_index(), 1);

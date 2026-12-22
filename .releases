@@ -1,4 +1,18 @@
 {
+    "4.0.6": {
+        "web3": {
+            "firmware_sha256": "f0a89c2940aa9d0afb8dd0c8ea97620b9b808ffe383c2043338e59cdc34a4921",
+            "source_code_sha256": "0793cb6421962d31a94fa5a33ff3b5496dc173e9fc13cc4128529433d4600398"
+        },
+        "btc_only": {
+            "firmware_sha256": "13ea5e89772f713d63675d0ec144e67da1a41097ae4e95ff0c48255fd54bc520",
+            "source_code_sha256": "0ffa5a6001901c9c0a48b0c856d61c3970a19c152081ee8d903aaac11e3c2e76"
+        },
+        "cypherpunk": {
+            "firmware_sha256": "79e25d2cce04ebf6d5b133a5613e9349763a43edfb5372e311cc19ce92be3f67",
+            "source_code_sha256": "0f119198f48d648276a74e39a1cc5857d8dc1ec3c2d5246d2d0de1d1ce1f4c91"
+        }
+    },
     "4.0.2": {
         "web3": {
             "firmware_sha256": "46123729055f81f9180da71089aeb872265e79336b5473f0ae90d3c43e3b70e9",

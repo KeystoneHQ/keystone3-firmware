@@ -1098,6 +1098,8 @@ static lv_obj_t *GuiShowSolTxGeneralOverview(
                 lastView = CreateTransactionItemViewWithWidth(
                                parent, _("Mint Address"), general->data[i].mint, lastView, SOL_COMPONENT_WIDTH);
             }
+        }
+        if (strlen(general->data[i].source) > 0) {
             lastView = CreateTransactionItemViewWithWidth(
                            parent, _("Authority"), general->data[i].authority, lastView, SOL_COMPONENT_WIDTH);
             lastView = CreateTransactionItemViewWithWidth(

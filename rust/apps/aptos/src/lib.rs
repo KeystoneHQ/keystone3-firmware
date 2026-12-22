@@ -22,6 +22,7 @@ use crate::errors::Result;
 mod aptos_type;
 pub mod errors;
 pub mod parser;
+pub use parser::{classify_payload, AptosPayloadType};
 
 pub fn generate_address(pub_key: &str) -> Result<String> {
     let mut buf: Vec<u8> = hex::decode(pub_key)?;
@@ -37,6 +38,10 @@ pub fn generate_address(pub_key: &str) -> Result<String> {
 
 pub fn parse_tx(data: &[u8]) -> Result<AptosTx> {
     Parser::parse_tx(data)
+}
+
+pub fn parse_signing_tx(data: &[u8]) -> Result<AptosTx> {
+    Parser::parse_signing_tx(data)
 }
 
 pub fn parse_msg(data: &[u8]) -> Result<String> {

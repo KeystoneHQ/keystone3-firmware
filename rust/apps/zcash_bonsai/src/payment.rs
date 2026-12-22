@@ -1,11 +1,10 @@
 use crate::{check_key_origin, decode, derive_regular_key, encode, Error, Network, Vault};
 use address::{
-    unified::{
-        self, pq_lookup, Container, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem,
-    },
+    unified::{self, pq_lookup, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem},
     ToAddress, ZcashAddress,
 };
 use alloc::{
+    boxed::Box,
     format,
     string::{String, ToString},
     vec,
@@ -14,8 +13,8 @@ use alloc::{
 use core::convert::Infallible;
 use ff::PrimeField;
 use orchard::{
-    keys::{FullViewingKey, IncomingViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
-    Address, ValuePool,
+    keys::{FullViewingKey, SpendAuthorizingKey, SpendingKey},
+    ValuePool,
 };
 use pasta_curves::pallas;
 use primitives::transaction::pq::pczt::{self as section, SignerError};
@@ -67,22 +66,11 @@ pub struct Request {
 
 /// A coin that the payment spends or creates, as the screen shows it.
 pub struct ReviewedCoin {
+    pub shielded_receiver: Option<Box<[u8; 43]>>,
     pub address: String,
     pub amount_zat: u64,
     pub memo: Option<String>,
-    /// Whether this output is the user's own. A PQ output is when it pays the same Bonsai
-    /// receiver as a PQ input that the device signs or the device's vault (see
-    /// [`Reviewed::mark_vault`]). Signing checks each such input's key
-    /// against the seed before it signs anything, so a payment that shows this wrongly
-    /// can't be signed. A shielded output is when it pays an address of the account's
-    /// viewing key. Always false for an input.
     pub mine: bool,
-    /// Whether this output is the wallet's change, which [`Review::total_zat`] leaves out. A
-    /// shielded output is when it pays an internal address of the account's viewing key. A
-    /// PQ output is when it pays the same Bonsai receiver as a PQ input at external key 0
-    /// that the device signs, since ZIP 333's initial restrictions send PQ change to key 0
-    /// of an account the payment spends from. As with [`ReviewedCoin::mine`], signing checks
-    /// that input's key against the seed first.
     pub change: bool,
 }
 
@@ -109,7 +97,6 @@ pub struct Review {
     pub outputs: Vec<ReviewedCoin>,
     pub orchard: ReviewedPool,
     pub ironwood: ReviewedPool,
-    /// The value of the outputs, less change.
     pub total_zat: u64,
     pub fee_zat: u64,
 }
@@ -151,15 +138,7 @@ impl Request {
     /// Ownership of the inputs is checked when signing.
     /// Shielded spends must disclose their viewing key and note data. The device checks
     /// commitments and signatures offline. It cannot check chain membership.
-    /// `ufvk` is the account's unified full viewing key, which the device stores. Only the
-    /// screen needs it, to mark shielded outputs to its Orchard addresses. A key for another
-    /// network marks nothing.
-    pub fn review(
-        self,
-        wallet: &[u8; 32],
-        ufvk: Option<&str>,
-        transport_capacity: usize,
-    ) -> Result<Reviewed, Error> {
+    pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
@@ -201,12 +180,6 @@ impl Request {
         let mut ironwood = ReviewedPool::default();
         let mut pending = Vec::new();
         let mut spend_fvk = None;
-        // Deriving the keys takes four Sinsemilla commitments, which a payment without
-        // shielded actions doesn't need.
-        let own = ufvk
-            .filter(|_| !shielded.orchard.is_empty() || !shielded.ironwood.is_empty())
-            .and_then(|ufvk| orchard_key(ufvk, network))
-            .map(|fvk| (fvk.to_ivk(Scope::External), fvk.to_ivk(Scope::Internal)));
         for (pool, actions, rows) in [
             (ValuePool::Orchard, shielded.orchard, &mut orchard),
             (ValuePool::Ironwood, shielded.ironwood, &mut ironwood),
@@ -245,20 +218,13 @@ impl Request {
                 {
                     continue;
                 }
-                let owns = |ivk: &IncomingViewingKey| {
-                    Option::from(Address::from_raw_address_bytes(&action.recipient))
-                        .is_some_and(|address| ivk.diversifier_index(&address).is_some())
-                };
-                let (external, change) =
-                    own.as_ref().map_or((false, false), |(external, internal)| {
-                        (owns(external), owns(internal))
-                    });
                 rows.outputs.push(ReviewedCoin {
+                    shielded_receiver: Some(Box::new(action.recipient)),
                     address: shown_address(action.user_address, action.recipient, network)?,
                     amount_zat: action.output_value.into_u64(),
                     memo,
-                    mine: external || change,
-                    change,
+                    mine: false,
+                    change: false,
                 });
             }
         }
@@ -328,6 +294,7 @@ impl Request {
         let mut inputs = Vec::new();
         for input in legacy.inputs() {
             inputs.push(ReviewedCoin {
+                shielded_receiver: None,
                 memo: None,
                 address: legacy_address(
                     TransparentAddress::from_script_from_chain(input.script_pubkey())
@@ -340,6 +307,7 @@ impl Request {
         }
         for input in pq.inputs() {
             inputs.push(ReviewedCoin {
+                shielded_receiver: None,
                 memo: None,
                 address: pq_address(input.coin().commitment()),
                 amount_zat: input.coin().value().into_u64(),
@@ -357,6 +325,7 @@ impl Request {
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
             outputs.push(ReviewedCoin {
+                shielded_receiver: None,
                 memo: None,
                 address: legacy_address(
                     TransparentAddress::from_script_pubkey(out.script_pubkey())
@@ -380,6 +349,7 @@ impl Request {
                     .map(|&(_, index)| index)
             };
             outputs.push(ReviewedCoin {
+                shielded_receiver: None,
                 memo: None,
                 address: pq_address(coin.commitment()),
                 amount_zat: coin.value().into_u64(),
@@ -418,7 +388,51 @@ impl Request {
     }
 }
 
+fn owns_legacy_output(
+    output: &transparent::pczt::Output,
+    wallet: &[u8; 32],
+    network: Network,
+    account: u32,
+    derive: &mut impl FnMut(u32, u32) -> Option<[u8; 33]>,
+) -> bool {
+    let Some(TransparentAddress::PublicKeyHash(hash)) =
+        TransparentAddress::from_script_pubkey(output.script_pubkey())
+    else {
+        return false;
+    };
+    let prefix = [44, network.coin_type(), account].map(|i| ChildIndex::hardened(i).index());
+    output.bip32_derivation().iter().any(|(key, origin)| {
+        let [purpose, coin, acct, scope, index] = origin.derivation_path().as_slice() else {
+            return false;
+        };
+        origin.seed_fingerprint() == wallet
+            && [purpose.0, coin.0, acct.0] == prefix
+            && scope.0 <= 2
+            && !index.is_hardened()
+            && hash160::hash(key) == hash
+            && derive(scope.index(), index.index()).as_ref() == Some(key)
+    })
+}
+
 impl Reviewed {
+    pub fn mark_legacy_outputs(&mut self, mut derive: impl FnMut(u32, u32) -> Option<[u8; 33]>) {
+        for (output, row) in self
+            .pczt
+            .transparent()
+            .outputs()
+            .iter()
+            .zip(&mut self.review.outputs)
+        {
+            row.mine = owns_legacy_output(
+                output,
+                &self.seed_fingerprint,
+                self.review.network,
+                self.account,
+                &mut derive,
+            );
+        }
+    }
+
     /// Marks the outputs that pay `vault` as the user's own, so a deposit into the vault
     /// shows as one even when the payment spends no PQ coin. The vault is account 0's on
     /// one network, so a request for another account or network is left alone. The amounts
@@ -553,19 +567,6 @@ impl Reviewed {
     }
 }
 
-/// The Orchard key of a unified full viewing key for `network`, which also views
-/// Ironwood. Raw Orchard addresses don't name a network, so the key must.
-fn orchard_key(ufvk: &str, network: NetworkType) -> Option<FullViewingKey> {
-    let (on, _, ufvk) = unified::Ufvk::decode(ufvk).ok()?;
-    if on != network {
-        return None;
-    }
-    ufvk.items().into_iter().find_map(|item| match item {
-        unified::Fvk::Orchard(bytes) => FullViewingKey::from_bytes(&bytes),
-        _ => None,
-    })
-}
-
 /// What the screen shows for a shielded output's address: the address the wallet gave, or
 /// else a Unified Address of `recipient` alone. The receiver check parsed the wallet's
 /// address, which trims any whitespace around it, so the screen shows that parse's encoding
@@ -620,6 +621,80 @@ fn signature_reply_bytes(parameters: ParameterSet) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_mine_requires_a_matching_output_origin_and_script() {
+        use transparent::pczt::{Bip32Derivation, Output};
+        let key = [2; 33];
+        let wallet = [7; 32];
+        let hard = 1 << 31;
+        let path = vec![hard | 44, hard | 1, hard, 2, 1234];
+        let output = |path: Option<Vec<u32>>, hash: [u8; 20]| {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&hash);
+            script.extend_from_slice(&[0x88, 0xac]);
+            let origins = path
+                .into_iter()
+                .map(|p| (key, Bip32Derivation::parse(wallet, p).unwrap()))
+                .collect();
+            Output::parse(100_000, script, None, origins, None, Default::default()).unwrap()
+        };
+        let hash = hash160::hash(&key);
+        let valid = output(Some(path.clone()), hash);
+        let never = &mut |_, _| panic!("unexpected derivation");
+        assert!(!owns_legacy_output(
+            &output(None, hash),
+            &wallet,
+            Network::Test,
+            0,
+            never
+        ));
+        assert!(!owns_legacy_output(
+            &valid,
+            &[8; 32],
+            Network::Test,
+            0,
+            never
+        ));
+        assert!(!owns_legacy_output(
+            &valid,
+            &wallet,
+            Network::Main,
+            0,
+            never
+        ));
+        assert!(!owns_legacy_output(
+            &valid,
+            &wallet,
+            Network::Test,
+            1,
+            never
+        ));
+        assert!(!owns_legacy_output(
+            &output(Some(path), [0; 20]),
+            &wallet,
+            Network::Test,
+            0,
+            never
+        ));
+        assert!(!owns_legacy_output(
+            &valid,
+            &wallet,
+            Network::Test,
+            0,
+            &mut |_, _| Some([3; 33])
+        ));
+        assert!(owns_legacy_output(
+            &valid,
+            &wallet,
+            Network::Test,
+            0,
+            &mut |scope, index| {
+                assert_eq!((scope, index), (2, 1234));
+                Some(key)
+            }
+        ));
+    }
 
     /// Text shows as itself. A memo that isn't text, or holds a character the review screen
     /// can't draw, is refused.

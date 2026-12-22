@@ -3,15 +3,13 @@ use alloc::{
     string::{String, ToString},
 };
 
-use hex;
 use serde::Serialize;
 
-use crate::vendor::{
-    address::TonAddress,
-    cell::{ArcCell, TonCellError},
-};
+use crate::vendor::cell::{ArcCell, TonCellError};
 
-use super::{traits::ParseCell, Comment};
+use super::{
+    read_custom_payload, read_forward_payload, serialize_optional_address, traits::ParseCell,
+};
 
 pub const JETTON_TRANSFER: u32 = 0xf8a7ea5;
 // pub const JETTON_TRANSFER_NOTIFICATION: u32 = 0x7362d09c;
@@ -48,7 +46,8 @@ impl ParseCell for JettonMessage {
 #[derive(Clone, Debug, Serialize)]
 pub struct JettonTransferMessage {
     pub query_id: String,
-    pub destination: String,
+    #[serde(serialize_with = "serialize_optional_address")]
+    pub destination: Option<String>,
     pub response_destination: Option<String>,
     pub amount: String,
     pub custom_payload: Option<String>,
@@ -66,31 +65,16 @@ impl ParseCell for JettonTransferMessage {
             let _op_code = parser.load_u32(32)?;
             let query_id = parser.load_u64(64)?.to_string();
             let amount = parser.load_coins()?.to_string();
-            let destination = parser.load_address()?.to_base64_url_flags(true, false);
-            let temp_address = parser.load_address()?;
-            let response_destination = if temp_address.eq(&TonAddress::null()) {
-                Some(temp_address.to_base64_url_flags(true, false))
-            } else {
-                None
-            };
-            let mut ref_index = 0;
-            let custom_payload = if parser.load_bit()? {
-                let payload = Some(hex::encode(cell.reference(ref_index)?.data.clone()));
-                ref_index += 1;
-                payload
-            } else {
-                None
-            };
+            let destination = parser
+                .load_optional_address()?
+                .map(|address| address.to_base64_url_flags(true, false));
+            let response_destination = parser
+                .load_optional_address()?
+                .map(|address| address.to_base64_url_flags(true, false));
+            let custom_payload = read_custom_payload(cell, parser)?;
+            let ref_index = usize::from(custom_payload.is_some());
             let forward_ton_amount = parser.load_coins()?.to_string();
-            let (forward_payload, comment) = if parser.load_bit()? {
-                let child = cell.reference(ref_index)?;
-                let comment = Comment::parse(child);
-
-                let payload = Some(hex::encode(child.data.clone()));
-                (payload, comment.ok())
-            } else {
-                (None, None)
-            };
+            let (forward_payload, comment) = read_forward_payload(cell, parser, ref_index)?;
 
             Ok(Self {
                 query_id,
@@ -177,12 +161,9 @@ mod tests {
         assert_eq!(parsed.amount, "42");
         assert_eq!(
             parsed.destination,
-            test_address(1).to_base64_url_flags(true, false)
+            Some(test_address(1).to_base64_url_flags(true, false))
         );
-        assert_eq!(
-            parsed.response_destination,
-            Some(TonAddress::null().to_base64_url_flags(true, false))
-        );
+        assert_eq!(parsed.response_destination, None);
         assert_eq!(
             parsed.custom_payload,
             Some(hex::encode(custom_payload.data.clone()))
@@ -203,7 +184,10 @@ mod tests {
         let cell = build_jetton_transfer_cell(&response_destination, None, None, 0)?;
 
         let parsed = JettonTransferMessage::parse(&cell)?;
-        assert_eq!(parsed.response_destination, None);
+        assert_eq!(
+            parsed.response_destination,
+            Some(response_destination.to_base64_url_flags(true, false))
+        );
         assert_eq!(parsed.custom_payload, None);
         assert_eq!(parsed.forward_ton_amount, "0");
         assert_eq!(parsed.forward_payload, None);

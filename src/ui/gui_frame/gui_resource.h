@@ -86,7 +86,6 @@ LV_IMG_DECLARE(imgAboutIcon);
 LV_IMG_DECLARE(imgNetwork);
 LV_IMG_DECLARE(imgTwitter);
 LV_IMG_DECLARE(imgTelegram);
-LV_IMG_DECLARE(imgDiscord);
 LV_IMG_DECLARE(imgWipeDevice);
 LV_IMG_DECLARE(imgQrcode36px);
 LV_IMG_DECLARE(imgQrcodeMask);

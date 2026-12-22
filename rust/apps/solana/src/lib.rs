@@ -182,6 +182,11 @@ pub fn validate_derivation_path(path: &str) -> errors::Result<String> {
         .unwrap_or("")
         .split('/')
         .collect::<Vec<_>>();
+    if !components.starts_with(&["44'", "501'"]) {
+        return Err(errors::SolanaError::InvalidData(
+            "expected a Solana derivation path".to_string(),
+        ));
+    }
     if components.len() > MAX_DERIVATION_PATH_DEPTH {
         return Err(errors::SolanaError::InvalidData(
             "Solana derivation path exceeds maximum depth of 5".to_string(),
@@ -206,7 +211,8 @@ pub fn validate_derivation_path(path: &str) -> errors::Result<String> {
 }
 
 pub fn sign(message: Vec<u8>, hd_path: &String, seed: &[u8]) -> errors::Result<[u8; 64]> {
-    keystore::algorithms::ed25519::slip10_ed25519::sign_message_by_seed(seed, hd_path, &message)
+    let path = validate_derivation_path(hd_path)?;
+    keystore::algorithms::ed25519::slip10_ed25519::sign_message_by_seed(seed, &path, &message)
         .map_err(|e| errors::SolanaError::KeystoreError(format!("sign failed {:?}", e.to_string())))
 }
 
@@ -230,14 +236,15 @@ mod tests {
             "m/44'/501'/1000'/1'",
             "m/44'/501'/0'/0'/0'",
             "m/44'/501'/2147483647'",
-            "m/44'/60'/0'",
-            "m/501'/0'",
-            "m/0'",
         ] {
             assert!(validate_derivation_path(path).is_ok(), "{path}");
         }
         for path in [
             "",
+            "m/44'/60'/0'",
+            "m/501'/0'",
+            "m/0'",
+            "m/44'/148'/0'",
             "m/",
             "m/44'/501",
             "m/44/501'",
@@ -252,12 +259,11 @@ mod tests {
 
     #[test]
     fn bounds_derivation_path_depth_and_length() {
-        let deepest = "2147483647'/2147483647'/2147483647'/2147483647'/2147483647'";
-        assert_eq!(deepest.len() + 2, MAX_DERIVATION_PATH_LEN);
+        let deepest = "44'/501'/2147483647'/2147483647'/2147483647'";
         assert!(validate_derivation_path(deepest).is_ok());
         assert!(validate_derivation_path(&format!("m/{deepest}")).is_ok());
-        assert!(validate_derivation_path("m/0'/0'/0'/0'/0'/0'").is_err());
-        assert!(validate_derivation_path("0'/0'/0'/0'/0'/0'").is_err());
+        assert!(validate_derivation_path("m/44'/501'/0'/0'/0'/0'").is_err());
+        assert!(validate_derivation_path("44'/501'/0'/0'/0'/0'").is_err());
         assert!(validate_derivation_path(&format!("m/{}'", "0".repeat(1000))).is_err());
         assert!(validate_derivation_path(&format!("{}'", "0".repeat(1000))).is_err());
     }

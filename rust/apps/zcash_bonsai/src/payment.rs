@@ -415,6 +415,8 @@ fn owns_legacy_output(
 }
 
 impl Reviewed {
+    /// Marks each legacy output that pays the account's own key as the user's. One at an
+    /// internal key, or back at the address of an input, is also change and leaves the total.
     pub fn mark_legacy_outputs(&mut self, mut derive: impl FnMut(u32, u32) -> Option<[u8; 33]>) {
         for (output, row) in self
             .pczt
@@ -423,13 +425,24 @@ impl Reviewed {
             .iter()
             .zip(&mut self.review.outputs)
         {
+            // An owned output's own key is the last one derived, so this ends as its scope.
+            let mut key_scope = 0;
             row.mine = owns_legacy_output(
                 output,
                 &self.seed_fingerprint,
                 self.review.network,
                 self.account,
-                &mut derive,
+                &mut |scope, index| {
+                    key_scope = scope;
+                    derive(scope, index)
+                },
             );
+            let mut inputs = self.review.inputs.iter();
+            let change = key_scope == 1 || inputs.any(|input| input.address == row.address);
+            if row.mine && change && !row.change {
+                row.change = true;
+                self.review.total_zat -= row.amount_zat;
+            }
         }
     }
 

@@ -2803,4 +2803,50 @@ mod tests {
         ]);
         assert_eq!(expected_detail, parsed_detail);
     }
+
+    #[test]
+    fn test_parse_transaction_14() {
+        // ComputeBudget with an extra account + System.CreateAccount + System.InitializeNonceAccount
+        // https://solscan.io/tx/5oxpHVyrQYT1GgXptB995yWBW3t42ePRzd7N6KSwtFjq1uyTrVSjV42TyjjYTDsavY2JERq9rFjqD8xCqMrJYh9J
+        let data = "8002000507e36ebe7143854588a79c858612e25bf2cb155895a6c080c418b08a39f71c06cd71a4f0fd517c6667b38b0919d5f9adaedc447c97e1b14cdd2969c22e366424aa0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000000af1c3432188ca3a635135a13a18951acebd29e6ac2daea60bf25c875c400bf3000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea940000006a7d517192c5c51218cc94c3d4af17f58daee089ba1fd44e3dbd98a00000000d1e76829fcfe78dd2983f6ad454279352e76bb0bcbd7a31dbf48ee40ce48e18603020103050250c30000040200013400000000302c0800000000005000000000000000000000000000000000000000000000000000000000000000000000000000000004030105062406000000e36ebe7143854588a79c858612e25bf2cb155895a6c080c418b08a39f71c06cd00";
+        let transaction = Vec::from_hex(data).unwrap();
+        let parsed = ParsedSolanaTx::build(&transaction).unwrap();
+        crate::message_json::tests::assert_json_roundtrip(&transaction, &parsed.detail);
+        match parsed.overview {
+            SolanaOverview::General(overview) => {
+                let overview = overview.first().unwrap();
+                assert_eq!("ComputeBudget", overview.program);
+                assert_eq!("SetComputeUnitLimit", overview.method);
+            }
+            _ => panic!("expected the general overview"),
+        };
+        let parsed_detail: Value =
+            serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
+                .unwrap();
+        let expected_detail = json!([
+            {
+                "program": "ComputeBudget",
+                "method": "SetComputeUnitLimit",
+                "compute_unit_limit": "50000"
+            },
+            {
+                "program": "System",
+                "method": "CreateAccount",
+                "funding_account": "GJoVQvy3y911G8zWX27T2m292EiieMVD8cHpr8xYiTPr",
+                "new_account": "8ecwoQ2ELnzZg5nEfjfP76yB5M22UTCftGhAdrs5ZxUH",
+                "amount": "535600",
+                "space": "80",
+                "owner": "11111111111111111111111111111111"
+            },
+            {
+                "program": "System",
+                "method": "InitializeNonceAccount",
+                "nonce_account": "8ecwoQ2ELnzZg5nEfjfP76yB5M22UTCftGhAdrs5ZxUH",
+                "sysvar_recent_blockhashes": "SysvarRecentB1ockHashes11111111111111111111",
+                "sysvar_rent": "SysvarRent111111111111111111111111111111111",
+                "nonce_authority_pubkey": "GJoVQvy3y911G8zWX27T2m292EiieMVD8cHpr8xYiTPr"
+            }
+        ]);
+        assert_eq!(expected_detail, parsed_detail);
+    }
 }

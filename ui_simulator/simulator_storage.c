@@ -263,16 +263,35 @@ void InsertJsonU8Array(cJSON *root, const uint8_t *data, uint8_t len, char *key)
     cJSON_AddItemToObject(root, key, array);
 }
 
+/// Reads exactly `len` bytes of `key` into `data`, zero-filling what the file does not
+/// supply.
+///
+/// The length bounds what is written; it is not a promise about the file. The JSON is
+/// on-disk state, so an array of some other length is a thing that happens rather than a
+/// thing that cannot. A longer one used to be written past the end of the caller's
+/// buffer – the shortest path to that was `ReadCurrentAccountInfo`, whose `AccountInfo_t`
+/// lands in a 32-byte stack buffer – and a shorter one left the remainder at whatever the
+/// stack already held, which the `param` read then reinterprets as `AccountInfo_t`
+/// fields. A null root, which is how an unparseable file arrives here, reads as zeros for
+/// the same reason.
+///
+/// The lossy case is reported, but an absent or empty array is not: that is the ordinary
+/// "nothing stored yet" rather than a sign of corruption.
 void GetJsonArrayData(cJSON *root, uint8_t *data, uint8_t len, char *key)
 {
     cJSON *item = cJSON_GetObjectItem(root, key);
-    if (item == NULL) {
-        return;
+    int size = item == NULL ? 0 : cJSON_GetArraySize(item);
+    if (size > len) {
+        printf("%s holds %d bytes, truncating to %u\n", key, size, len);
+        size = len;
+    } else if (size > 0 && size < len) {
+        printf("%s holds %d of %u bytes, zero-filling the rest\n", key, size, len);
     }
-    for (int i = 0; i < cJSON_GetArraySize(item); i++) {
+    for (int i = 0; i < size; i++) {
         cJSON *item2 = cJSON_GetArrayItem(item, i);
         data[i] = item2->valueint;
     }
+    memset(data + size, 0, len - size);
 }
 
 static int32_t WriteSimulatorAccountSecretJson(uint8_t accountIndex, cJSON *rootJson)
@@ -349,15 +368,32 @@ static int32_t DeriveSimulatorAccountSubkey(
     return ret;
 }
 
+/// Replaces the `key` array with exactly the `len` bytes of `data`.
+///
+/// Bounded for the same reason as [`GetJsonArrayData`], in the other direction: an array
+/// in the file longer than `len` used to be filled by reading past the end of `data`. A
+/// surplus is deleted and a shortfall appended, so the file holds what the caller passed
+/// rather than that overlaid on whatever was there before.
 void ModifyJsonArrayData(cJSON *root, uint8_t *data, uint8_t len, char *key)
 {
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item == NULL) {
-        return InsertJsonU8Array(root, data, len, key);
-    }
-    printf("cJSON_GetArraySize(item) = %d\n", cJSON_GetArraySize(item));
-    for (int i = 0; i < cJSON_GetArraySize(item); i++) {
-        cJSON_ReplaceItemInArray(item, i, cJSON_CreateNumber(data[i]));
+        InsertJsonU8Array(root, data, len, key);
+    } else {
+        int size = cJSON_GetArraySize(item);
+        if (size > len) {
+            printf("%s holds %d bytes, replacing it with %u\n", key, size, len);
+        }
+        for (int i = size; i > len; i--) {
+            cJSON_DeleteItemFromArray(item, i - 1);
+        }
+        for (int i = 0; i < len; i++) {
+            if (i < size) {
+                cJSON_ReplaceItemInArray(item, i, cJSON_CreateNumber(data[i]));
+            } else {
+                cJSON_AddItemToArray(item, cJSON_CreateNumber(data[i]));
+            }
+        }
     }
 }
 

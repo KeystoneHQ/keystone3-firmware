@@ -2700,6 +2700,37 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_transaction_12_1() {
+        // Stake: DelegateStake without sysvars https://solscan.io/tx/537H6TqYQjUa3o4Sa2YAWsAeb9eZXKfiw7FqBh1sFRT5wH6fPSoh7HfhnWbCYThhGG7PdhXA1queZJ41dpUx5trC
+        let data = "010002040e7d1ec6c83ebdc51a5aa3c5d862433fd12243f1b1d9767d7d1e6f9a2a49bfe84f7ced1d9b0bf1657b5ba28ae4fec81ce8dbcfe17eb9a14aac501469bb60beee06a1d8179137542a983437bdfe2a7ab2557f535c8a78722b68a49dc000000000686f2e8ac6f3f95673139750fa1dae73782d6e0860d2ce30bc3bcb9f1a1ddeaeea2c3597e43b2ea6b6a76180d2ef38c30b3e836e292b0f26a4ae9e05f8b59b5f0102030103000402000000";
+        let transaction = Vec::from_hex(data).unwrap();
+        let parsed = ParsedSolanaTx::build(&transaction).unwrap();
+        crate::message_json::tests::assert_json_roundtrip(&transaction, &parsed.detail);
+        match parsed.overview {
+            SolanaOverview::General(overview) => {
+                let overview = overview.first().unwrap();
+                assert_eq!("Stake", overview.program);
+                assert_eq!("DelegateStake", overview.method);
+            }
+            _ => panic!("expected the general overview"),
+        };
+        let parsed_detail: Value =
+            serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
+                .unwrap();
+        let expected_detail = json!([{
+            "program": "Stake",
+            "method": "DelegateStake",
+            "stake_account": "6MHhDzUDUZazbf3jPYieiGQXLhiBeDEQ1ifEgGRyE7QR",
+            "vote_account": "82fjMo3HGJMpsG1pZPZjqtmcMvoH7oyuqmP4UNdbqqvD",
+            "sysvar_clock": "",
+            "sysvar_stake_history": "",
+            "config_account": "",
+            "stake_authority_pubkey": "yZN9wSWXABHYEWR1fwALjPvWeVbzNCjX1dizJitAAtX"
+        }]);
+        assert_eq!(expected_detail, parsed_detail);
+    }
+
+    #[test]
     fn standalone_withdrawal_shows_recipient_and_authority_separately() {
         use crate::solana_lib::spl::token::instruction::TokenInstruction;
 

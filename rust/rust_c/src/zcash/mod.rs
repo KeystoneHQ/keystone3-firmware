@@ -1537,6 +1537,7 @@ mod tests {
             "1 ZEC".to_string(),
             "0.0001 ZEC".to_string(),
             false,
+            false,
         )
     }
 

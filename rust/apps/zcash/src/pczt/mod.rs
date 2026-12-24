@@ -96,6 +96,12 @@ fn branch_rules(pczt: &Pczt) -> BranchId {
     BranchId::try_from(*pczt.global().consensus_branch_id()).unwrap_or(BranchId::Nu8)
 }
 
+/// Whether a PCZT names a branch ID this build doesn't know, which the review screen
+/// tells the user about. See [`branch_rules`] for how it is checked.
+fn has_unknown_upgrade(pczt: &Pczt) -> bool {
+    BranchId::try_from(*pczt.global().consensus_branch_id()).is_err()
+}
+
 /// Refuses an empty Orchard or Ironwood bundle with a nonzero balance, and a
 /// transaction that adds value to the Orchard pool from NU6.3 (ZIP 2006).
 /// Ironwood deposits stay allowed.

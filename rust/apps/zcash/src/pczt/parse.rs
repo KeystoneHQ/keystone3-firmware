@@ -383,6 +383,7 @@ fn assemble_parsed_pczt(
         total_transfer_value,
         fee_value,
         has_sapling,
+        super::has_unknown_upgrade(pczt),
     ))
 }
 #[cfg(feature = "multi_coins")]
@@ -423,6 +424,7 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
         total_transfer_value,
         fee_value,
         has_sapling,
+        super::has_unknown_upgrade(pczt),
     ))
 }
 

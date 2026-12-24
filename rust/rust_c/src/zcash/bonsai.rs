@@ -136,6 +136,7 @@ pub(super) fn display(
             String::new(),
             String::new(),
             false,
+            false,
         ));
         display.bonsai_network = convert_c_char(network_name(request.network).into());
         display.bonsai_keys = convert_c_char(format!(
@@ -225,6 +226,7 @@ fn display_payment(review: &Review, mainnet_ufvk: &str) -> Result<DisplayPczt, Z
         zec(total),
         zec(review.fee_zat),
         false,
+        review.unknown_upgrade,
     ));
     display.bonsai_network = convert_c_char(network_name(review.network).into());
     Ok(display)
@@ -349,12 +351,15 @@ const MAX_HEIGHT: usize = 8191;
 const LINE: usize = 30;
 /// The width that the review wraps an address, memo or item value at.
 const ROW_WIDTH: usize = 360;
+/// The unknown upgrade notice and the gap below it, at the six lines its longest translation
+/// wraps to.
+const NOTICE: usize = 92 + 6 * LINE + 16;
 
 /// An upper bound on the height of `review` in pixels, as `GuiZcashOverviewWithDataAndHeight`
 /// lays it out in any interface language. The network, amount and fee items are 62 px each,
 /// plus their value's lines when it wraps under the title, and 16 px apart. Each pool's
 /// section follows. An output's row wraps its address and then its memo, and a shielded
-/// input's shows `<shielded>` on one line.
+/// input's shows `<shielded>` on one line. An unknown upgrade puts its notice on top.
 fn height(review: &Review) -> usize {
     let items: usize = [
         network_name(review.network).into(),
@@ -373,7 +378,9 @@ fn height(review: &Review) -> usize {
         let inputs = pool.inputs.iter().map(|_| 1);
         section(inputs.chain(pool.outputs.iter().map(output)))
     };
-    items
+    let notice = if review.unknown_upgrade { NOTICE } else { 0 };
+    notice
+        + items
         + section(transparent.chain(review.outputs.iter().map(output)))
         + shielded(&review.orchard)
         + shielded(&review.ironwood)
@@ -739,11 +746,13 @@ mod tests {
             },
             total_zat: 1_600_000,
             fee_zat: 10_000,
+            unknown_upgrade: true,
         };
         let display = display_payment(&review, &key).unwrap();
         unsafe {
             assert_eq!(recover_c_char(display.bonsai_network), "Mainnet");
             assert_eq!(recover_c_char(display.total_transfer_value), "0.008 ZEC");
+            assert!(display.unknown_upgrade);
             let outputs = &*(*display.ironwood).to;
             assert_eq!(outputs.size, 2);
             let change = &*outputs.data;
@@ -791,10 +800,14 @@ mod tests {
                 outputs: ironwood,
             },
             fee_zat: 10_000,
+            unknown_upgrade: false,
         };
         let coins = |count| (0..count).map(|_| coin(None)).collect();
         assert!(height(&review(coins(33), vec![])) <= MAX_HEIGHT);
         assert!(height(&review(coins(34), vec![])) > MAX_HEIGHT);
+        let mut with_notice = review(coins(33), vec![]);
+        with_notice.unknown_upgrade = true;
+        assert!(height(&with_notice) > MAX_HEIGHT);
         assert_eq!(lines("a\n\rb\n"), 4);
         let memo = |text: String| review(vec![], vec![coin(Some(text))]);
         assert!(height(&memo("a ".repeat(256))) <= MAX_HEIGHT);

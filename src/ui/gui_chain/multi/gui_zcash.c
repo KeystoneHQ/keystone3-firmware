@@ -97,6 +97,10 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->unknown_upgrade) {
+        last_view = CreateTitledNoticeCard(container, _("zcash_unknown_upgrade_title"), _("zcash_unknown_upgrade_notice"), 408);
+    }
+
     if (data->bonsai_network != NULL) {
         last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
     }

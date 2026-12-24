@@ -520,7 +520,7 @@ impl BatchMigrationSummary {
     }
 
     /// Builds the display model for the compact migration review.
-    fn to_parsed_pczt(&self) -> ParsedPczt {
+    fn to_parsed_pczt(&self, unknown_upgrade: bool) -> ParsedPczt {
         debug_assert!(!self.transfers.is_empty());
 
         let orchard = ParsedOrchard::new(
@@ -567,6 +567,7 @@ impl BatchMigrationSummary {
             pczt::parse::format_zec_value(self.total_output as f64),
             pczt::parse::format_zec_value(self.total_fee as f64),
             false,
+            unknown_upgrade,
         )
     }
 }
@@ -646,13 +647,16 @@ fn compact_batch_migration_review(items: Vec<ParsedBatchItem>) -> Vec<ParsedPczt
         }
     }
 
+    let unknown_upgrade = items
+        .iter()
+        .any(|item| item.migration.is_some() && item.parsed.get_unknown_upgrade());
     let mut compact = Vec::with_capacity(items.len() - migration_count + 1);
     for item in items {
         if item.migration.is_none() {
             compact.push(item.parsed);
         }
     }
-    compact.push(summary.to_parsed_pczt());
+    compact.push(summary.to_parsed_pczt(unknown_upgrade));
     compact
 }
 
@@ -937,8 +941,13 @@ mod legacy_tests {
                     0,
                 )
                 .expect("the payment should pass the check");
-                parse_pczt_multi_coins(&MainNetwork, &checked, &sample.seed_fingerprint)
-                    .expect("the payment should parse");
+                let parsed =
+                    parse_pczt_multi_coins(&MainNetwork, &checked, &sample.seed_fingerprint)
+                        .expect("the payment should parse");
+                assert_eq!(
+                    parsed.get_unknown_upgrade(),
+                    BranchId::try_from(branch_id).is_err()
+                );
                 let signed = sign_pczt(&checked, &sample.seed).expect("the payment should sign");
                 let signed = Pczt::parse(&signed).unwrap();
                 assert_eq!(*signed.global().consensus_branch_id(), branch_id);
@@ -2694,13 +2703,14 @@ mod tests {
                     0,
                 )
                 .expect("the payment should pass the check");
-                parse_pczt_cypherpunk(
+                let parsed = parse_pczt_cypherpunk(
                     &network,
                     &checked,
                     &sample.ufvk_text,
                     &sample.seed_fingerprint,
                 )
                 .expect("the payment should parse");
+                assert_eq!(parsed.get_unknown_upgrade(), branch_id != nu8);
                 let signed = sign_checked_pczt(
                     &network,
                     &checked,
@@ -3139,7 +3149,7 @@ mod tests {
             }
         );
 
-        let parsed = summary.to_parsed_pczt();
+        let parsed = summary.to_parsed_pczt(false);
         assert_eq!(parsed.get_total_transfer_value(), "0.0099 ZEC");
         assert_eq!(parsed.get_fee_value(), "0.0002 ZEC");
         assert_eq!(
@@ -3184,11 +3194,13 @@ mod tests {
 
     #[test]
     fn test_batch_migration_summary_aggregates_all_migration_only_batch() {
-        let samples = [
+        let mut samples = [
             pczt::test_support::sample_migration_pczt(),
             pczt::test_support::sample_migration_pczt(),
             pczt::test_support::sample_migration_pczt(),
         ];
+        // One transfer on an unknown upgrade marks the page that stands for all three.
+        samples[1].bytes = pczt::test_support::with_branch_id(&samples[1].bytes, UNKNOWN_BRANCH_ID);
         let checked = samples
             .iter()
             .map(|sample| {
@@ -3212,6 +3224,7 @@ mod tests {
 
         assert_eq!(parsed.len(), 1);
         let summary = &parsed[0];
+        assert!(summary.get_unknown_upgrade());
         assert_eq!(summary.get_total_transfer_value(), "0.0297 ZEC");
         assert_eq!(summary.get_fee_value(), "0.0006 ZEC");
         let inputs = summary.get_orchard().unwrap().get_from();
@@ -3271,6 +3284,7 @@ mod tests {
 
             assert_eq!(parsed.len(), 2);
             let summary = &parsed[1];
+            assert!(!summary.get_unknown_upgrade());
             assert_eq!(summary.get_ironwood().unwrap().get_to().len(), 2);
             assert_eq!(summary.get_total_transfer_value(), "0.0198 ZEC");
             assert_eq!(summary.get_fee_value(), "0.0004 ZEC");
@@ -3568,6 +3582,7 @@ mod tests {
                 "0.0099 ZEC".to_string(),
                 "0.0002 ZEC".to_string(),
                 has_sapling,
+                false,
             )
         };
 

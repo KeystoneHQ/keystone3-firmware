@@ -742,7 +742,13 @@ fn replace_branch(envelope: &[u8], branch: u32) -> Vec<u8> {
 fn reviews_signs_and_rechecks_the_exact_v7_branch() {
     let mut req = payment();
     let id = 0x12345678;
+    let unknown_upgrade = |req: &Request| {
+        let reviewed = req.clone().review(&wallet(), REPLY_CAPACITY).unwrap();
+        reviewed.review().unknown_upgrade
+    };
+    assert!(!unknown_upgrade(&req));
     req.envelope = replace_branch(&req.envelope, id);
+    assert!(unknown_upgrade(&req));
     assert!(Pczt::parse_on_device(&req.envelope, NetworkType::Test).is_err());
     let reply = sign(&req, REPLY_CAPACITY).unwrap();
     let signed = Pczt::parse_on_device_with_branch(

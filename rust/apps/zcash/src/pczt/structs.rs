@@ -7,7 +7,8 @@ impl_public_struct!(ParsedPczt {
     ironwood: Option<ParsedOrchard>,
     total_transfer_value: String,
     fee_value: String,
-    has_sapling: bool
+    has_sapling: bool,
+    unknown_upgrade: bool
 });
 
 impl_public_struct!(ParsedTransparent {
@@ -71,6 +72,7 @@ mod tests {
             None,
             "1.0 ZEC".to_string(),
             "0.0001 ZEC".to_string(),
+            false,
             false,
         );
         assert!(pczt.get_transparent().is_none());
@@ -227,6 +229,7 @@ mod tests {
             "0.5 ZEC".to_string(),
             "0.1 ZEC".to_string(),
             false,
+            false,
         );
         assert!(pczt.get_transparent().is_some());
         assert!(pczt.get_orchard().is_some());
@@ -243,6 +246,7 @@ mod tests {
             "5.0 ZEC".to_string(),
             "0.001 ZEC".to_string(),
             true,
+            false,
         );
         assert!(pczt.get_has_sapling());
         assert!(pczt.get_transparent().is_none());
@@ -419,7 +423,15 @@ mod tests {
 
     #[test]
     fn test_parsed_pczt_empty_values() {
-        let pczt = ParsedPczt::new(None, None, None, "".to_string(), "".to_string(), false);
+        let pczt = ParsedPczt::new(
+            None,
+            None,
+            None,
+            "".to_string(),
+            "".to_string(),
+            false,
+            false,
+        );
         assert_eq!(pczt.get_total_transfer_value(), "");
         assert_eq!(pczt.get_fee_value(), "");
     }
@@ -534,6 +546,7 @@ mod tests {
             "6.0 ZEC".to_string(),
             "0.1 ZEC".to_string(),
             true,
+            false,
         );
 
         assert!(pczt.get_transparent().is_some());
@@ -568,6 +581,7 @@ mod tests {
             "1.0 ZEC".to_string(),
             "0.0001 ZEC".to_string(),
             false,
+            false,
         );
         assert!(pczt.get_transparent().is_some());
         assert!(pczt.get_orchard().is_none());
@@ -591,6 +605,7 @@ mod tests {
             None,
             "2.0 ZEC".to_string(),
             "0.0001 ZEC".to_string(),
+            false,
             false,
         );
         assert!(pczt.get_transparent().is_none());

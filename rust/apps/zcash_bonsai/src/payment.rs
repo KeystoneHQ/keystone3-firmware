@@ -105,6 +105,8 @@ pub struct Review {
     pub ironwood: ReviewedPool,
     pub total_zat: u64,
     pub fee_zat: u64,
+    /// Whether the payment names a branch ID this build doesn't know.
+    pub unknown_upgrade: bool,
 }
 
 /// A checked request waiting for the user's approval. It holds everything signing needs
@@ -391,6 +393,7 @@ impl Request {
             ironwood,
             total_zat,
             fee_zat: pczt.fee().map_err(|_| Error::Envelope)?.into_u64(),
+            unknown_upgrade: BranchId::try_from(pczt.transaction_branch().raw()).is_err(),
         };
         Ok(Reviewed {
             pczt,

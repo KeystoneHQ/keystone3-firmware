@@ -389,6 +389,26 @@ UREncodeResult *GuiGetPetraData(void)
     return urEncode;
 }
 
+UREncodeResult *GuiGetNearWalletData(void)
+{
+    uint8_t mfp[4] = {0};
+    GetMasterFingerPrint(mfp);
+    ExtendedPublicKey keys[10];
+    PtrT_CSliceFFI_ExtendedPublicKey publicKeys = SRAM_MALLOC(sizeof(CSliceFFI_ExtendedPublicKey));
+    publicKeys->data = keys;
+    publicKeys->size = 10;
+    for (uint8_t i = 0; i < 10; i++) {
+        keys[i].path = SRAM_MALLOC(BUFFER_SIZE_32);
+        snprintf_s(keys[i].path, BUFFER_SIZE_32, "m/44'/397'/%u'", i);
+        keys[i].xpub = GetCurrentAccountPublicKey(XPUB_TYPE_NEAR_0 + i);
+    }
+    UREncodeResult *urEncode = generate_common_crypto_multi_accounts_ur(mfp, sizeof(mfp), publicKeys, "NEAR");
+    CHECK_CHAIN_PRINT(urEncode);
+    FreeAllocatedPaths(keys, 0, publicKeys->size);
+    SRAM_FREE(publicKeys);
+    return urEncode;
+}
+
 UREncodeResult *GuiGetADADataByIndex(char *walletName)
 {
     uint32_t index = GetConnectWalletAccountIndex(walletName);

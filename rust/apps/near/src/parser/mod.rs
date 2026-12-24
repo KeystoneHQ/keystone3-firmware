@@ -5,20 +5,41 @@ mod transaction;
 pub mod utils;
 
 use crate::errors::{NearError, Result};
-use crate::parser::overview::{NearTxOverview, NearTxOverviewGeneral, NearTxOverviewTransfer};
-use crate::parser::structs::{NearTxDisplayType, ParsedNearTx};
+use crate::parser::overview::{
+    NearTxOverview, NearTxOverviewFallback, NearTxOverviewGeneral, NearTxOverviewTransfer,
+};
+use crate::parser::structs::{NearTxDisplayType, NearTxReview, ParsedNearTx};
 use crate::parser::transaction::{Action, Normalizer, Transaction};
-use crate::parser::utils::format_amount;
+use crate::parser::utils::{format_amount, format_gas};
 use crate::parser::utils::Merge;
 use alloc::format;
 use alloc::string::{String, ToString};
 
 use alloc::vec::Vec;
 use borsh::BorshDeserialize;
+use cryptoxide::hashing::sha256;
+use hex;
 use serde_json;
 use serde_json::{json, Value};
 
 impl ParsedNearTx {
+    pub fn hash_fallback(data: &Vec<u8>) -> Self {
+        let raw_hash = hex::encode(sha256(data));
+        Self {
+            display_type: NearTxDisplayType::HashFallback,
+            overview: NearTxOverview::HashFallback(NearTxOverviewFallback {
+                raw_hash: raw_hash.clone(),
+            }),
+            detail: format!("[{{\"Raw Hash\":\"{}\"}}]", raw_hash),
+            network: "Near Mainnet".to_string(),
+            review: NearTxReview {
+                action_type: "Unknown".to_string(),
+                raw_hash: Some(raw_hash),
+                ..NearTxReview::default()
+            },
+        }
+    }
+
     pub fn build(data: &Vec<u8>) -> Result<Self> {
         let tx = Transaction::try_from_slice(data).map_err(|err| {
             NearError::ParseTxError(format!("borsh deserialize failed {:?}", err.to_string()))
@@ -27,11 +48,53 @@ impl ParsedNearTx {
         let parsed_overview = Self::build_overview(&display_type, &tx)?;
         let parsed_detail = Self::build_detail(&tx)?;
         Ok(Self {
-            display_type,
+            display_type: display_type.clone(),
             overview: parsed_overview,
             detail: parsed_detail,
             network: "Near Mainnet".to_string(),
+            review: Self::build_review(&display_type, &tx),
         })
+    }
+
+    fn build_review(display_type: &NearTxDisplayType, tx: &Transaction) -> NearTxReview {
+        let mut review = NearTxReview {
+            signer: tx.signer_id.to_string(),
+            receiver: tx.receiver_id.to_string(),
+            action_type: display_type.to_string(),
+            ..NearTxReview::default()
+        };
+        if tx.actions.len() == 1 {
+            match &tx.actions[0] {
+                Action::Transfer(action) => {
+                    review.action_type = "Transfer".to_string();
+                    review.amount = Some(format_amount(action.deposit));
+                }
+                Action::FunctionCall(action) => {
+                    review.action_type = "Function Call".to_string();
+                    review.method = Some(action.method_name.clone());
+                    review.deposit = Some(format_amount(action.deposit));
+                    review.gas = Some(format_gas(action.gas));
+                    if action.deposit > 0 {
+                        review.amount = Some(format_amount(action.deposit));
+                    }
+                }
+                Action::Stake(action) => {
+                    review.action_type = "Stake".to_string();
+                    review.amount = Some(format_amount(action.stake));
+                }
+                other => {
+                    review.action_type = other.normalize();
+                }
+            }
+        } else {
+            review.action_type = tx
+                .actions
+                .iter()
+                .map(|action| action.normalize())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        review
     }
 
     fn detect_display_type(tx: &Transaction) -> NearTxDisplayType {
@@ -62,6 +125,9 @@ impl ParsedNearTx {
         match display_type {
             NearTxDisplayType::Transfer => Self::build_transfer_overview(tx),
             NearTxDisplayType::General => Self::build_general_overview(tx),
+            NearTxDisplayType::HashFallback => Err(NearError::ParseTxError(
+                "hash fallback has no transaction overview".to_string(),
+            )),
         }
     }
 
@@ -129,7 +195,7 @@ mod tests {
             },
             {
                 "Action": "Function Call",
-                "Deposit Value": "1 Yocto",
+                "Deposit Value": "0.000000000000000000000001 NEAR",
                 "Method": "ft_transfer",
                 "Prepaid Gas": "30 TGas"
             }
@@ -184,7 +250,7 @@ mod tests {
                     overview.to
                 );
                 assert_eq!("Transfer".to_string(), overview.main_action);
-                assert_eq!("123 Yocto", overview.value);
+                assert_eq!("0.000000000000000000000123 NEAR", overview.value);
             }
             _ => panic!("error overview type"),
         };
@@ -196,7 +262,7 @@ mod tests {
             },
             {
                 "Action": "Transfer",
-                "Value": "123 Yocto"
+                "Value": "0.000000000000000000000123 NEAR"
             }
         ]);
         assert_eq!(expected_detail, parsed_detail);
@@ -269,25 +335,25 @@ mod tests {
             },
             {
                 "Action": "Function Call",
-                "Deposit Value": "1000000 Yocto",
+                "Deposit Value": "0.000000000000000001 NEAR",
                 "Method": "qqq",
                 "Prepaid Gas": "0.000000001 TGas"
             },
             {
                 "Action": "Transfer",
-                "Value": "123 Yocto"
+                "Value": "0.000000000000000000000123 NEAR"
             },
             {
                 "Action": "Stake",
                 "Public Key": "ed25519:4LGE55cdv7DRfErMovJY3Hm6jQrzRFyGfGpAW9vnb8Sz",
-                "Stake Amount": "1000000 Yocto"
+                "Stake Amount": "0.000000000000000001 NEAR"
             },
             {
                 "Action": "Add Key",
                 "Public Key": "ed25519:4LGE55cdv7DRfErMovJY3Hm6jQrzRFyGfGpAW9vnb8Sz",
                 "Access Key Permission": "FunctionCall",
                 "Access Key Receiver ID": "zzz",
-                "Access Key Allowance": "0 Yocto",
+                "Access Key Allowance": "0 NEAR",
                 "Access Key Nonce": 0,
                 "Access Key Method Names": ["www"]
             },
@@ -406,7 +472,7 @@ mod tests {
         let parsed_detail: Value = serde_json::from_str(parsed.detail.as_str()).unwrap();
         let expected_detail = json!( [
             {"From":"31824fbf2435fb1eca4dfc39774183cb25f13b10352d5d5327616b59c35eae9f","To":"31824fbf2435fb1eca4dfc39774183cb25f13b10352d5d5327616b59c35eae9f"},
-            {"Access Key Allowance":"0 Yocto", "Access Key Permission": "FunctionCall","Access Key Method Names":[],"Access Key Nonce": 0,"Access Key Receiver ID":"asset-manager.orderly-network.near","Action":"Add Key","Public Key":"ed25519:Dfj6EUNikNmNVxKCRxdq9GDVpEJJNaU3pEzmNVZZ6uTi"}]);
+            {"Access Key Allowance":"0 NEAR", "Access Key Permission": "FunctionCall","Access Key Method Names":[],"Access Key Nonce": 0,"Access Key Receiver ID":"asset-manager.orderly-network.near","Action":"Add Key","Public Key":"ed25519:Dfj6EUNikNmNVxKCRxdq9GDVpEJJNaU3pEzmNVZZ6uTi"}]);
         assert_eq!(expected_detail, parsed_detail);
     }
 }

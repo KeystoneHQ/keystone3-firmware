@@ -155,6 +155,7 @@ static uint32_t g_suiSelectIndex[3] = {0};
 static uint32_t g_iotaSelectIndex[3] = {0};
 static uint32_t g_stellarSelectIndex[3] = {0};
 static uint32_t g_aptosSelectIndex[3] = {0};
+static uint32_t g_nearSelectIndex[3] = {0};
 static uint32_t g_xrpSelectIndex[3] = {0};
 static uint32_t g_babylonChainSelectIndex[3] = {0};
 static uint32_t g_neutaroChainSelectIndex[3] = {0};
@@ -600,7 +601,7 @@ lv_obj_t* CreateStandardReceiveQRCode(lv_obj_t* parent, uint16_t w, uint16_t h)
 static uint16_t GetAddrYExtend(void)
 {
 #ifdef WEB3_VERSION
-    if (g_chainCard == HOME_WALLET_CARD_SUI || g_chainCard == HOME_WALLET_CARD_APT || g_chainCard == HOME_WALLET_CARD_IOTA) {
+    if (g_chainCard == HOME_WALLET_CARD_SUI || g_chainCard == HOME_WALLET_CARD_APT || g_chainCard == HOME_WALLET_CARD_IOTA || g_chainCard == HOME_WALLET_CARD_NEAR) {
         return 30;
     }
 #endif
@@ -1048,7 +1049,7 @@ static void RefreshSwitchAccount(void)
 static int GetMaxAddressIndex(void)
 {
 #ifdef WEB3_VERSION
-    if (g_chainCard == HOME_WALLET_CARD_SUI || g_chainCard == HOME_WALLET_CARD_APT || g_chainCard == HOME_WALLET_CARD_IOTA) {
+    if (g_chainCard == HOME_WALLET_CARD_SUI || g_chainCard == HOME_WALLET_CARD_APT || g_chainCard == HOME_WALLET_CARD_IOTA || g_chainCard == HOME_WALLET_CARD_NEAR) {
         return 10;
     }
     if (g_chainCard == HOME_WALLET_CARD_XLM) {
@@ -1129,6 +1130,7 @@ static bool IsAccountSwitchable()
     case HOME_WALLET_CARD_SUI:
     case HOME_WALLET_CARD_IOTA:
     case HOME_WALLET_CARD_APT:
+    case HOME_WALLET_CARD_NEAR:
     case HOME_WALLET_CARD_XRP:
     case HOME_WALLET_CARD_XLM:
         return true;
@@ -1256,6 +1258,17 @@ static void ModelGetAddress(uint32_t index, AddressDataItem_t *item)
         snprintf_s(hdPath, BUFFER_SIZE_128, "m/44'/637'/%u'/0'/0'", (unsigned int)index);
         result = aptos_generate_address(xPub);
         break;
+    case HOME_WALLET_CARD_NEAR:
+        if (index > XPUB_TYPE_NEAR_9 - XPUB_TYPE_NEAR_0) {
+            break;
+        }
+        xPub = GetCurrentAccountPublicKey(XPUB_TYPE_NEAR_0 + index);
+        if (xPub == NULL || xPub[0] == '\0') {
+            break;
+        }
+        snprintf_s(hdPath, BUFFER_SIZE_128, "m/44'/397'/%u'", (unsigned int)index);
+        result = near_generate_address(xPub);
+        break;
     case HOME_WALLET_CARD_XRP:
         xPub = GetCurrentAccountPublicKey(XPUB_TYPE_XRP);
         if (xPub == NULL || xPub[0] == '\0') {
@@ -1332,6 +1345,7 @@ void GuiResetCurrentStandardAddressIndex(uint8_t index)
     g_suiSelectIndex[index] = 0;
     g_stellarSelectIndex[index] = 0;
     g_aptosSelectIndex[index] = 0;
+    g_nearSelectIndex[index] = 0;
     g_xrpSelectIndex[index] = 0;
     g_babylonChainSelectIndex[index] = 0;
     g_neutaroChainSelectIndex[index] = 0;
@@ -1377,6 +1391,7 @@ void GuiResetAllStandardAddressIndex(void)
     memset_s(g_suiSelectIndex, sizeof(g_suiSelectIndex), 0, sizeof(g_suiSelectIndex));
     memset_s(g_stellarSelectIndex, sizeof(g_stellarSelectIndex), 0, sizeof(g_stellarSelectIndex));
     memset_s(g_aptosSelectIndex, sizeof(g_aptosSelectIndex), 0, sizeof(g_aptosSelectIndex));
+    memset_s(g_nearSelectIndex, sizeof(g_nearSelectIndex), 0, sizeof(g_nearSelectIndex));
     memset_s(g_xrpSelectIndex, sizeof(g_xrpSelectIndex), 0, sizeof(g_xrpSelectIndex));
     memset_s(g_babylonChainSelectIndex, sizeof(g_babylonChainSelectIndex), 0, sizeof(g_babylonChainSelectIndex));
     memset_s(g_neutaroChainSelectIndex, sizeof(g_neutaroChainSelectIndex), 0, sizeof(g_neutaroChainSelectIndex));
@@ -1438,6 +1453,9 @@ static void SetCurrentSelectIndex(uint32_t selectIndex)
         break;
     case HOME_WALLET_CARD_APT:
         g_aptosSelectIndex[GetCurrentAccountIndex()] = selectIndex;
+        break;
+    case HOME_WALLET_CARD_NEAR:
+        g_nearSelectIndex[GetCurrentAccountIndex()] = selectIndex;
         break;
     case HOME_WALLET_CARD_XRP:
         g_xrpSelectIndex[GetCurrentAccountIndex()] = selectIndex;

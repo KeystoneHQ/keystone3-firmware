@@ -15,6 +15,7 @@
 #include "gui_sui.h"
 #include "gui_sol.h"
 #include "gui_aptos.h"
+#include "gui_near.h"
 #include "gui_ada.h"
 #include "gui_xrp.h"
 #include "gui_ar.h"
@@ -93,6 +94,8 @@ typedef enum {
     CHAIN_TGD,
     // cosmos end
 
+    CHAIN_NEAR,
+
     // Transactions whose chain cannot be identified use a text-only title.
     CHAIN_UNKNOWN,
 #endif
@@ -140,6 +143,7 @@ typedef enum {
     REMAPVIEW_TON,
     REMAPVIEW_TON_SIGNPROOF,
     REMAPVIEW_AVAX,
+    REMAPVIEW_NEAR,
     REMAPVIEW_ZCASH,
 #endif
 

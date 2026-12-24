@@ -351,6 +351,14 @@ static void WalletTutorialsInit()
     g_tutorials[WALLET_LIST_IOTA].items[0].qrTitle = "IOTA Wallet";
     g_tutorials[WALLET_LIST_IOTA].items[0].qrUrl = "https://keyst.one/t/3rd/iotawallet";
 
+    // WALLET_LIST_NEAR
+    g_tutorials[WALLET_LIST_NEAR].len = 1;
+    g_tutorials[WALLET_LIST_NEAR].desc = _("connect_wallet_desc");
+    g_tutorials[WALLET_LIST_NEAR].items[0].walletName = "NEAR Wallet";
+    g_tutorials[WALLET_LIST_NEAR].items[0].url = "https://wallet.near.org";
+    g_tutorials[WALLET_LIST_NEAR].items[0].qrTitle = "NEAR Wallet";
+    g_tutorials[WALLET_LIST_NEAR].items[0].qrUrl = "https://wallet.near.org";
+
     // WALLET_LIST_BEGIN
     g_tutorials[WALLET_LIST_BEGIN].len = 1;
     g_tutorials[WALLET_LIST_BEGIN].desc = _("connect_wallet_desc");

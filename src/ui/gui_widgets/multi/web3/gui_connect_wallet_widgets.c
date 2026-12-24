@@ -148,6 +148,10 @@ static const lv_img_dsc_t *g_iotaCoinArray[1] = {
     &coinIota,
 };
 
+static const lv_img_dsc_t *g_nearCoinArray[1] = {
+    &coinNear,
+};
+
 static const lv_img_dsc_t *g_solfareCoinArray[1] = {
     &coinSol,
 };
@@ -213,6 +217,7 @@ WalletListItem_t g_walletListArray[] = {
     {WALLET_LIST_LACE, &walletLace, "Lace", g_adaCoinArray, 1, true, WALLET_FILTER_ADA},
     {WALLET_LIST_UNISAT, &walletUniSat, "UniSat", g_UniSatCoinArray, 5, true, WALLET_FILTER_BTC},
     {WALLET_LIST_IOTA, &walletIota, "IOTA Wallet", g_iotaCoinArray, 1, true, WALLET_FILTER_OTHER},
+    {WALLET_LIST_NEAR, &coinNear, "NEAR Wallet", g_nearCoinArray, 1, true, WALLET_FILTER_OTHER},
     {WALLET_LIST_NIGHTLY, &walletNightly, "Nightly", g_nightlyCoinArray, 3, true, WALLET_FILTER_OTHER},
     {WALLET_LIST_TYPHON, &walletTyphon, "Typhon", g_adaCoinArray, 1, true, WALLET_FILTER_ADA},
     {WALLET_LIST_MEDUSA, &walletMedusa, "Medusa", g_adaCoinArray, 1, true, WALLET_FILTER_ADA},
@@ -1188,6 +1193,10 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index)
     case WALLET_LIST_IOTA:
         func = GuiGetIotaWalletData;
         AddWalletCoins(g_iotaCoinArray, NUMBER_OF_ARRAYS(g_iotaCoinArray));
+        break;
+    case WALLET_LIST_NEAR:
+        func = GuiGetNearWalletData;
+        AddWalletCoins(g_nearCoinArray, NUMBER_OF_ARRAYS(g_nearCoinArray));
         break;
     case WALLET_LIST_FEWCHA:
         if (!g_isCoinReselected) {

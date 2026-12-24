@@ -174,6 +174,7 @@ LV_IMG_DECLARE(emojiCam);
 
 // coin
 LV_IMG_DECLARE(coinApt);
+LV_IMG_DECLARE(coinNear);
 LV_IMG_DECLARE(coinAva);
 LV_IMG_DECLARE(coinBnb);
 LV_IMG_DECLARE(coinBtc);

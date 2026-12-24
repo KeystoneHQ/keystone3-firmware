@@ -131,6 +131,10 @@ GetCustomContainerFunc GetOtherChainCustomFunc(char *funcName)
         return GuiAvaxTxOverview;
     } else if (!strcmp(funcName, "GuiAvaxTxRawData")) {
         return GuiAvaxTxRawData;
+    } else if (!strcmp(funcName, "GuiNearTxOverview")) {
+        return GuiNearTxOverview;
+    } else if (!strcmp(funcName, "GuiNearTxDetails")) {
+        return GuiNearTxDetails;
     } else if (!strcmp(funcName, "GuiIotaTxOverview")) {
         return GuiIotaTxOverview;
     } else if (!strcmp(funcName, "GuiIotaTxRawData")) {

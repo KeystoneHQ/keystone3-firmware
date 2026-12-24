@@ -82,6 +82,7 @@ const static CoinWalletInfo_t g_coinWalletBtn[] = {
     {CHAIN_AVAX, "", &coinAva},
     {CHAIN_BCH, "", &coinBch},
     {CHAIN_APT, "", &coinApt},
+    {CHAIN_NEAR, "", &coinNear},
     {CHAIN_SUI, "", &coinSui},
     {CHAIN_IOTA, "", &coinIota},
     {CHAIN_DASH, "", &coinDash},

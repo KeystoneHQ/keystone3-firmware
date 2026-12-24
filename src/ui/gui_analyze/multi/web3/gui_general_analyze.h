@@ -20,6 +20,8 @@
 
 #define GUI_APT_PAGE_TEMPLATE "{\"type\":\"container\",\"pos\":[36,0],\"size\":[408,526],\"bg_opa\":0,\"children\":[{\"type\":\"label\",\"text\":\"Transaction Raw Data\",\"text_width\":360,\"text_opa\":144,\"pos\":[0,0],\"font\":\"openSansEnIllustrate\"},{\"type\":\"container\",\"pos\":[0,38],\"size\":[408,488],\"bg_opa\":31,\"radius\":24,\"children\":[{\"type\":\"paged_text\",\"size\":[360,440],\"text_func\":\"GetAptosDetail\",\"text_len_func\":\"GetAptosDetailLen\"}],\"dynamic\":true,\"viewport\":true,\"content_padding\":24}]}"
 
+#define GUI_NEAR_PAGE_TEMPLATE "{\"name\":\"near_page\",\"type\":\"tabview\",\"pos\":[36,0],\"size\":[408,530],\"bg_color\":0,\"border_width\":0,\"children\":[{\"type\":\"tabview_child\",\"index\":1,\"tab_name\":\"Overview\",\"text_color\":16777215,\"font\":\"openSansEnIllustrate\",\"children\":[{\"type\":\"custom_container\",\"bg_color\":0,\"bg_opa\":0,\"pos\":[0,12],\"custom_show_func\":\"GuiNearTxOverview\"}]},{\"type\":\"tabview_child\",\"index\":2,\"tab_name\":\"Details\",\"text_color\":16777215,\"font\":\"openSansEnIllustrate\",\"children\":[{\"type\":\"custom_container\",\"bg_color\":0,\"bg_opa\":0,\"pos\":[0,12],\"custom_show_func\":\"GuiNearTxDetails\"}]}]}"
+
 #define GUI_ADA_PAGE_TEMPLATE "{\"type\":\"custom_container\",\"pos\":[36,0],\"size\":[408,542],\"bg_color\":0,\"bg_opa\":0,\"custom_show_func\":\"GuiShowAdaTx\"}"
 
 #define GUI_ETH_ANALYZE_ENTRIES \
@@ -123,6 +125,13 @@
         GuiGetAptosData,\
         NULL,\
         FreeAptosMemory,\
+    },\
+    {\
+        REMAPVIEW_NEAR,\
+        GUI_NEAR_PAGE_TEMPLATE,\
+        GuiGetNearData,\
+        NULL,\
+        FreeNearMemory,\
     },\
     {\
         REMAPVIEW_ADA,\

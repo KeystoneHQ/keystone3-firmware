@@ -17,6 +17,7 @@
                                        HOME_WALLET_CARD_AVAX,    \
                                        HOME_WALLET_CARD_BCH,     \
                                        HOME_WALLET_CARD_APT,     \
+                                       HOME_WALLET_CARD_NEAR,    \
                                        HOME_WALLET_CARD_SUI,     \
                                        HOME_WALLET_CARD_IOTA,    \
                                        HOME_WALLET_CARD_DASH,    \
@@ -57,8 +58,7 @@
                                        HOME_WALLET_CARD_IOV,     \
                                        HOME_WALLET_CARD_UMEE,    \
                                        HOME_WALLET_CARD_QCK,     \
-                                       HOME_WALLET_CARD_TGD,     \
-                                       HOME_WALLET_CARD_NEAR // last one cant not with comma
+                                       HOME_WALLET_CARD_TGD // last one cant not with comma
 
 #define HOME_WALLET_STATE_SURPLUS                         \
     {HOME_WALLET_CARD_ETH, false, "ETH", true},           \
@@ -76,6 +76,7 @@
         {HOME_WALLET_CARD_AVAX, false, "AVAX", true},     \
         {HOME_WALLET_CARD_BCH, false, "BCH", true},       \
         {HOME_WALLET_CARD_APT, false, "APT", true},       \
+        {HOME_WALLET_CARD_NEAR, false, "NEAR", true},     \
         {HOME_WALLET_CARD_SUI, false, "SUI", true},       \
         {HOME_WALLET_CARD_IOTA, false, "IOTA", true},     \
         {HOME_WALLET_CARD_DASH, false, "DASH", true},     \
@@ -116,10 +117,7 @@
         {HOME_WALLET_CARD_IOV, false, "IOV", true},       \
         {HOME_WALLET_CARD_UMEE, false, "UMEE", true},     \
         {HOME_WALLET_CARD_QCK, false, "QCK", true},       \
-        {HOME_WALLET_CARD_TGD, false, "TGD", true},       \
-    {                                                     \
-        HOME_WALLET_CARD_NEAR, false, "NEAR", true        \
-    }
+        {HOME_WALLET_CARD_TGD, false, "TGD", true}        \
 // last one cant not with comma
 
 #define HOME_WALLET_CARD_SURPLUS               \
@@ -212,6 +210,12 @@
             .coin = "APT",                     \
             .chain = "Aptos",                  \
             .icon = &coinApt,                  \
+        },                                     \
+        {                                      \
+            .index = HOME_WALLET_CARD_NEAR,    \
+            .coin = "NEAR",                    \
+            .chain = "NEAR",                   \
+            .icon = &coinNear,                 \
         },                                     \
         {                                      \
             .index = HOME_WALLET_CARD_SUI,     \
@@ -458,12 +462,6 @@
         .coin = "TGD",                         \
         .chain = "Tgrade",                     \
         .icon = &coinTgd,                      \
-    },                                     \
-    {                                      \
-        .index = HOME_WALLET_CARD_NEAR,    \
-        .coin = "NEAR",                    \
-        .chain = "NEAR",                   \
-        .icon = &coinNear,                 \
     }
 #endif
 #endif

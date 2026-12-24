@@ -1,6 +1,7 @@
 // checking logic for PCZT
 
 #[cfg(feature = "cypherpunk")]
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::vec;
 use alloc::{format, string::ToString};
 
@@ -18,7 +19,8 @@ use zcash_vendor::{
     pczt::{self, roles::verifier::Verifier, Pczt},
     ripemd::Ripemd160,
     sha2::{Digest, Sha256},
-    transparent::{self, address::TransparentAddress, keys::AccountPubKey},
+    transparent::{self, address::TransparentAddress},
+    zcash_keys::keys::transparent::AccountPubKey,
     zcash_address::{ToAddress, ZcashAddress},
     zcash_protocol::consensus::{self},
     zip32,
@@ -57,7 +59,7 @@ pub fn check_pczt_orchard<P: consensus::Parameters>(
     super::validate_supported_pczt(pczt)?;
     let keys = WalletKeys::derive(ufvk)?;
     let should_process_ironwood = super::pczt_should_process_ironwood(pczt);
-    let verifier = Verifier::new(pczt.clone())
+    let verifier = Verifier::new(pczt.clone())?
         .with_orchard(|bundle| {
             check_shielded_bundle(
                 params,
@@ -136,7 +138,7 @@ pub(crate) fn check_and_parse_pczt_shielded<P: consensus::Parameters>(
     let should_process_ironwood = super::pczt_should_process_ironwood(&pczt);
 
     // Validate Orchard while collecting the rows shown during review.
-    let verifier = Verifier::new(pczt)
+    let verifier = Verifier::new(pczt)?
         .with_orchard(|bundle| {
             parsed_orchard = check_and_parse_shielded_bundle(
                 params,
@@ -197,7 +199,7 @@ pub fn check_pczt_transparent<P: consensus::Parameters>(
 ) -> Result<bool, ZcashError> {
     super::validate_supported_pczt(pczt)?;
     let mut has_my_input = false;
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
             has_my_input = check_transparent(
                 params,
@@ -224,7 +226,7 @@ fn check_transparent<P: consensus::Parameters>(
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
     multi_sig: Option<&MultiSigWallet>,
-    bundle: &transparent::pczt::Bundle,
+    bundle: &transparent::pczt::Bundle<Zatoshis>,
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
     let mut has_my_input = false;
@@ -265,7 +267,7 @@ fn check_transparent_input<P: consensus::Parameters>(
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
     multi_sig: Option<&MultiSigWallet>,
-    input: &transparent::pczt::Input,
+    input: &transparent::pczt::Input<Zatoshis>,
 ) -> Result<bool, ZcashError> {
     let script = input.script_pubkey().clone();
     match TransparentAddress::from_script_from_chain(&script) {
@@ -322,7 +324,7 @@ fn check_transparent_input<P: consensus::Parameters>(
 pub(crate) fn p2sh_input_is_ours(
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
-    input: &transparent::pczt::Input,
+    input: &transparent::pczt::Input<Zatoshis>,
     script_hash: &[u8; 20],
 ) -> Result<bool, ZcashError> {
     p2sh_is_ours(
@@ -341,7 +343,7 @@ pub(crate) fn p2sh_input_is_ours(
 pub(crate) fn p2sh_output_is_ours(
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
-    output: &transparent::pczt::Output,
+    output: &transparent::pczt::Output<Zatoshis>,
     script_hash: &[u8; 20],
 ) -> Result<bool, ZcashError> {
     p2sh_is_ours(
@@ -464,7 +466,7 @@ fn check_transparent_output<P: consensus::Parameters>(
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
     multi_sig: Option<&MultiSigWallet>,
-    output: &transparent::pczt::Output,
+    output: &transparent::pczt::Output<Zatoshis>,
 ) -> Result<(), ZcashError> {
     let script = output.script_pubkey().clone();
     match TransparentAddress::from_script_pubkey(&script) {
@@ -1028,7 +1030,7 @@ mod tests {
         // signature; the coordinator collects the rest.
         let signed = Pczt::parse(&signed).expect("signed PCZT parses");
         let mut signature_count = 0;
-        Verifier::new(signed)
+        Verifier::new(signed).unwrap()
             .with_transparent(|bundle| {
                 signature_count = bundle.inputs()[0].partial_signatures().len();
                 Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
@@ -1168,7 +1170,7 @@ mod tests {
         );
         let signed = Pczt::parse(&signed).expect("signed PCZT parses");
         let mut signers = alloc::vec::Vec::new();
-        Verifier::new(signed)
+        Verifier::new(signed).unwrap()
             .with_transparent(|bundle| {
                 signers = bundle.inputs()[0]
                     .partial_signatures()

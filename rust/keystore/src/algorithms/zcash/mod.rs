@@ -1,8 +1,12 @@
 use core::str::FromStr;
 
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use bitcoin::bip32::{ChildNumber, DerivationPath};
+#[cfg(feature = "cypherpunk")]
+use zcash_vendor::orchard;
 use zcash_vendor::{
+    zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem},
     zcash_keys::keys::UnifiedSpendingKey,
     zcash_protocol::consensus::{self, NetworkConstants},
     zip32::{self, fingerprint::SeedFingerprint},
@@ -128,9 +132,34 @@ pub fn derive_ufvk<P: consensus::Parameters>(
     .map_err(|e| invalid(e.to_string()))?;
     let usk = UnifiedSpendingKey::from_seed(params, seed, account_index)
         .map_err(|e| KeystoreError::DerivationError(e.to_string()))?;
-    usk.to_unified_full_viewing_key()
-        .encode(params)
-        .map_err(|e| KeystoreError::DerivationError(e.to_string()))
+    // Canonical `librustzcash` turns on `zcash_keys/sapling` through `pczt/signer`, which
+    // this firmware needs for Orchard signing. That makes
+    // `UnifiedSpendingKey::to_unified_full_viewing_key` fold a Sapling key into the UFVK,
+    // which would change the key every already-paired wallet knows for a given seed, and
+    // advertise a Sapling receiver this firmware has no signing path for. So assemble the
+    // unified container from the two pools we actually hold, exactly as `zcash_keys`'
+    // own `to_ufvk` does, minus the Sapling item.
+    //
+    // `UnifiedFullViewingKey::new` would say the same thing, but it is gated behind
+    // `zcash_keys/test-dependencies`, which does not belong in a firmware build.
+    let mut items = Vec::new();
+    #[cfg(feature = "cypherpunk")]
+    if let Some(sk) = usk.orchard() {
+        items.push(Uitem::Data(Fvk::Orchard(
+            orchard::keys::FullViewingKey::from(sk).to_bytes(),
+        )));
+    }
+    if let Some(key) = usk.transparent() {
+        items.push(Uitem::Data(Fvk::P2pkh(
+            key.to_account_pubkey()
+                .serialize()
+                .try_into()
+                .expect("a BIP 44 account public key is 65 bytes"),
+        )));
+    }
+    let ufvk = Ufvk::try_from_items(Revision::R2, items)
+        .map_err(|e| KeystoreError::DerivationError(e.to_string()))?;
+    Ok(ufvk.encode(&params.network_type()))
 }
 
 /// Refuses a seed the keystore never filled — what a zeroed or erased buffer holds,
@@ -153,7 +182,7 @@ mod orchard_tests {
     use super::*;
     use zcash_vendor::{
         pasta_curves::Fq,
-        zcash_keys::keys::{UnifiedAddressRequest, UnifiedSpendingKey},
+        zcash_keys::keys::{UnifiedAddressRequest, UnifiedFullViewingKey},
         zcash_protocol::consensus::MAIN_NETWORK,
         zip32::AccountId,
     };
@@ -173,14 +202,22 @@ mod orchard_tests {
         let seed = hex::decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
             .unwrap();
 
-        // Generate the Unified Spending Key from seed
-        let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed, AccountId::ZERO).unwrap();
-
-        // Derive the Unified Full Viewing Key
-        let ufvk = usk.to_unified_full_viewing_key();
+        // Derive the Unified Full Viewing Key by the same route the firmware uses, rather
+        // than through `UnifiedSpendingKey::to_unified_full_viewing_key`: that one folds in
+        // a Sapling key under canonical `librustzcash`, which `derive_ufvk` deliberately
+        // leaves out. See the comment there.
+        let ufvk = UnifiedFullViewingKey::decode(
+            &MAIN_NETWORK,
+            &derive_ufvk(&MAIN_NETWORK, &seed, "m/32'/133'/0'").unwrap(),
+        )
+        .unwrap();
+        assert!(
+            ufvk.sapling().is_none(),
+            "the firmware signs no Sapling, so its UFVK must not advertise a receiver for it"
+        );
 
         // Verify transparent component exists and can be serialized
-        let transparent_bytes = ufvk.transparent().unwrap().serialize();
+        let transparent_bytes = ufvk.p2pkh().unwrap().serialize();
         assert!(!transparent_bytes.is_empty());
 
         // Verify orchard component exists and can be serialized
@@ -269,11 +306,11 @@ mod tests {
 
         let mainnet = derive_ufvk(&MAIN_NETWORK, &seed, "M/32'/133'/0'")
             .expect("mainnet derives at coin type 133");
-        assert!(mainnet.starts_with("uview1"), "got {mainnet}");
+        assert!(mainnet.starts_with("uvf1"), "got {mainnet}");
 
         let testnet = derive_ufvk(&TEST_NETWORK, &seed, "M/32'/1'/0'")
             .expect("testnet derives at coin type 1");
-        assert!(testnet.starts_with("uviewtest1"), "got {testnet}");
+        assert!(testnet.starts_with("uvftest1"), "got {testnet}");
 
         assert_ne!(mainnet, testnet, "the two networks are different keys");
 

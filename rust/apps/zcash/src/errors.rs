@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::String;
 use thiserror;
 use thiserror::Error;
@@ -55,6 +56,27 @@ impl From<orchard::pczt::ParseError> for ZcashError {
 impl From<zcash_vendor::pczt::roles::low_level_signer::OrchardParseError> for ZcashError {
     fn from(e: zcash_vendor::pczt::roles::low_level_signer::OrchardParseError) -> Self {
         Self::InvalidPczt(alloc::format!("Invalid Orchard bundle: {e:?}"))
+    }
+}
+
+impl From<zcash_vendor::pczt::ValidationError> for ZcashError {
+    fn from(e: zcash_vendor::pczt::ValidationError) -> Self {
+        ZcashError::InvalidPczt(format!("{e:?}"))
+    }
+}
+
+/// Folds the low-level signer's own failures in with the ones our signing callback
+/// raises. `Error` is `#[non_exhaustive]`, so the catch-all also covers pools this
+/// firmware does not build and variants added upstream later.
+impl From<zcash_vendor::pczt::roles::low_level_signer::Error<ZcashError>> for ZcashError {
+    fn from(e: zcash_vendor::pczt::roles::low_level_signer::Error<ZcashError>) -> Self {
+        use zcash_vendor::pczt::roles::low_level_signer::Error;
+        match e {
+            Error::Custom(e) => e,
+            Error::TransparentParse(e) => e.into(),
+            Error::OrchardParse(e) => e.into(),
+            other => ZcashError::SigningError(format!("{other:?}")),
+        }
     }
 }
 

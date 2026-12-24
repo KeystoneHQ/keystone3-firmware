@@ -1,3 +1,4 @@
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::{
     format,
     string::{String, ToString},
@@ -281,7 +282,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     let should_process_ironwood = super::pczt_should_process_ironwood(pczt);
     let mut parsed_transparent = None;
 
-    let verifier = Verifier::new(pczt.clone())
+    let verifier = Verifier::new(pczt.clone())?
         .with_orchard(|bundle| {
             parsed_orchard = parse_orchard(
                 params,
@@ -337,7 +338,7 @@ pub(crate) fn parse_pczt_cypherpunk_with_checked_shielded<P: consensus::Paramete
     let mut parsed_transparent = None;
 
     // Parse the remaining transparent rows.
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
             parsed_transparent = parse_transparent(params, seed_fingerprint, multi_sig, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
@@ -399,7 +400,7 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
 
     let mut parsed_transparent = None;
 
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
             parsed_transparent = parse_transparent(params, seed_fingerprint, None, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
@@ -448,7 +449,7 @@ fn parse_transparent<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
-    transparent: &transparent::pczt::Bundle,
+    transparent: &transparent::pczt::Bundle<Zatoshis>,
 ) -> Result<Option<ParsedTransparent>, ZcashError> {
     let mut parsed_transparent = ParsedTransparent::new(vec![], vec![]);
     // Whether any P2SH input is one the wallet can spend. Collected from the inputs
@@ -489,7 +490,7 @@ fn parse_transparent_input<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
-    input: &transparent::pczt::Input,
+    input: &transparent::pczt::Input<Zatoshis>,
 ) -> Result<(ParsedFrom, bool), ZcashError> {
     let script = input.script_pubkey().clone();
     match TransparentAddress::from_script_from_chain(&script) {
@@ -549,7 +550,7 @@ fn parse_transparent_output<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     multi_sig: Option<&MultiSigWallet>,
     has_my_p2sh_input: bool,
-    output: &transparent::pczt::Output,
+    output: &transparent::pczt::Output<Zatoshis>,
 ) -> Result<ParsedTo, ZcashError> {
     let script = output.script_pubkey().clone();
     match TransparentAddress::from_script_pubkey(&script) {
@@ -1163,7 +1164,7 @@ mod tests {
 
     fn p2sh_output_with_matching_seed_fingerprint(
         seed_fingerprint: [u8; 32],
-    ) -> transparent::pczt::Output {
+    ) -> transparent::pczt::Output<Zatoshis> {
         let hash = [0x11; 20];
         let script_pubkey = {
             let mut script = vec![0xa9, 0x14];
@@ -1394,7 +1395,7 @@ mod tests {
         );
     }
 
-    fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output {
+    fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output<Zatoshis> {
         let hash = [0x11; 20];
         let script_pubkey = {
             // OP_DUP OP_HASH160 <20-byte push> OP_EQUALVERIFY OP_CHECKSIG

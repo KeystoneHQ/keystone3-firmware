@@ -80,7 +80,7 @@ pub fn get_transparent_address<P: consensus::Parameters>(
     ufvk_text: &str,
     index: u32,
 ) -> Result<String> {
-    use zcash_vendor::transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
+    use zcash_vendor::zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
     let ufvk = UnifiedFullViewingKey::decode(params, ufvk_text)
         .map_err(|e| ZcashError::GenerateAddressError(e.to_string()))?;
     let index = NonHardenedChildIndex::from_index(index)
@@ -256,7 +256,7 @@ pub fn check_pczt_multi_coins<P: consensus::Parameters>(
 #[cfg(feature = "multi_coins")]
 fn transparent_account_pubkey_from_xpub(
     xpub: &str,
-) -> Result<zcash_vendor::transparent::keys::AccountPubKey> {
+) -> Result<zcash_vendor::zcash_keys::keys::transparent::AccountPubKey> {
     use core::str::FromStr;
     use zcash_vendor::{bip32, transparent};
 
@@ -273,7 +273,7 @@ fn transparent_account_pubkey_from_xpub(
         bytes
     };
 
-    transparent::keys::AccountPubKey::deserialize(&key)
+    zcash_vendor::zcash_keys::keys::transparent::AccountPubKey::deserialize(&key)
         .map_err(|e| ZcashError::InvalidDataError(e.to_string()))
 }
 
@@ -1277,7 +1277,7 @@ fn signable_shielded_actions<P: consensus::Parameters>(
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&pczt);
     let mut actions = Vec::new();
-    let verifier = Verifier::new(pczt)
+    let verifier = Verifier::new(pczt)?
         .with_orchard::<ZcashError, _>(|bundle| {
             collect_signable_shielded_actions(
                 params,
@@ -1321,7 +1321,7 @@ fn ensure_shielded_actions_are_signed(
     use zcash_vendor::pczt::roles::verifier::Verifier;
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&signed_pczt);
-    let verifier = Verifier::new(signed_pczt)
+    let verifier = Verifier::new(signed_pczt)?
         .with_orchard::<ZcashError, _>(|bundle| {
             ensure_actions_are_signed(bundle, SignableShieldedPool::Orchard, signable_actions)
         })
@@ -1524,6 +1524,7 @@ pub fn extract_compact_sigs_from_signed_pczt(
 #[cfg(feature = "cypherpunk")]
 #[cfg(test)]
 mod tests {
+    use zcash_vendor::zcash_protocol::consensus::NetworkType;
     use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 
     use ::pczt::roles::creator::Creator;
@@ -1707,7 +1708,7 @@ mod tests {
         assert_ne!(retained_rk, replaced_rk);
 
         let mut alphas = Vec::new();
-        Verifier::new(parsed)
+        Verifier::new(parsed).unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1734,7 +1735,7 @@ mod tests {
             reparsed.orchard().actions()[0].spend().rk(),
             reparsed.orchard().actions()[1].spend().rk(),
         );
-        Verifier::new(reparsed)
+        Verifier::new(reparsed).unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1832,10 +1833,8 @@ mod tests {
         };
         use zcash_vendor::{
             orchard,
-            transparent::{
-                bundle as transparent,
-                keys::{AccountPrivKey, IncomingViewingKey},
-            },
+            transparent::bundle as transparent,
+            zcash_keys::keys::transparent::{AccountPrivKey, IncomingViewingKey},
             zcash_protocol::{memo::MemoBytes, value::Zatoshis},
             zip32,
         };
@@ -1857,7 +1856,7 @@ mod tests {
         let victim_sk = victim_account
             .derive_external_secret_key(address_index)
             .unwrap();
-        let victim_pubkey = victim_sk.public_key(&bitcoin::secp256k1::Secp256k1::signing_only());
+        let victim_pubkey = victim_sk.public_key();
 
         // Attacker-controlled Orchard recipient that does NOT belong to the victim wallet.
         let attacker_sk = orchard::keys::SpendingKey::from_bytes([2; 32]).unwrap();
@@ -2017,7 +2016,7 @@ mod tests {
 
         assert!(parsed_pczt.get_ironwood().is_some());
         assert!(parsed_pczt.get_orchard().is_none());
-        assert_eq!(parsed_pczt.get_fee_value(), "0.0001 ZEC");
+        assert_eq!(parsed_pczt.get_fee_value(), "0.00002 ZEC");
 
         // The output pays the wallet's own external Ironwood receiver: not
         // change, but recognized as the wallet's own address.
@@ -2163,6 +2162,13 @@ mod tests {
             )
         ));
 
+        // This fixture is a captured V1 PCZT, so its padding actions still carry the
+        // builder's dummy spend keys. Canonical `librustzcash` refuses to construct a
+        // signer for one of those, so clear them the way a coordinator's IO finalization
+        // would before the device ever sees the bytes.
+        let normalized = pczt::test_support::clear_dummy_spend_keys(Pczt::parse(&normalized).unwrap())
+            .serialize()
+            .unwrap();
         let signed = sign_checked_pczt(
             &MainNetwork,
             &normalized,
@@ -2511,7 +2517,7 @@ mod tests {
 
         let spending_key = SpendingKey::from_zip32_seed(&sample.seed, 133, account).unwrap();
         let ask = SpendAuthorizingKey::from(&spending_key);
-        let mut signer = Signer::new(original).expect("sample PCZT should be signable");
+        let mut signer = Signer::new(original, NetworkType::Main).expect("sample PCZT should be signable");
         let action_index = required_actions[0].index;
         let signing_result = match pool {
             SignableShieldedPool::Orchard => {
@@ -2799,6 +2805,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .expect("an NU8 payment should pass the check");
             let signed = sign_checked_pczt(
@@ -2814,9 +2821,9 @@ mod tests {
                 *signed.global().consensus_branch_id(),
                 u32::from(consensus::BranchId::Nu8)
             );
-            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap())
+            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap(), NetworkType::Main)
                 .expect("an NU8 payment should have a sighash")
-                .shielded_sighash();
+                .shielded_sighash().unwrap();
             let mut signatures = [0; 2];
             for (pool, actions) in [signed.orchard().actions(), signed.ironwood().actions()]
                 .into_iter()
@@ -2905,7 +2912,7 @@ mod tests {
         for seed in [sample.seed, [8u8; 32].into()] {
             let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
             let parsed =
-                parse_pczt_cypherpunk(&MainNetwork, &sample.bytes, &ufvk, &sample.seed_fingerprint)
+                parse_pczt_cypherpunk(&MainNetwork, &sample.bytes, &ufvk, &sample.seed_fingerprint, None)
                     .unwrap();
             let rows = parsed.get_transparent().unwrap();
             let output = &rows.get_to()[0];
@@ -2919,10 +2926,8 @@ mod tests {
     fn verified_external_recipient_is_mine_but_not_change() {
         use zcash_vendor::{
             pczt::roles::updater::Updater,
-            transparent::{
-                keys::{NonHardenedChildIndex, TransparentKeyScope},
-                pczt::Bip32Derivation,
-            },
+            transparent::pczt::Bip32Derivation,
+            zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope},
         };
 
         let sample = pczt::legacy_test_support::legacy_transparent_sample();
@@ -2942,7 +2947,7 @@ mod tests {
             let mut path = pczt::legacy_test_support::legacy_transparent_path_for_account(0);
             path[4] = index;
             let origin = Bip32Derivation::parse(fingerprint, path).unwrap();
-            let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap())
+            let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap()).unwrap()
                 .update_transparent_with(|mut bundle| {
                     bundle.update_output_with(0, |mut output| {
                         output.set_bip32_derivation(public_key, origin);
@@ -2956,6 +2961,7 @@ mod tests {
                 &fingerprint,
                 zip32::AccountId::ZERO,
                 account,
+                None,
                 &tx,
                 false,
             );
@@ -2965,7 +2971,7 @@ mod tests {
             }
             checked.unwrap();
             let parsed =
-                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, &tx).unwrap();
+                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, None, &tx).unwrap();
             let output = &parsed.get_transparent().unwrap().get_to()[0];
             assert!(output.get_is_mine());
             assert!(!output.get_is_change());
@@ -3115,7 +3121,7 @@ mod tests {
             .expect("migration must show Ironwood outputs")
             .get_to()
             .is_empty());
-        assert_eq!(parsed.get_fee_value(), "0.0002 ZEC");
+        assert_eq!(parsed.get_fee_value(), "0.00004 ZEC");
 
         assert_eq!(
             check_batch_pczt_with_display(
@@ -3229,8 +3235,8 @@ mod tests {
             transfer,
             BatchMigrationTransferSummary {
                 input: 1_010_000,
-                output: 990_000,
-                fee: 20_000,
+                output: 1_006_000,
+                fee: 4_000,
             }
         );
 
@@ -3240,15 +3246,15 @@ mod tests {
         assert_eq!(
             summary,
             BatchMigrationSummary {
-                total_output: 990_000,
-                total_fee: 20_000,
+                total_output: 1_006_000,
+                total_fee: 4_000,
                 transfers: vec![transfer],
             }
         );
 
         let parsed = summary.to_parsed_pczt();
-        assert_eq!(parsed.get_total_transfer_value(), "0.0099 ZEC");
-        assert_eq!(parsed.get_fee_value(), "0.0002 ZEC");
+        assert_eq!(parsed.get_total_transfer_value(), "0.01006 ZEC");
+        assert_eq!(parsed.get_fee_value(), "0.00004 ZEC");
         assert_eq!(
             parsed
                 .get_orchard()
@@ -3321,14 +3327,14 @@ mod tests {
 
         assert_eq!(parsed.len(), 1);
         let summary = &parsed[0];
-        assert_eq!(summary.get_total_transfer_value(), "0.0297 ZEC");
-        assert_eq!(summary.get_fee_value(), "0.0006 ZEC");
+        assert_eq!(summary.get_total_transfer_value(), "0.03018 ZEC");
+        assert_eq!(summary.get_fee_value(), "0.00012 ZEC");
         let inputs = summary.get_orchard().unwrap().get_from();
         let outputs = summary.get_ironwood().unwrap().get_to();
         assert_eq!(inputs.len(), 3);
         assert!(inputs.iter().all(|input| input.get_amount() == 1_010_000));
         assert_eq!(outputs.len(), 3);
-        assert!(outputs.iter().all(|output| output.get_amount() == 990_000));
+        assert!(outputs.iter().all(|output| output.get_amount() == 1_006_000));
     }
 
     #[test]
@@ -3383,8 +3389,8 @@ mod tests {
             assert_eq!(parsed.len(), 2);
             let summary = &parsed[1];
             assert_eq!(summary.get_ironwood().unwrap().get_to().len(), 2);
-            assert_eq!(summary.get_total_transfer_value(), "0.0198 ZEC");
-            assert_eq!(summary.get_fee_value(), "0.0004 ZEC");
+            assert_eq!(summary.get_total_transfer_value(), "0.02012 ZEC");
+            assert_eq!(summary.get_fee_value(), "0.00008 ZEC");
         }
     }
 
@@ -3474,8 +3480,8 @@ mod tests {
         assert!(parsed[..3].iter().all(|item| item.get_ironwood().is_none()));
 
         let summary = &parsed[3];
-        assert_eq!(summary.get_total_transfer_value(), "0.297 ZEC");
-        assert_eq!(summary.get_fee_value(), "0.006 ZEC");
+        assert_eq!(summary.get_total_transfer_value(), "0.3018 ZEC");
+        assert_eq!(summary.get_fee_value(), "0.0012 ZEC");
         assert_eq!(summary.get_orchard().unwrap().get_from().len(), 30);
         assert_eq!(summary.get_ironwood().unwrap().get_to().len(), 30);
         assert_eq!(
@@ -3498,6 +3504,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         );
         let batch = check_batch_pczt_with_display(
             params,
@@ -3505,6 +3512,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         );
         for error in [single.err(), batch.err()] {
             assert!(matches!(
@@ -3592,7 +3600,7 @@ mod tests {
         .expect("ordinary review should show a foreign output");
         let outputs = parsed.get_ironwood().unwrap().get_to();
         let output = &outputs[0];
-        assert_eq!(output.get_amount(), 990_000);
+        assert_eq!(output.get_amount(), 1_006_000);
         assert!(!output.get_is_change());
         // Another account's receiver must not be marked as the selected
         // account's own address.
@@ -3619,11 +3627,11 @@ mod tests {
         .expect("ordinary review should accept the zero output");
         let transfer = migration_transfer_summary(&parsed)
             .expect("dummy-equivalent zero output should not block the summary");
-        assert_eq!(transfer.output, 990_000);
-        assert_eq!(transfer.fee, 20_000);
+        assert_eq!(transfer.output, 1_006_000);
+        assert_eq!(transfer.fee, 4_000);
         let outputs = parsed.get_ironwood().unwrap().get_to();
         assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].get_amount(), 990_000);
+        assert_eq!(outputs[0].get_amount(), 1_006_000);
         assert!(outputs[0].get_memo().is_none());
     }
 
@@ -3799,7 +3807,7 @@ mod tests {
 
         let sample = pczt::test_support::sample_migration_pczt();
         let pczt = Pczt::parse(&sample.bytes).expect("sample PCZT should parse");
-        let redacted = Redactor::new(pczt)
+        let redacted = Redactor::new(pczt).unwrap()
             .redact_orchard_with(|mut r| {
                 r.redact_actions(|mut ar| {
                     ar.clear_spend_fvk();
@@ -3827,8 +3835,8 @@ mod tests {
             .expect("redacted migration transfer should summarize");
 
         assert_eq!(transfer.input, 1_010_000);
-        assert_eq!(transfer.output, 990_000);
-        assert_eq!(transfer.fee, 20_000);
+        assert_eq!(transfer.output, 1_006_000);
+        assert_eq!(transfer.fee, 4_000);
 
         let signed = sign_checked_batch_pczt(
             &pczt::test_support::Nu6_3Network,
@@ -3859,7 +3867,7 @@ mod tests {
         // plaintext. `resolve_fields` in the check must undo all of it.
         let compact = {
             let parsed = Pczt::parse(&sample.bytes).unwrap();
-            let redacted = Redactor::new(parsed)
+            let redacted = Redactor::new(parsed).unwrap()
                 .redact_orchard_with(|mut r| {
                     r.redact_actions(|mut ar| ar.clear_cv_net());
                     r.clear_anchor();
@@ -4035,8 +4043,8 @@ mod tests {
         .unwrap();
         let summary = summary.expect("migration transfer should be compact-eligible");
         assert_eq!(summary.input, 1_010_000);
-        assert_eq!(summary.output, 990_000);
-        assert_eq!(summary.fee, 20_000);
+        assert_eq!(summary.output, 1_006_000);
+        assert_eq!(summary.fee, 4_000);
     }
 
     /// A non-migration-shaped PCZT (here, a memo-carrying migration PCZT that the

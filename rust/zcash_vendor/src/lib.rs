@@ -8,6 +8,7 @@ pub use bip32;
 pub use orchard;
 pub use pasta_curves;
 pub use pczt;
+pub use rand_core;
 pub use ripemd;
 pub use secp256k1;
 pub use sha2;

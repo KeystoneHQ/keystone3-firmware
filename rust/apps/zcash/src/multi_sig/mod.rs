@@ -18,7 +18,7 @@ use alloc::{
 use core::num::NonZeroU8;
 
 use zcash_vendor::{
-    transparent::zip48,
+    zcash_keys::keys::transparent::zip48,
     zcash_protocol::consensus::{self, NetworkConstants},
     zip32,
 };
@@ -196,7 +196,7 @@ pub fn signature_status(
     let pczt = Pczt::parse(pczt_bytes)
         .map_err(|e| ZcashError::InvalidPczt(format!("{e:?}")))?;
     let mut fewest: Option<usize> = None;
-    Verifier::new(pczt)
+    Verifier::new(pczt)?
         .with_transparent(
             |bundle| -> Result<(), zcash_vendor::pczt::roles::verifier::TransparentError<ZcashError>> {
                 for input in bundle.inputs() {

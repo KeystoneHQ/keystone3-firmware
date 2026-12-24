@@ -232,7 +232,7 @@ pub(crate) fn check_transparent_derivation<
 >(
     params: &P,
     account_index: zip32::AccountId,
-    xpub: &transparent::keys::AccountPubKey,
+    xpub: &zcash_vendor::zcash_keys::keys::transparent::AccountPubKey,
     pubkey: &[u8; 33],
     derivation: &transparent::pczt::Bip32Derivation,
     field_label: &str,
@@ -367,24 +367,32 @@ mod consistency_tests {
 
     /// Builds a PCZT with the given transaction header and Orchard and Ironwood
     /// bundles, and no transparent or Sapling bundle.
+    fn try_pczt_with_header(
+        version: TxVersion,
+        consensus_branch_id: BranchId,
+        orchard: Option<zcash_vendor::orchard::pczt::Bundle>,
+        ironwood: Option<zcash_vendor::orchard::pczt::Bundle>,
+    ) -> Result<Pczt, ::pczt::roles::creator::Error> {
+        Creator::build_from_parts(PcztParts::from_parts(
+            MainNetwork,
+            version,
+            consensus_branch_id,
+            0,
+            BlockHeight::from_u32(10),
+            None,
+            None,
+            orchard,
+            ironwood,
+        ))
+    }
+
     fn pczt_with_header(
         version: TxVersion,
         consensus_branch_id: BranchId,
         orchard: Option<zcash_vendor::orchard::pczt::Bundle>,
         ironwood: Option<zcash_vendor::orchard::pczt::Bundle>,
     ) -> Pczt {
-        Creator::build_from_parts(PcztParts {
-            params: MainNetwork,
-            version,
-            consensus_branch_id,
-            lock_time: 0,
-            expiry_height: BlockHeight::from_u32(10),
-            transparent: None,
-            sapling: None,
-            orchard,
-            ironwood,
-        })
-        .unwrap()
+        try_pczt_with_header(version, consensus_branch_id, orchard, ironwood).unwrap()
     }
 
     #[derive(Serialize, Deserialize)]
@@ -487,10 +495,13 @@ mod consistency_tests {
 
     #[test]
     fn rejects_unsupported_transaction_formats() {
-        for (version, branch_id) in [
-            (TxVersion::V4, BranchId::Nu8),
-            (TxVersion::V6, BranchId::Nu6_2),
-        ] {
+        // A V4 PCZT no longer reaches our own validator: canonical `librustzcash`'s
+        // Creator refuses to build one, which enforces the same invariant a layer down.
+        assert!(matches!(
+            try_pczt_with_header(TxVersion::V4, BranchId::Nu8, None, None),
+            Err(::pczt::roles::creator::Error::UnsupportedTxVersion)
+        ));
+        for (version, branch_id) in [(TxVersion::V6, BranchId::Nu6_2)] {
             assert_eq!(
                 validate_supported_pczt(&pczt_with_header(version, branch_id, None, None)),
                 Err(ZcashError::InvalidPczt(
@@ -591,6 +602,29 @@ pub(crate) mod test_support {
         zip32,
     };
 
+    /// Clears the dummy spend keys the builder leaves on padding actions.
+    ///
+    /// Canonical `librustzcash` refuses to construct a signer for a PCZT that still
+    /// carries one (`ValidationError::DummySpendKey`), on the grounds that a signer must
+    /// never be handed dummy secrets, so a fixture that goes straight from the builder to
+    /// the signer has to clear them. A coordinator reaches the same state by finalizing
+    /// the transaction's IO, which signs each padding action with its key before dropping
+    /// it; these samples are not finalized, because the check and parse paths under test
+    /// run against what arrives before finalization.
+    ///
+    /// Use [`sample_ironwood_pczt_with_dummy_keys`] where the dummy keys themselves are
+    /// what a test exercises.
+    pub(crate) fn clear_dummy_spend_keys(pczt: Pczt) -> Pczt {
+        use zcash_vendor::pczt::roles::redactor::Redactor;
+        // `alpha` stays: it is the spend authorization randomizer the check path needs to
+        // recompute each action's `rk`, so a coordinator keeps it for the review screen.
+        Redactor::new(pczt)
+            .unwrap()
+            .redact_orchard_with(|mut r| r.redact_actions(|mut ar| ar.clear_spend_dummy_sk()))
+            .redact_ironwood_with(|mut r| r.redact_actions(|mut ar| ar.clear_spend_dummy_sk()))
+            .finish()
+    }
+
     pub(crate) struct SamplePczt {
         pub(crate) bytes: Vec<u8>,
         pub(crate) seed: Vec<u8>,
@@ -669,7 +703,7 @@ pub(crate) mod test_support {
         seed_fingerprint: [u8; 32],
         path: Vec<u32>,
     ) -> Vec<u8> {
-        Updater::new(Pczt::parse(bytes).unwrap())
+        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
             .update_ironwood_with(|mut bundle| {
                 for action_index in 0..bundle.bundle().actions().len() {
                     let derivation =
@@ -693,7 +727,7 @@ pub(crate) mod test_support {
         seed_fingerprint: [u8; 32],
         path: Vec<u32>,
     ) -> Vec<u8> {
-        Updater::new(Pczt::parse(bytes).unwrap())
+        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
             .update_ironwood_with(|mut bundle| {
                 let dummy_action_indices = bundle
                     .bundle()
@@ -725,6 +759,16 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn sample_ironwood_pczt() -> SamplePczt {
+        sample_ironwood_pczt_impl(true)
+    }
+
+    /// The same sample with the builder's dummy spend keys left in place, for the tests
+    /// that drive IO finalization themselves and assert on what it does to them.
+    pub(crate) fn sample_ironwood_pczt_with_dummy_keys() -> SamplePczt {
+        sample_ironwood_pczt_impl(false)
+    }
+
+    fn sample_ironwood_pczt_impl(clear_dummy: bool) -> SamplePczt {
         let params = Nu6_3Network;
         let seed = [7u8; 32];
         let ufvk_text = derive_ufvk(&params, &seed, "m/32'/133'/0'").unwrap();
@@ -795,7 +839,7 @@ pub(crate) mod test_support {
             .add_ironwood_output::<zip317::FeeRule>(
                 Some(orchard_ovk),
                 recipient,
-                Zatoshis::const_from_u64(990_000),
+                Zatoshis::const_from_u64(998_000),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -817,7 +861,7 @@ pub(crate) mod test_support {
             ],
         )
         .unwrap();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_ironwood_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(derivation);
@@ -828,7 +872,11 @@ pub(crate) mod test_support {
             .finish();
 
         SamplePczt {
-            bytes: pczt.serialize().unwrap(),
+            bytes: if clear_dummy {
+                clear_dummy_spend_keys(pczt).serialize().unwrap()
+            } else {
+                pczt.serialize().unwrap()
+            },
             seed: seed.to_vec(),
             ufvk_text,
             seed_fingerprint,
@@ -909,8 +957,9 @@ pub(crate) mod test_support {
             .0
             .encode(&params);
 
-        // The Orchard note being migrated: output (990_000) + cross-pool fee (20_000),
-        // so there is no change output.
+        // The Orchard note being migrated: output (1_006_000) + cross-pool fee (4_000,
+        // four actions at the ZIP 2009 Revision 2 marginal fee), so there is no change
+        // output.
         let value = orchard::value::NoteValue::from_raw(1_010_000);
         let note = {
             let mut orchard_builder = orchard::builder::Builder::new(
@@ -977,7 +1026,7 @@ pub(crate) mod test_support {
             .add_ironwood_output::<zip317::FeeRule>(
                 Some(orchard_ovk),
                 recipient,
-                Zatoshis::const_from_u64(990_000),
+                Zatoshis::const_from_u64(1_006_000),
                 output_memo,
             )
             .unwrap();
@@ -1014,7 +1063,7 @@ pub(crate) mod test_support {
             ],
         )
         .unwrap();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_orchard_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(derivation);
@@ -1024,7 +1073,7 @@ pub(crate) mod test_support {
             .unwrap()
             .finish();
         let pczt = if let Some(action_index) = displayable_zero_action {
-            Updater::new(pczt)
+            Updater::new(pczt).unwrap()
                 .update_ironwood_with(|mut bundle| {
                     bundle.update_action_with(action_index, |mut action| {
                         action.set_output_user_address(output_user_address);
@@ -1038,7 +1087,7 @@ pub(crate) mod test_support {
         };
 
         SamplePczt {
-            bytes: pczt.serialize().unwrap(),
+            bytes: clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: seed.to_vec(),
             ufvk_text,
             seed_fingerprint,
@@ -1269,19 +1318,19 @@ pub(crate) mod test_support {
             .unwrap();
         let (orchard_bundle, _) = builder.build_for_pczt(&mut DeviceRng).unwrap();
         let seed_fingerprint = calculate_seed_fingerprint(&seed).unwrap();
-        let pczt = Creator::build_from_parts(PcztParts {
+        let pczt = Creator::build_from_parts(PcztParts::from_parts(
             params,
-            version: TxVersion::V6,
-            consensus_branch_id: BranchId::Nu6_3,
-            lock_time: 0,
-            expiry_height: BlockHeight::from_u32(10_000_000),
-            transparent: None,
-            sapling: None,
-            orchard: Some(orchard_bundle),
-            ironwood: None,
-        })
+            TxVersion::V6,
+            BranchId::Nu6_3,
+            0,
+            BlockHeight::from_u32(10_000_000),
+            None,
+            None,
+            Some(orchard_bundle),
+            None,
+        ))
         .unwrap();
-        let pczt = Updater::new(pczt)
+        let pczt = Updater::new(pczt).unwrap()
             .update_orchard_with(|mut bundle| {
                 let signing_action_accounts = bundle
                     .bundle()
@@ -1318,7 +1367,7 @@ pub(crate) mod test_support {
             .finish();
 
         SamplePczt {
-            bytes: pczt.serialize().unwrap(),
+            bytes: clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: seed.to_vec(),
             ufvk_text,
             seed_fingerprint,
@@ -1344,10 +1393,8 @@ pub(crate) mod legacy_test_support {
     #[cfg(feature = "multi_coins")]
     use zcash_vendor::pczt::Pczt;
     use zcash_vendor::{
-        transparent::{
-            bundle as transparent,
-            keys::{AccountPrivKey, IncomingViewingKey},
-        },
+        transparent::bundle as transparent,
+        zcash_keys::keys::transparent::{AccountPrivKey, IncomingViewingKey},
         zcash_protocol::{
             consensus::{BlockHeight, MainNetwork, NetworkType, NetworkUpgrade, Parameters},
             value::Zatoshis,
@@ -1401,7 +1448,7 @@ pub(crate) mod legacy_test_support {
         let derivation =
             zcash_vendor::transparent::pczt::Bip32Derivation::parse(seed_fingerprint, path)
                 .unwrap();
-        Updater::new(Pczt::parse(bytes).unwrap())
+        Updater::new(Pczt::parse(bytes).unwrap()).unwrap()
             .update_transparent_with(|mut bundle| {
                 bundle.update_input_with(0, |mut input| {
                     input.set_bip32_derivation(input_pubkey, derivation);
@@ -1444,7 +1491,7 @@ pub(crate) mod legacy_test_support {
             .unwrap()
             .default_address();
         let input_sk = account.derive_external_secret_key(address_index).unwrap();
-        let input_pubkey = input_sk.public_key(&bitcoin::secp256k1::Secp256k1::signing_only());
+        let input_pubkey = input_sk.public_key();
 
         let recipient_account =
             AccountPrivKey::from_seed(&params, &[8u8; 32], zip32::AccountId::ZERO).unwrap();
@@ -1489,7 +1536,7 @@ pub(crate) mod legacy_test_support {
             .unwrap();
         let seed_fingerprint = calculate_seed_fingerprint(&seed).unwrap();
         let input_pubkey = input_pubkey.serialize();
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_transparent_with(|mut bundle| {
                 let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
                     seed_fingerprint,
@@ -1514,7 +1561,7 @@ pub(crate) mod legacy_test_support {
             .to_string();
 
         LegacyTransparentSample {
-            bytes: pczt.serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: seed.to_vec(),
             seed_fingerprint,
             #[cfg(feature = "multi_coins")]
@@ -1539,17 +1586,14 @@ pub(crate) mod multi_sig_test_support {
 
     use ::pczt::roles::{creator::Creator, updater::Updater};
     use keystore::algorithms::zcash::{calculate_seed_fingerprint, derive_ufvk};
-    use rand_core::OsRng;
     use zcash_primitives::transaction::{
-        builder::{BuildConfig, Builder, PcztResult},
+        builder::{BuildConfig, Builder, BundlePadding, PcztResult},
         fees::zip317,
     };
+    use crate::rng::DeviceRng;
     use zcash_vendor::{
-        transparent::{
-            bundle as transparent,
-            keys::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
-            zip48,
-        },
+        transparent::bundle as transparent,
+        zcash_keys::keys::transparent::{zip48, AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
         zcash_protocol::{
             consensus::{MainNetwork, NetworkConstants, NetworkUpgrade, Parameters},
             value::Zatoshis,
@@ -1632,14 +1676,14 @@ pub(crate) mod multi_sig_test_support {
             .unwrap()
             .derive_external_secret_key(NonHardenedChildIndex::from_index(0).unwrap())
             .unwrap()
-            .public_key(&bitcoin::secp256k1::Secp256k1::signing_only())
+            .public_key()
             .serialize();
         let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
             sample.seed_fingerprint,
             super::legacy_test_support::legacy_transparent_path_for_account(0),
         )
         .unwrap();
-        let bytes = Updater::new(zcash_vendor::pczt::Pczt::parse(&sample.bytes).unwrap())
+        let bytes = Updater::new(zcash_vendor::pczt::Pczt::parse(&sample.bytes).unwrap()).unwrap()
             .update_transparent_with(|mut bundle| {
                 bundle.update_output_with(1, |mut output| {
                     output.set_bip32_derivation(legacy_pubkey, derivation);
@@ -1690,7 +1734,7 @@ pub(crate) mod multi_sig_test_support {
             minter
                 .add_output(None, recipient, value, Memo::Empty.encode().into_bytes())
                 .unwrap();
-            let (bundle, meta) = minter.build::<i64>(&mut OsRng).unwrap().unwrap();
+            let (bundle, meta) = minter.build::<i64>(&mut DeviceRng).unwrap().unwrap();
             let action = bundle
                 .actions()
                 .get(meta.output_action_index(0).unwrap())
@@ -1710,7 +1754,10 @@ pub(crate) mod multi_sig_test_support {
             );
             tree.append(leaf, Retention::Marked).unwrap();
             tree.checkpoint(9_999_999).unwrap();
-            let path = tree.witness_at_checkpoint_depth(0.into(), 0).unwrap().unwrap();
+            let path = tree
+                .witness_at_checkpoint_depth(0.into(), 0)
+                .unwrap()
+                .unwrap();
             let anchor = path.root(leaf);
             (anchor.into(), path.into())
         };
@@ -1727,7 +1774,8 @@ pub(crate) mod multi_sig_test_support {
                 sapling_anchor: None,
                 orchard_anchor: Some(anchor),
                 ironwood_anchor: None,
-                orchard_pool_bundle_type: orchard::builder::BundleType::DEFAULT,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
             },
         );
         builder
@@ -1745,12 +1793,15 @@ pub(crate) mod multi_sig_test_support {
             orchard_meta,
             ..
         } = builder
-            .build_for_pczt(OsRng, &zip317::FeeRule::standard())
+            .build_for_pczt(DeviceRng, &zip317::FeeRule::standard())
             .unwrap();
         let spend_action_index = orchard_meta.spend_action_index(0).unwrap();
 
         let seed_fingerprint = calculate_seed_fingerprint(&OUR_SEED).unwrap();
-        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let change_address_text =
+            zcash_vendor::zcash_keys::address::Receiver::Transparent(change_address)
+                .to_zcash_address(params.network_type())
+                .encode();
         let change_pubkey = participant_pubkey(&params, &OUR_SEED, Scope::Internal, 0);
         let spend_derivation = orchard::pczt::Zip32Derivation::parse(
             seed_fingerprint,
@@ -1767,7 +1818,7 @@ pub(crate) mod multi_sig_test_support {
         )
         .unwrap();
 
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_orchard_with(|mut bundle| {
                 bundle.update_action_with(spend_action_index, |mut action| {
                     action.set_spend_zip32_derivation(spend_derivation);
@@ -1787,7 +1838,7 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: pczt.serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text,
@@ -1819,7 +1870,7 @@ pub(crate) mod multi_sig_test_support {
         zip48::AccountPrivKey::from_seed(params, seed, zip32::AccountId::ZERO)
             .unwrap()
             .derive_signing_key(scope, NonHardenedChildIndex::from_index(index).unwrap())
-            .public_key(&bitcoin::secp256k1::Secp256k1::signing_only())
+            .public_key()
             .serialize()
     }
 
@@ -1897,10 +1948,8 @@ pub(crate) mod multi_sig_test_support {
             derive_address(&wallet, Scope::External, 0).expect("address 0 derives");
 
         // The coin being spent pays the wallet's own P2SH address.
-        let coin = transparent::TxOut::new(
-            Zatoshis::const_from_u64(1_000_000),
-            address.script().into(),
-        );
+        let coin =
+            transparent::TxOut::new(Zatoshis::const_from_u64(1_000_000), address.script().into());
 
         // Somewhere for the funds to go; the recipient is nobody in particular.
         let recipient_account =
@@ -1927,7 +1976,8 @@ pub(crate) mod multi_sig_test_support {
                 sapling_anchor: None,
                 orchard_anchor: None,
                 ironwood_anchor: None,
-                orchard_pool_bundle_type: orchard::builder::BundleType::DEFAULT,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
             },
         );
         builder
@@ -1950,7 +2000,7 @@ pub(crate) mod multi_sig_test_support {
         }
 
         let PcztResult { pczt_parts, .. } = builder
-            .build_for_pczt(OsRng, &zip317::FeeRule::standard())
+            .build_for_pczt(DeviceRng, &zip317::FeeRule::standard())
             .unwrap();
 
         let seed_fingerprint = calculate_seed_fingerprint(&OUR_SEED).unwrap();
@@ -1967,10 +2017,15 @@ pub(crate) mod multi_sig_test_support {
         let input_pubkey =
             participant_pubkey(&params, &derivation_seed, Scope::External, input_index);
 
-        let recipient_address = recipient.to_zcash_address(params.network_type()).encode();
-        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let recipient_address = zcash_vendor::zcash_keys::address::Receiver::Transparent(recipient)
+            .to_zcash_address(params.network_type())
+            .encode();
+        let change_address_text =
+            zcash_vendor::zcash_keys::address::Receiver::Transparent(change_address)
+                .to_zcash_address(params.network_type())
+                .encode();
         let change_pubkey = participant_pubkey(&params, &derivation_seed, Scope::Internal, 0);
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_transparent_with(|mut bundle| {
                 let derivation = zcash_vendor::transparent::pczt::Bip32Derivation::parse(
                     derivation_fingerprint,
@@ -2007,7 +2062,7 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: pczt.serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text: derive_ufvk(
@@ -2062,7 +2117,8 @@ pub(crate) mod multi_sig_test_support {
                 sapling_anchor: None,
                 orchard_anchor: None,
                 ironwood_anchor: None,
-                orchard_pool_bundle_type: orchard::builder::BundleType::DEFAULT,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
             },
         );
         builder
@@ -2080,14 +2136,19 @@ pub(crate) mod multi_sig_test_support {
             .unwrap();
 
         let PcztResult { pczt_parts, .. } = builder
-            .build_for_pczt(OsRng, &zip317::FeeRule::standard())
+            .build_for_pczt(DeviceRng, &zip317::FeeRule::standard())
             .unwrap();
 
         let seed_fingerprint = calculate_seed_fingerprint(&OUR_SEED).unwrap();
-        let recipient_address = recipient.to_zcash_address(params.network_type()).encode();
-        let change_address_text = change_address.to_zcash_address(params.network_type()).encode();
+        let recipient_address = zcash_vendor::zcash_keys::address::Receiver::Transparent(recipient)
+            .to_zcash_address(params.network_type())
+            .encode();
+        let change_address_text =
+            zcash_vendor::zcash_keys::address::Receiver::Transparent(change_address)
+                .to_zcash_address(params.network_type())
+                .encode();
         let change_pubkey = participant_pubkey(&params, &OUR_SEED, Scope::Internal, 0);
-        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap())
+        let pczt = Updater::new(Creator::build_from_parts(pczt_parts).unwrap()).unwrap()
             .update_transparent_with(|mut bundle| {
                 // The input is left without a derivation or a redeem script, so the
                 // device can only conclude that it is somebody else's.
@@ -2112,7 +2173,7 @@ pub(crate) mod multi_sig_test_support {
             .finish();
 
         P2shTransparentSample {
-            bytes: pczt.serialize().unwrap(),
+            bytes: super::test_support::clear_dummy_spend_keys(pczt).serialize().unwrap(),
             seed: OUR_SEED.to_vec(),
             seed_fingerprint,
             ufvk_text: derive_ufvk(

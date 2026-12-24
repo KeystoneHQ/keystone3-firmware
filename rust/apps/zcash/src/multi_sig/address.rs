@@ -9,8 +9,10 @@
 use alloc::string::ToString;
 
 use zcash_vendor::{
-    transparent::{address::TransparentAddress, keys::NonHardenedChildIndex},
+    transparent::address::TransparentAddress,
+    zcash_keys::keys::transparent::NonHardenedChildIndex,
     zcash_address::ZcashAddress,
+    zcash_keys::address::Receiver,
     zcash_protocol::consensus::{self},
     zcash_script::script,
     zip32::Scope,
@@ -43,7 +45,9 @@ pub fn derive_encoded_address<P: consensus::Parameters>(
     index: u32,
 ) -> Result<alloc::string::String, ZcashError> {
     let (address, _) = derive_address(wallet, scope, index)?;
-    Ok(address.to_zcash_address(params.network_type()).encode())
+    Ok(Receiver::Transparent(address)
+        .to_zcash_address(params.network_type())
+        .encode())
 }
 
 /// Whether `address` is one this wallet controls at `(scope, index)`.
@@ -67,7 +71,7 @@ mod tests {
     use alloc::{string::String, vec::Vec};
 
     use zcash_vendor::{
-        transparent::zip48,
+        zcash_keys::keys::transparent::zip48,
         zcash_protocol::consensus::{MainNetwork, Parameters, TestNetwork},
         zip32::{self, Scope},
     };
@@ -156,7 +160,7 @@ mod tests {
         let params = MainNetwork;
         let wallet = wallet_2_of_2(&params);
         let (address, _) = derive_address(&wallet, Scope::External, 0).unwrap();
-        let address = address.to_zcash_address(params.network_type());
+        let address = Receiver::Transparent(address).to_zcash_address(params.network_type());
 
         assert!(is_wallet_address(&params, &wallet, Scope::External, 0, &address).unwrap());
         assert!(!is_wallet_address(&params, &wallet, Scope::External, 1, &address).unwrap());
@@ -239,8 +243,14 @@ mod tests {
         use crate::multi_sig::key_info_expression;
 
         let main = key_info_expression(&MainNetwork, &[7u8; 32], 0).unwrap();
-        assert_ne!(main, key_info_expression(&TestNetwork, &[7u8; 32], 0).unwrap());
-        assert_ne!(main, key_info_expression(&MainNetwork, &[7u8; 32], 1).unwrap());
+        assert_ne!(
+            main,
+            key_info_expression(&TestNetwork, &[7u8; 32], 0).unwrap()
+        );
+        assert_ne!(
+            main,
+            key_info_expression(&MainNetwork, &[7u8; 32], 1).unwrap()
+        );
     }
 
     /// A seed buffer the keystore never filled is all zeros. Handing out a key for it

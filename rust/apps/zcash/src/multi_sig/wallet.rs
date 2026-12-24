@@ -170,7 +170,7 @@ mod tests {
     use alloc::{string::String, vec::Vec};
 
     use zcash_vendor::{
-        transparent::zip48,
+        zcash_keys::keys::transparent::zip48,
         zcash_protocol::consensus::{MainNetwork, TestNetwork},
         zip32,
     };

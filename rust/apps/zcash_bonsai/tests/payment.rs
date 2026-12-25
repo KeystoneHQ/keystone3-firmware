@@ -7,7 +7,8 @@
 //! followed by 28 bytes of 42.
 
 use app_zcash_bonsai::{
-    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, Vault, REPLY_CAPACITY,
+    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, Reviewed, Vault,
+    REPLY_CAPACITY,
 };
 use bitcoin::{
     bip32::{DerivationPath, Xpriv},
@@ -275,6 +276,52 @@ fn marks_a_deposit_into_the_vault() {
     reviewed.mark_vault(&Vault::new(Network::Test, &key).unwrap());
     assert!(reviewed.review().outputs[0].mine);
     assert_eq!(reviewed.review().total_zat, total);
+}
+
+/// `own_legacy_outputs.pczt` spends a legacy coin at `m/44'/1'/0'/0/3`. Each of its legacy
+/// outputs carries a derivation for the wallet's seed: to its keys at `m/44'/1'/0'/0/0` and
+/// `m/44'/1'/0'/1/5`, to another key that claims `m/44'/1'/0'/0/1`, and to the spent key.
+/// The account's keys confirm all but the third, which show as the user's. The internal key
+/// and the spent one are change and leave the amount. Nothing is marked when the device has
+/// no key for the network. The derivations don't change what the device signs.
+#[test]
+fn marks_legacy_outputs_to_the_account_keys() {
+    let payment = || Request {
+        legacy_keys: vec![LegacyKey {
+            internal: false,
+            index: 3,
+        }],
+        ..request(include_bytes!("fixtures/own_legacy_outputs.pczt"), 0, false)
+    };
+    let review = || payment().review(&wallet(), REPLY_CAPACITY).unwrap();
+    let marks = |reviewed: &Reviewed| {
+        let outputs = &reviewed.review().outputs;
+        outputs
+            .iter()
+            .map(|o| (o.mine, o.change))
+            .collect::<Vec<_>>()
+    };
+    let mut reviewed = review();
+    let total = reviewed.review().total_zat;
+    reviewed.mark_legacy_outputs(|scope, index| {
+        SeedKeys.public_key(&format!("m/44'/1'/0'/{scope}/{index}"))
+    });
+    assert_eq!(
+        marks(&reviewed),
+        [
+            (true, false),
+            (true, true),
+            (false, false),
+            (true, true),
+            (false, false)
+        ]
+    );
+    assert_eq!(reviewed.review().total_zat, total - 250_000);
+    let mut unconfirmed = review();
+    unconfirmed.mark_legacy_outputs(|_, _| None);
+    assert_eq!(marks(&unconfirmed), [(false, false); 5]);
+    assert_eq!(unconfirmed.review().total_zat, total);
+    sign(&payment(), REPLY_CAPACITY).unwrap();
 }
 
 /// The device signs a legacy coin through the firmware's keys beside a PQ coin, and

@@ -86,26 +86,29 @@ void GuiAnimatingQRCodeInitWithCustomSize(lv_obj_t* parent, GenerateUR dataFunc,
     GuiModelURGenerateQRCode(dataFunc);
 }
 
+// Draws the first frame on both QR codes, since a single part UR gets no further updates.
 void GuiAnimantingQRCodeFirstUpdate(char* data, uint16_t len)
 {
-    GuiAnimatingQRCodeUpdate(data, len);
+    if (g_qrcode != NULL) {
+        lv_qrcode_update(g_qrcode, data, len);
+    }
+    lv_obj_t *fullscreen_qrcode = GuiFullscreenModeGetCreatedObject();
+    if (fullscreen_qrcode != NULL) {
+        lv_qrcode_update(fullscreen_qrcode, data, len);
+    }
     g_timer = lv_timer_create(TimerHandler, TIMER_UPDATE_INTERVAL, NULL);
     if (g_showPending) {
         GuiPendingHintBoxRemove();
     }
 }
 
+// Draws the next frame on the QR code that is on screen. The other one keeps an older frame until it is shown.
 void GuiAnimatingQRCodeUpdate(char* data, uint16_t len)
 {
     if (g_qrcode == NULL) {
         return;
     }
-    lv_qrcode_update(g_qrcode, data, len);
-
-    lv_obj_t *fullscreen_qrcode = GuiFullscreenModeGetCreatedObjectWhenVisible();
-    if (fullscreen_qrcode) {
-        lv_qrcode_update(fullscreen_qrcode, data, len);
-    }
+    lv_qrcode_update_fixed_mask(GuiFullscreenModeIsOpen() ? GuiFullscreenModeGetCreatedObject() : g_qrcode, data, len);
 }
 
 void GuiAnimatingQRCodeDestroyTimer()

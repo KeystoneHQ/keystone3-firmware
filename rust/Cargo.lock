@@ -558,6 +558,7 @@ dependencies = [
  "rand_core 0.10.1",
  "serde",
  "zakura-address",
+ "zakura-pasta-curves",
  "zakura-pczt",
  "zakura-primitives",
  "zakura-protocol",

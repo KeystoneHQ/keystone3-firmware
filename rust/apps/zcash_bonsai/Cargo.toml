@@ -16,6 +16,10 @@ rand_core = { version = "0.10", default-features = false }
 serde = { workspace = true }
 transparent = { package = "zakura-transparent", version = "=7.0.1-rc.3", default-features = false }
 wallet-pczt = { package = "zakura-pczt", version = "=0.2.0-rc.9", default-features = false, features = ["v3-signer"] }
+# Only for its feature, which `zcash_vendor` sets on `pasta_curves` too. Inlined field
+# arithmetic outgrows the device's instruction cache. Renamed because its library is also
+# called `pasta_curves`.
+zakura-curves = { package = "zakura-pasta-curves", version = "=7.0.1-rc.3", default-features = false, features = ["uninline-portable"] }
 zeroize = { workspace = true }
 zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 

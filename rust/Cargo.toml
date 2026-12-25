@@ -137,3 +137,5 @@ zcash_keys = { git = "https://github.com/valargroup/librustzcash.git", rev = "a1
 zcash_primitives = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
+# The Bonsai key in the zcash-accounts export, until a release has it.
+ur-registry = { git = "https://github.com/valargroup/keystone-sdk-rust.git", rev = "c790a40f7e043ee21644c84717a8ae6ab43045bc" }

@@ -2892,7 +2892,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07033963ba89ebaf1584d767badaa2e8fcec21aedea6b8c0346d487d49c28667"
 dependencies = [
  "cfg-if",
- "windows-targets 0.53.2",
+ "windows-targets 0.48.5",
 ]
 
 [[package]]
@@ -5244,8 +5244,7 @@ dependencies = [
 [[package]]
 name = "ur-registry"
 version = "1.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e20351479cae2f2f28771f1c8f6b9532209c054cd39e5c754edef0247d6dbfe8"
+source = "git+https://github.com/valargroup/keystone-sdk-rust.git?rev=c790a40f7e043ee21644c84717a8ae6ab43045bc#c790a40f7e043ee21644c84717a8ae6ab43045bc"
 dependencies = [
  "bs58",
  "hex",

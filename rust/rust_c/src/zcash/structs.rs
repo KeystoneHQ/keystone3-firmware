@@ -24,6 +24,8 @@ pub struct DisplayPczt {
     pub total_transfer_value: PtrString,
     pub fee_value: PtrString,
     pub has_sapling: bool,
+    /// Whether the payment names a network upgrade this firmware doesn't know.
+    pub unknown_upgrade: bool,
     /// The network of a Bonsai request, which the screen names. Null for a PCZT.
     pub bonsai_network: PtrString,
     /// Set, in place of a payment, for a Bonsai key request.
@@ -48,6 +50,7 @@ impl From<&ParsedPczt> for DisplayPczt {
             total_transfer_value: convert_c_char(pczt.get_total_transfer_value()),
             fee_value: convert_c_char(pczt.get_fee_value()),
             has_sapling: pczt.get_has_sapling(),
+            unknown_upgrade: pczt.get_unknown_upgrade(),
             bonsai_network: null_mut(),
             bonsai_keys: null_mut(),
         }

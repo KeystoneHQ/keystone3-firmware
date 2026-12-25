@@ -17,8 +17,14 @@ use orchard::{
     ValuePool,
 };
 use pasta_curves::pallas;
-use primitives::transaction::pq::pczt::{self as section, SignerError};
-use protocol::{consensus::NetworkType, memo::Memo};
+use primitives::transaction::{
+    pq::pczt::{self as section, SignerError},
+    TransactionBranch,
+};
+use protocol::{
+    consensus::{BranchId, NetworkType},
+    memo::Memo,
+};
 use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use transparent::{address::TransparentAddress, pq::ParameterSet, util::hash160};
@@ -99,6 +105,8 @@ pub struct Review {
     pub ironwood: ReviewedPool,
     pub total_zat: u64,
     pub fee_zat: u64,
+    /// Whether the payment names a branch ID this build doesn't know.
+    pub unknown_upgrade: bool,
 }
 
 /// A checked request waiting for the user's approval. It holds everything signing needs
@@ -113,6 +121,19 @@ pub struct Reviewed {
     pq_keys: Vec<u32>,
     transport_capacity: usize,
     review: Review,
+}
+
+/// Parses a payment envelope. A branch ID this build doesn't know is checked under the
+/// NU8 rules, and signatures commit to the ID in the envelope. A known branch from before
+/// NU8 is still refused.
+fn parse_payment(bytes: &[u8], network: NetworkType) -> Result<Pczt, Error> {
+    Pczt::parse_on_device_with_branch(bytes, network, |raw| {
+        BranchId::try_from(raw)
+            .ok()
+            .map(TransactionBranch::from)
+            .or_else(|| TransactionBranch::compatible_nu8(raw))
+    })
+    .map_err(|_| Error::Envelope)
 }
 
 impl Request {
@@ -144,7 +165,7 @@ impl Request {
         }
         check_key_origin(self.account, 0)?;
         let network = self.network.into();
-        let pczt = Pczt::parse_on_device(&self.envelope, network).map_err(|_| Error::Envelope)?;
+        let pczt = parse_payment(&self.envelope, network)?;
         let pq = pczt.pq_transparent();
         let legacy = pczt.transparent();
         if self.legacy_keys.len() != legacy.inputs().len()
@@ -267,8 +288,7 @@ impl Request {
         // before it signs. A dry run that holds no key does that before review. Only a retry
         // carries any.
         if pq.inputs().iter().any(|input| !waits(input)) {
-            Pczt::parse_on_device(&self.envelope, network)
-                .map_err(|_| Error::Envelope)?
+            parse_payment(&self.envelope, network)?
                 .sign_bonsai(|_| Ok::<_, Infallible>(None))
                 .map_err(|e| match e {
                     BonsaiSigningError::Signing(SignerError::InvalidExistingSignature(index)) => {
@@ -373,6 +393,7 @@ impl Request {
             ironwood,
             total_zat,
             fee_zat: pczt.fee().map_err(|_| Error::Envelope)?.into_u64(),
+            unknown_upgrade: BranchId::try_from(pczt.transaction_branch().raw()).is_err(),
         };
         Ok(Reviewed {
             pczt,

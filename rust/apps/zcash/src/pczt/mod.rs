@@ -88,6 +88,20 @@ pub(crate) fn validate_supported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
     Ok(())
 }
 
+/// Returns the upgrade whose rules a PCZT is checked under. A branch ID this build
+/// doesn't know is taken as a later upgrade and gets the newest rules here, so a network
+/// upgrade alone doesn't need new firmware. Signatures commit to the ID in the PCZT, so
+/// they are only valid on the branch it names.
+fn branch_rules(pczt: &Pczt) -> BranchId {
+    BranchId::try_from(*pczt.global().consensus_branch_id()).unwrap_or(BranchId::Nu8)
+}
+
+/// Whether a PCZT names a branch ID this build doesn't know, which the review screen
+/// tells the user about. See [`branch_rules`] for how it is checked.
+fn has_unknown_upgrade(pczt: &Pczt) -> bool {
+    BranchId::try_from(*pczt.global().consensus_branch_id()).is_err()
+}
+
 /// Refuses an empty Orchard or Ironwood bundle with a nonzero balance, and a
 /// transaction that adds value to the Orchard pool from NU6.3 (ZIP 2006).
 /// Ironwood deposits stay allowed.
@@ -104,10 +118,7 @@ fn validate_orchard_protocol_bundle_balances(pczt: &Pczt) -> Result<(), ZcashErr
     let (magnitude, is_negative) = *pczt.orchard().value_sum();
     if is_negative
         && magnitude != 0
-        && BranchId::try_from(*pczt.global().consensus_branch_id())
-            .ok()
-            .and_then(|branch_id| branch_id.orchard_protocol_revision())
-            >= Some(OrchardProtocolRevision::V3)
+        && branch_rules(pczt).orchard_protocol_revision() >= Some(OrchardProtocolRevision::V3)
     {
         return Err(ZcashError::InvalidPczt(
             "transactions from NU6.3 can't add value to the Orchard pool".to_string(),
@@ -162,13 +173,10 @@ fn pczt_has_supported_transaction_format(pczt: &Pczt) -> bool {
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
     };
 
-    let orchard_revision = BranchId::try_from(*pczt.global().consensus_branch_id())
-        .ok()
-        .and_then(|branch_id| branch_id.orchard_protocol_revision());
     match (
         *pczt.global().tx_version(),
         *pczt.global().version_group_id(),
-        orchard_revision,
+        branch_rules(pczt).orchard_protocol_revision(),
     ) {
         (V5_TX_VERSION, V5_VERSION_GROUP_ID, Some(_)) => true,
         (V6_TX_VERSION, V6_VERSION_GROUP_ID, Some(OrchardProtocolRevision::V3)) => true,
@@ -201,23 +209,21 @@ fn validate_sapling_bundle_consistency(pczt: &Pczt) -> Result<(), ZcashError> {
     // ZIP 219: from NU8, nodes reject a transaction that adds value to the Sapling pool.
     // Naming the earlier branches keeps the rule for any branch after NU8.
     if sapling_value_sum < 0
-        && BranchId::try_from(*pczt.global().consensus_branch_id()).is_ok_and(|branch| {
-            !matches!(
-                branch,
-                BranchId::Sprout
-                    | BranchId::Overwinter
-                    | BranchId::Sapling
-                    | BranchId::Blossom
-                    | BranchId::Heartwood
-                    | BranchId::Canopy
-                    | BranchId::Nu5
-                    | BranchId::Nu6
-                    | BranchId::Nu6_1
-                    | BranchId::Nu6_2
-                    | BranchId::Nu6_3
-                    | BranchId::Nu7
-            )
-        })
+        && !matches!(
+            branch_rules(pczt),
+            BranchId::Sprout
+                | BranchId::Overwinter
+                | BranchId::Sapling
+                | BranchId::Blossom
+                | BranchId::Heartwood
+                | BranchId::Canopy
+                | BranchId::Nu5
+                | BranchId::Nu6
+                | BranchId::Nu6_1
+                | BranchId::Nu6_2
+                | BranchId::Nu6_3
+                | BranchId::Nu7
+        )
     {
         return Err(ZcashError::InvalidPczt(
             "transactions from NU8 can't add value to the Sapling pool".to_string(),
@@ -372,6 +378,12 @@ mod consistency_tests {
     use super::*;
     use crate::rng::DeviceRng;
 
+    /// The PCZT with its branch ID replaced by one this build doesn't know.
+    fn on_unknown_branch(pczt: Pczt) -> Pczt {
+        let bytes = PcztEncoding::V2.serialize(pczt).unwrap();
+        parse_pczt(&test_support::with_branch_id(&bytes, 0xdead_beef)).unwrap()
+    }
+
     /// Builds a PCZT with the given transaction header and Orchard and Ironwood
     /// bundles, and no transparent or Sapling bundle.
     fn pczt_with_header(
@@ -505,11 +517,13 @@ mod consistency_tests {
                 ))
             );
         }
+        assert!(!pczt_has_supported_transaction_format(&on_unknown_branch(
+            pczt_with_header(TxVersion::V4, BranchId::Nu8, None, None)
+        )));
         for version in [TxVersion::V5, TxVersion::V6] {
-            assert_eq!(
-                validate_supported_pczt(&pczt_with_header(version, BranchId::Nu8, None, None)),
-                Ok(())
-            );
+            let pczt = pczt_with_header(version, BranchId::Nu8, None, None);
+            assert_eq!(validate_supported_pczt(&pczt), Ok(()));
+            assert_eq!(validate_supported_pczt(&on_unknown_branch(pczt)), Ok(()));
         }
     }
 
@@ -544,12 +558,14 @@ mod consistency_tests {
                 deposit(BundleVersion::orchard_v3()),
                 None,
             );
-            assert_eq!(
-                validate_supported_pczt(&pczt),
-                Err(ZcashError::InvalidPczt(
-                    "transactions from NU6.3 can't add value to the Orchard pool".to_string()
-                ))
-            );
+            for pczt in [pczt.clone(), on_unknown_branch(pczt)] {
+                assert_eq!(
+                    validate_supported_pczt(&pczt),
+                    Err(ZcashError::InvalidPczt(
+                        "transactions from NU6.3 can't add value to the Orchard pool".to_string()
+                    ))
+                );
+            }
         }
         for pczt in [
             pczt_with_header(
@@ -619,6 +635,18 @@ pub(crate) mod test_support {
                 _ => MainNetwork.activation_height(nu),
             }
         }
+    }
+
+    /// Replaces the consensus branch ID in a serialized PCZT.
+    pub(crate) fn with_branch_id(bytes: &[u8], branch_id: u32) -> Vec<u8> {
+        // The magic and encoding version, then the first three fields of `Global`.
+        let (header, body) = bytes.split_at(8);
+        let ((tx_version, version_group_id, _), rest) =
+            postcard::take_from_bytes::<(u32, u32, u32)>(body).unwrap();
+        let global = (tx_version, version_group_id, branch_id);
+        let mut bytes = postcard::to_extend(&global, header.to_vec()).unwrap();
+        bytes.extend_from_slice(rest);
+        bytes
     }
 
     pub(crate) fn unsupported_orchard_spend_paths() -> Vec<Vec<u32>> {

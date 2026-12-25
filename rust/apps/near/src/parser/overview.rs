@@ -17,7 +17,13 @@ pub struct NearTxOverviewGeneral {
 }
 
 #[derive(Debug, Clone)]
+pub struct NearTxOverviewFallback {
+    pub raw_hash: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum NearTxOverview {
     Transfer(NearTxOverviewTransfer),
     General(NearTxOverviewGeneral),
+    HashFallback(NearTxOverviewFallback),
 }

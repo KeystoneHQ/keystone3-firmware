@@ -3,8 +3,7 @@ use alloc::string::String;
 use core::ops::Div;
 use serde::Serializer;
 
-pub const NEAR_THRESHOLD: u128 = 10000000000000000000;
-pub const NEAR_DIVIDER: f64 = 1_000_000_000_000_000_000_000_000f64;
+pub const YOCTO_PER_NEAR: u128 = 1_000_000_000_000_000_000_000_000;
 pub const GAS_DIVIDER: f64 = 1_000_000_000_000_f64;
 
 use serde_json;
@@ -40,11 +39,16 @@ fn merge(a: &mut Value, b: &Value) {
 }
 
 pub fn format_amount(value: u128) -> String {
-    if value > NEAR_THRESHOLD {
-        format!("{} {}", (value as f64).div(NEAR_DIVIDER), "NEAR")
-    } else {
-        format!("{} {}", value, "Yocto")
+    let whole = value / YOCTO_PER_NEAR;
+    let fraction = value % YOCTO_PER_NEAR;
+    if fraction == 0 {
+        return format!("{} NEAR", whole);
     }
+    let mut fraction_digits = format!("{:024}", fraction);
+    while fraction_digits.ends_with('0') {
+        fraction_digits.pop();
+    }
+    format!("{}.{} NEAR", whole, fraction_digits)
 }
 
 pub fn format_option_u128_amount<S>(v: &Option<u128>, serializer: S) -> Result<S::Ok, S::Error>
@@ -110,6 +114,21 @@ mod serde_json_value_updater_test {
         assert_eq!(
             r#"{"value1":"a","value2":"c","value3":"d"}"#,
             first_json_value.to_string()
+        );
+    }
+
+    #[test]
+    fn formats_yocto_as_near_with_trimmed_decimals() {
+        assert_eq!("0 NEAR", format_amount(0));
+        assert_eq!("1 NEAR", format_amount(YOCTO_PER_NEAR));
+        assert_eq!("0.00125 NEAR", format_amount(1_250_000_000_000_000_000_000));
+        assert_eq!(
+            "0.000000000000000000000123 NEAR",
+            format_amount(123)
+        );
+        assert_eq!(
+            "0.000000000000000000000001 NEAR",
+            format_amount(1)
         );
     }
 

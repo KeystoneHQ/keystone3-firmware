@@ -575,6 +575,16 @@ static const ChainItem_t g_chainTable[] = {
     {XPUB_TYPE_STELLAR_4,             ED25519,       "stellar_4",                "M/44'/148'/4'"    },
     {XPUB_TYPE_TON_BIP39,             ED25519,       "ton_bip39",                "M/44'/607'/0'"    },
     {XPUB_TYPE_ZEC_TRANSPARENT_LEGACY, SECP256K1,     "zec_transparent_legacy",   "M/44'/133'/0'"    },
+    {XPUB_TYPE_NEAR_0,                ED25519,      "near_0",                   "M/44'/397'/0'"    },
+    {XPUB_TYPE_NEAR_1,                ED25519,      "near_1",                   "M/44'/397'/1'"    },
+    {XPUB_TYPE_NEAR_2,                ED25519,      "near_2",                   "M/44'/397'/2'"    },
+    {XPUB_TYPE_NEAR_3,                ED25519,      "near_3",                   "M/44'/397'/3'"    },
+    {XPUB_TYPE_NEAR_4,                ED25519,      "near_4",                   "M/44'/397'/4'"    },
+    {XPUB_TYPE_NEAR_5,                ED25519,      "near_5",                   "M/44'/397'/5'"    },
+    {XPUB_TYPE_NEAR_6,                ED25519,      "near_6",                   "M/44'/397'/6'"    },
+    {XPUB_TYPE_NEAR_7,                ED25519,      "near_7",                   "M/44'/397'/7'"    },
+    {XPUB_TYPE_NEAR_8,                ED25519,      "near_8",                   "M/44'/397'/8'"    },
+    {XPUB_TYPE_NEAR_9,                ED25519,      "near_9",                   "M/44'/397'/9'"    },
 #endif
 
 #ifdef CYPHERPUNK_VERSION

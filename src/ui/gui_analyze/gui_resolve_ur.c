@@ -61,6 +61,7 @@ static SetChainData_t g_chainViewArray[] = {
     {REMAPVIEW_TON, (SetChainDataFunc)GuiSetTonUrData},
     {REMAPVIEW_TON_SIGNPROOF, (SetChainDataFunc)GuiSetTonUrData},
     {REMAPVIEW_AVAX, (SetChainDataFunc)GuiSetAvaxUrData},
+    {REMAPVIEW_NEAR, (SetChainDataFunc)GuiSetNearUrData},
     {REMAPVIEW_IOTA, (SetChainDataFunc)GuiSetIotaUrData},
     {REMAPVIEW_IOTA_SIGN_MESSAGE_HASH, (SetChainDataFunc)GuiSetIotaUrData},
     {REMAPVIEW_ZCASH, (SetChainDataFunc)GuiSetZcashUrData},

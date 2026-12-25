@@ -36,6 +36,7 @@ bool CheckViewTypeIsAllow(uint8_t viewType)
     case REMAPVIEW_ADA_SIGN_DATA:
     case REMAPVIEW_ADA_CATALYST:
     case REMAPVIEW_APT:
+    case REMAPVIEW_NEAR:
     case REMAPVIEW_AVAX:
     case REMAPVIEW_TRX:
     case REMAPVIEW_TRX_PERSONAL_MESSAGE:
@@ -90,6 +91,8 @@ static const ViewHandlerEntry g_viewHandlerMap[] = {
     {SolanaMessage, GuiGetSolSignQrCodeData, GuiGetSolSignQrCodeData, GuiGetSolCheckResult, CHAIN_SOL, REMAPVIEW_SOL_MESSAGE},
 
     {AptosTx, GuiGetAptosSignQrCodeData, NULL, GuiGetAptosCheckResult, CHAIN_APT, REMAPVIEW_APT},
+
+    {NearTx, GuiGetNearSignQrCodeData, NULL, GuiGetNearCheckResult, CHAIN_NEAR, REMAPVIEW_NEAR},
 
     {CardanoSignTxHash, GuiGetAdaSignTxHashQrCodeData, GuiGetAdaSignTxHashQrCodeData, GuiGetAdaSignTxHashCheckResult, CHAIN_ADA, REMAPVIEW_ADA_SIGN_TX_HASH},
     {CardanoSignData, GuiGetAdaSignSignDataQrCodeData, GuiGetAdaSignSignDataQrCodeData, GuiGetAdaSignDataCheckResult, CHAIN_ADA, REMAPVIEW_ADA_SIGN_DATA},

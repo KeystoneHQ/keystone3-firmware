@@ -160,6 +160,13 @@ extern bool g_reboot;
         FreeAptosMemory, \
     }, \
     { \
+        REMAPVIEW_NEAR, \
+        GUI_NEAR_PAGE_TEMPLATE, \
+        GuiGetNearData, \
+        NULL, \
+        FreeNearMemory, \
+    }, \
+    { \
         REMAPVIEW_ADA, \
         GUI_ADA_PAGE_TEMPLATE, \
         GuiGetAdaData, \

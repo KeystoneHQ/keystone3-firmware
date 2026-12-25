@@ -110,7 +110,7 @@ multi-coins = [
     "ethereum",
     "ltc",
     "doge",
-    # "near",  # Temporarily disabled
+    "near",
     "solana",
     "stellar",
     "sui",

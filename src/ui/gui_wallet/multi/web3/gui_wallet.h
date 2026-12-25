@@ -20,6 +20,7 @@ UREncodeResult *GuiGetFewchaDataByCoin(GuiChainCoinType coin);
 UREncodeResult *GuiGetNightlyDataByCoin(GuiChainCoinType coin);
 UREncodeResult *GuiGetIotaWalletData(void);
 UREncodeResult *GuiGetPetraData(void);
+UREncodeResult *GuiGetNearWalletData(void);
 UREncodeResult *GuiGetSolflareData(void);
 UREncodeResult *GuiGetHeliumData(void);
 UREncodeResult *GuiGetXBullData(void);

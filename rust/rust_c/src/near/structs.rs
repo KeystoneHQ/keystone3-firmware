@@ -17,6 +17,15 @@ pub struct DisplayNearTx {
     pub network: PtrString,
     pub overview: PtrT<DisplayNearTxOverview>,
     pub detail: PtrString,
+    pub signer: PtrString,
+    pub receiver: PtrString,
+    pub action_type: PtrString,
+    pub amount: PtrString,
+    pub gas: PtrString,
+    pub deposit: PtrString,
+    pub method: PtrString,
+    pub raw_hash: PtrString,
+    pub is_fallback: bool,
 }
 
 #[repr(C)]
@@ -59,11 +68,26 @@ impl Default for DisplayNearTxOverview {
     }
 }
 
+fn optional_c_char(value: &Option<alloc::string::String>) -> PtrString {
+    match value {
+        Some(text) if !text.is_empty() => convert_c_char(text.to_string()),
+        _ => null_mut(),
+    }
+}
+
 impl Free for DisplayNearTx {
     unsafe fn free(&self) {
         check_and_free_ptr!(self.overview);
         free_str_ptr!(self.network);
         free_str_ptr!(self.detail);
+        free_str_ptr!(self.signer);
+        free_str_ptr!(self.receiver);
+        free_str_ptr!(self.action_type);
+        free_str_ptr!(self.amount);
+        free_str_ptr!(self.gas);
+        free_str_ptr!(self.deposit);
+        free_str_ptr!(self.method);
+        free_str_ptr!(self.raw_hash);
     }
 }
 
@@ -89,7 +113,16 @@ impl From<ParsedNearTx> for DisplayNearTx {
         DisplayNearTx {
             network: convert_c_char(value.network.to_string()),
             overview: DisplayNearTxOverview::from(&value).c_ptr(),
-            detail: convert_c_char(value.detail),
+            detail: convert_c_char(value.detail.clone()),
+            signer: convert_c_char(value.review.signer.clone()),
+            receiver: convert_c_char(value.review.receiver.clone()),
+            action_type: convert_c_char(value.review.action_type.clone()),
+            amount: optional_c_char(&value.review.amount),
+            gas: optional_c_char(&value.review.gas),
+            deposit: optional_c_char(&value.review.deposit),
+            method: optional_c_char(&value.review.method),
+            raw_hash: optional_c_char(&value.review.raw_hash),
+            is_fallback: matches!(value.display_type, NearTxDisplayType::HashFallback),
         }
     }
 }
@@ -129,6 +162,12 @@ impl From<&ParsedNearTx> for DisplayNearTxOverview {
                         ..DisplayNearTxOverview::default()
                     };
                 }
+            }
+            NearTxDisplayType::HashFallback => {
+                return Self {
+                    display_type,
+                    ..DisplayNearTxOverview::default()
+                };
             }
         }
         DisplayNearTxOverview::default()

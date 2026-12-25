@@ -215,6 +215,20 @@ void HandleURResultViaUSBFunc(const void *data, uint32_t data_len, uint16_t requ
 {
 }
 
+URResultSendState_t StartURResultSend(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
+{
+    return UR_RESULT_SEND_ENDED;
+}
+
+URResultSendState_t StepURResultSend(void)
+{
+    return UR_RESULT_SEND_ENDED;
+}
+
+void CancelURResultSend(void)
+{
+}
+
 void HandleURResultViaUSBAsyncFunc(const void *data, uint32_t data_len, uint16_t requestID, StatusEnum status)
 {
     HandleURResultViaUSBFunc(data, data_len, requestID, status);

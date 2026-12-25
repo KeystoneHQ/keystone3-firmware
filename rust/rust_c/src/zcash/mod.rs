@@ -855,12 +855,15 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                 match signed {
                     Ok(signed_pczt) => match ZcashPczt::new(signed_pczt).try_into() {
                         Err(e) => UREncodeResult::from(e).c_ptr(),
-                        Ok(v) => UREncodeResult::encode(
-                            v,
-                            ZcashPczt::get_registry_type().get_type(),
-                            max_fragment_length,
-                        )
-                        .c_ptr(),
+                        Ok(v) => {
+                            let registry_type = ZcashPczt::get_registry_type().get_type();
+                            if over_usb {
+                                UREncodeResult::encode_full_response(v, registry_type).c_ptr()
+                            } else {
+                                UREncodeResult::encode(v, registry_type, max_fragment_length)
+                                    .c_ptr()
+                            }
+                        }
                     },
                     Err(e) => UREncodeResult::from(e).c_ptr(),
                 }
@@ -899,6 +902,8 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
     )
 }
 
+/// Signs for a USB host, which takes the reply as one complete UR rather than the first
+/// fragment of an animated one.
 #[cfg(feature = "cypherpunk")]
 #[no_mangle]
 pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(

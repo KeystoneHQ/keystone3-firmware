@@ -31,7 +31,7 @@
 #define PUB_KEY_SIZE                                    33
 
 static void DataParserTask(void *argument);
-void USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len);
+bool USBD_cdc_SendBuffer_Cb(const uint8_t *data, uint32_t len);
 
 static uint8_t g_dataParserCache[PARSER_CACHE_LEN];
 static cbuf_handle_t g_cBufHandle;
@@ -89,7 +89,12 @@ void CreateDataParserTask(void)
 {
     const osThreadAttr_t dataParserTask_attributes = {
         .name = "data_parser_task",
+#ifdef CYPHERPUNK_VERSION
+        // USB requests run the Zcash PCZT check here, which needs what SensitiveDataTask gives it over QR.
+        .stack_size = 1024 * 44,
+#else
         .stack_size = 1024 * 28,
+#endif
         .priority = (osPriority_t)osPriorityHigh,
     };
     g_dataParserHandle = osThreadNew(DataParserTask, NULL, &dataParserTask_attributes);

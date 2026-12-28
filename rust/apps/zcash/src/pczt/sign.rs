@@ -19,6 +19,7 @@ use zcash_vendor::{
         Pczt,
     },
     transparent,
+    zcash_protocol::consensus,
 };
 
 #[cfg(feature = "cypherpunk")]
@@ -34,6 +35,7 @@ use zcash_vendor::{
 use {
     blake2b_simd::Hash,
     core::cell::{Cell, RefCell},
+    zcash_vendor::zcash_protocol::consensus::NetworkConstants,
 };
 
 #[cfg(feature = "cypherpunk")]
@@ -77,13 +79,20 @@ impl PcztSigner for SeedSigner<'_> {
     }
 }
 
+/// Transparent signing takes its paths from the PCZT, so this build never reads the
+/// network; it is taken so both builds share one signature.
 #[cfg(not(feature = "cypherpunk"))]
-pub fn sign_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Vec<u8>> {
-    sign_pczt_with_encoding(pczt, seed, super::PcztEncoding::V2)
+pub fn sign_pczt<P: consensus::Parameters>(
+    params: &P,
+    pczt: Pczt,
+    seed: &[u8],
+) -> crate::Result<Vec<u8>> {
+    sign_pczt_with_encoding(params, pczt, seed, super::PcztEncoding::V2)
 }
 
 #[cfg(not(feature = "cypherpunk"))]
-pub(crate) fn sign_pczt_with_encoding(
+pub(crate) fn sign_pczt_with_encoding<P: consensus::Parameters>(
+    _params: &P,
     pczt: Pczt,
     seed: &[u8],
     encoding: super::PcztEncoding,
@@ -167,9 +176,9 @@ impl AskCacheSlot {
 /// One inline, scrubbed spend authorizing key slot shared by every PCZT and
 /// pool pass in a signing request.
 ///
-/// Create one cache per request, pass it to each PCZT signed with the same seed,
-/// never reuse it with another seed, and let it drop before the seed leaves
-/// request scope. A hit reuses the cached key without another ZIP 32 derivation.
+/// Create one cache per request, pass it to each PCZT signed with the same seed
+/// and network, never reuse it with another seed or network (the slot is keyed by
+/// account alone), and let it drop before the seed leaves request scope. A hit reuses the cached key without another ZIP 32 derivation.
 /// Changing account scrubs the old key before replacement; dropping the cache
 /// scrubs the final key.
 #[cfg(feature = "cypherpunk")]
@@ -200,6 +209,9 @@ impl Default for SpendAuthCache {
 struct SeedSigner<'a> {
     seed: &'a [u8],
     seed_fingerprint: [u8; 32],
+    /// The network's ZIP 32 coin type, which both the spend paths are checked against
+    /// and the keys are derived under.
+    coin_type: u32,
     /// Restricts checked production signing to the account the user reviewed.
     /// The raw `sign_pczt` helper passes `None` to preserve its unscoped API.
     selected_account: Option<zcash_vendor::zip32::AccountId>,
@@ -217,6 +229,7 @@ impl<'a> SeedSigner<'a> {
     fn new(
         seed: &'a [u8],
         seed_fingerprint: [u8; 32],
+        coin_type: u32,
         selected_account: Option<zcash_vendor::zip32::AccountId>,
         pool: ShieldedPool,
         ask_cache: &'a SpendAuthCache,
@@ -224,6 +237,7 @@ impl<'a> SeedSigner<'a> {
         Self {
             seed,
             seed_fingerprint,
+            coin_type,
             selected_account,
             pool,
             ask_cache,
@@ -235,13 +249,14 @@ impl<'a> SeedSigner<'a> {
         &self,
         account_index: zcash_vendor::zip32::AccountId,
     ) -> Result<orchard::keys::SpendAuthorizingKey, ZcashError> {
-        let osk = orchard::keys::SpendingKey::from_zip32_seed(self.seed, 133, account_index)
-            .map_err(|e| {
-                ZcashError::SigningError(format!(
-                    "failed to derive {} spending key: {e:?}",
-                    self.pool
-                ))
-            })?;
+        let osk =
+            orchard::keys::SpendingKey::from_zip32_seed(self.seed, self.coin_type, account_index)
+                .map_err(|e| {
+                    ZcashError::SigningError(format!(
+                        "failed to derive {} spending key: {e:?}",
+                        self.pool
+                    ))
+                })?;
         Ok(orchard::keys::SpendAuthorizingKey::from(&osk))
     }
 
@@ -330,7 +345,7 @@ impl PcztSigner for SeedSigner<'_> {
         let Some(account_index) = super::matching_seed_supported_orchard_account(
             &self.seed_fingerprint,
             action.spend().zip32_derivation().as_ref(),
-            133,
+            self.coin_type,
             self.pool,
         )?
         else {
@@ -364,18 +379,23 @@ impl PcztSigner for SeedSigner<'_> {
 ///
 /// Thin wrapper over `sign_and_redact_pczt`; see it for the full contract.
 #[cfg(feature = "cypherpunk")]
-pub fn sign_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Vec<u8>> {
-    sign_pczt_with_encoding(pczt, seed, super::PcztEncoding::V2)
+pub fn sign_pczt<P: consensus::Parameters>(
+    params: &P,
+    pczt: Pczt,
+    seed: &[u8],
+) -> crate::Result<Vec<u8>> {
+    sign_pczt_with_encoding(params, pczt, seed, super::PcztEncoding::V2)
 }
 
 #[cfg(feature = "cypherpunk")]
-pub(crate) fn sign_pczt_with_encoding(
+pub(crate) fn sign_pczt_with_encoding<P: consensus::Parameters>(
+    params: &P,
     pczt: Pczt,
     seed: &[u8],
     encoding: super::PcztEncoding,
 ) -> crate::Result<Vec<u8>> {
     encoding
-        .serialize(sign_and_redact_pczt(pczt, seed)?)
+        .serialize(sign_and_redact_pczt(params, pczt, seed)?)
         .map_err(|e| ZcashError::SigningError(format!("serialize signed PCZT: {e:?}")))
 }
 
@@ -385,8 +405,12 @@ pub(crate) fn sign_pczt_with_encoding(
 /// [`SpendAuthCache`]; the batch signing path instead reuses a request-scoped
 /// cache so PCZTs for the selected account share one derivation.
 #[cfg(feature = "cypherpunk")]
-pub fn sign_and_redact_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Pczt> {
-    sign_and_redact_pczt_with_cache(pczt, seed, None, &SpendAuthCache::new())
+pub fn sign_and_redact_pczt<P: consensus::Parameters>(
+    params: &P,
+    pczt: Pczt,
+    seed: &[u8],
+) -> crate::Result<Pczt> {
+    sign_and_redact_pczt_with_cache(params, pczt, seed, None, &SpendAuthCache::new())
 }
 
 /// [`sign_and_redact_pczt`] with a caller-provided [`SpendAuthCache`]. When
@@ -396,7 +420,8 @@ pub fn sign_and_redact_pczt(pczt: Pczt, seed: &[u8]) -> crate::Result<Pczt> {
 /// account key once and reuses it across PCZTs and pools. An account change
 /// scrubs and replaces the slot. The cache must not be reused with another seed.
 #[cfg(feature = "cypherpunk")]
-pub(crate) fn sign_and_redact_pczt_with_cache(
+pub(crate) fn sign_and_redact_pczt_with_cache<P: consensus::Parameters>(
+    params: &P,
     pczt: Pczt,
     seed: &[u8],
     selected_account: Option<zcash_vendor::zip32::AccountId>,
@@ -414,6 +439,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
     let orchard_signer = SeedSigner::new(
         seed,
         seed_fingerprint,
+        params.coin_type(),
         selected_account,
         ShieldedPool::Orchard,
         ask_cache,
@@ -428,6 +454,7 @@ pub(crate) fn sign_and_redact_pczt_with_cache(
     let ironwood_signer = SeedSigner::new(
         seed,
         seed_fingerprint,
+        params.coin_type(),
         selected_account,
         ShieldedPool::Ironwood,
         ask_cache,
@@ -592,6 +619,7 @@ mod tests {
 
     use zcash_vendor::{
         pasta_curves::{group::ff::Field, Fq},
+        zcash_protocol::consensus::MAIN_NETWORK,
         zip32,
     };
 
@@ -647,7 +675,14 @@ mod tests {
             (ShieldedPool::Orchard, 1),
             (ShieldedPool::Orchard, 0),
         ] {
-            let signer = SeedSigner::new(&seed, fingerprint, None, pool, &cache);
+            let signer = SeedSigner::new(
+                &seed,
+                fingerprint,
+                MAIN_NETWORK.coin_type(),
+                None,
+                pool,
+                &cache,
+            );
             let bytes = signer
                 .with_spend_authorizing_key(account(i), |ask| Ok(ask_scalar_bytes(ask)))
                 .unwrap();
@@ -665,6 +700,7 @@ mod tests {
 
         for _ in 0..2 {
             sign_and_redact_pczt_with_cache(
+                &MAIN_NETWORK,
                 Pczt::parse(&sample.bytes).unwrap(),
                 &sample.seed,
                 None,
@@ -688,6 +724,7 @@ mod tests {
             .expect("account-1 PCZT signer should initialize")
             .shielded_sighash();
         let signed = sign_and_redact_pczt_with_cache(
+            &MAIN_NETWORK,
             pczt,
             &sample.seed,
             Some(account_one),
@@ -711,6 +748,7 @@ mod tests {
             .expect("account-1 signature must match its randomized key");
 
         let result = sign_and_redact_pczt_with_cache(
+            &MAIN_NETWORK,
             Pczt::parse(&sample.bytes).unwrap(),
             &sample.seed,
             Some(zip32::AccountId::ZERO),
@@ -724,6 +762,7 @@ mod tests {
     fn test_scoped_ironwood_signer_rejects_unselected_account() {
         let sample = crate::pczt::test_support::sample_ironwood_pczt();
         let result = sign_and_redact_pczt_with_cache(
+            &MAIN_NETWORK,
             Pczt::parse(&sample.bytes).unwrap(),
             &sample.seed,
             Some(zip32::AccountId::try_from(1).unwrap()),
@@ -743,7 +782,7 @@ mod tests {
         let pczt = Pczt::parse(&sample.bytes).unwrap();
         let mismatched_seed = [9u8; 32];
 
-        let result = sign_pczt(pczt, &mismatched_seed);
+        let result = sign_pczt(&MAIN_NETWORK, pczt, &mismatched_seed);
         assert!(matches!(result, Err(ZcashError::PcztNoMyInputs)));
     }
 
@@ -849,8 +888,12 @@ mod tests {
     #[test]
     fn test_sign_pczt_migration_signs_orchard_only() {
         let sample = crate::pczt::test_support::sample_migration_pczt();
-        let signed = sign_pczt(Pczt::parse(&sample.bytes).unwrap(), &sample.seed)
-            .expect("migration PCZT should sign");
+        let signed = sign_pczt(
+            &MAIN_NETWORK,
+            Pczt::parse(&sample.bytes).unwrap(),
+            &sample.seed,
+        )
+        .expect("migration PCZT should sign");
         let parsed = Pczt::parse(&signed).expect("signed migration PCZT must parse");
         assert!(
             parsed
@@ -898,7 +941,8 @@ mod tests {
             "v6 Ironwood spend signatures must not commit to the anchor"
         );
 
-        let signed_pczt_bytes = sign_pczt(pczt, &sample.seed).expect("Ironwood PCZT should sign");
+        let signed_pczt_bytes =
+            sign_pczt(&MAIN_NETWORK, pczt, &sample.seed).expect("Ironwood PCZT should sign");
         let parsed = Pczt::parse(&signed_pczt_bytes).expect("signed PCZT must parse");
 
         let stamp = parsed
@@ -938,7 +982,7 @@ mod tests {
     #[test]
     fn test_sign_pczt_ironwood_spend_rejects_unsupported_zip32_path() {
         let sample = crate::pczt::test_support::sample_ironwood_pczt();
-        for path in crate::pczt::test_support::unsupported_orchard_spend_paths() {
+        for (path, reason) in crate::pczt::test_support::unsupported_orchard_spend_paths() {
             let pczt = crate::pczt::test_support::ironwood_pczt_with_spend_derivation(
                 &sample.bytes,
                 sample.seed_fingerprint,
@@ -946,8 +990,8 @@ mod tests {
             );
 
             assert_invalid_pczt_message(
-                sign_pczt(Pczt::parse(&pczt).unwrap(), &sample.seed),
-                "unsupported Ironwood spend ZIP 32 derivation path",
+                sign_pczt(&MAIN_NETWORK, Pczt::parse(&pczt).unwrap(), &sample.seed),
+                &alloc::format!("unsupported Ironwood spend ZIP 32 derivation path: {reason}"),
             );
         }
     }
@@ -958,10 +1002,10 @@ mod tests {
         let pczt = crate::pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
             &sample.bytes,
             sample.seed_fingerprint,
-            crate::pczt::test_support::orchard_spend_path_for_account(1),
+            crate::pczt::test_support::orchard_spend_path(MAIN_NETWORK.coin_type(), 1),
         );
 
-        let signed = sign_pczt(Pczt::parse(&pczt).unwrap(), &sample.seed)
+        let signed = sign_pczt(&MAIN_NETWORK, Pczt::parse(&pczt).unwrap(), &sample.seed)
             .expect("dummy spend ZIP 32 metadata must not block signing real spends");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
         assert!(
@@ -980,7 +1024,7 @@ mod tests {
         let pczt = crate::pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
             &sample.bytes,
             sample.seed_fingerprint,
-            crate::pczt::test_support::orchard_spend_path_for_account(0),
+            crate::pczt::test_support::orchard_spend_path(MAIN_NETWORK.coin_type(), 0),
         );
         let pczt = Pczt::parse(&pczt).unwrap();
         let mut dummy_indices = Vec::new();
@@ -1031,7 +1075,7 @@ mod tests {
             })
             .finish();
 
-        let signed = sign_pczt(pczt, &sample.seed)
+        let signed = sign_pczt(&MAIN_NETWORK, pczt, &sample.seed)
             .expect("finalized redacted dummy spend must not block the real signature");
         let signed_count = Pczt::parse(&signed)
             .unwrap()
@@ -1043,13 +1087,36 @@ mod tests {
         assert_eq!(signed_count, 1, "only the real spend should be signed");
     }
 
+    /// The unchecked path too derives under the network's coin type: on testnet the
+    /// spends are at `m/32'/1'/…`, and a signer fixed to 133 refuses them.
+    #[test]
+    fn test_sign_pczt_testnet_orchard_spend() {
+        let sample = crate::pczt::test_support::sample_testnet_orchard_change_pczt();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+
+        let signed = sign_pczt(
+            &crate::pczt::test_support::Nu6_3TestNetwork,
+            pczt,
+            &sample.seed,
+        )
+        .expect("testnet Orchard spend should sign");
+        let signed_actions = Pczt::parse(&signed)
+            .expect("signed PCZT must parse")
+            .orchard()
+            .actions()
+            .iter()
+            .filter(|action| action.spend().spend_auth_sig().is_some())
+            .count();
+        assert_eq!(signed_actions, 2);
+    }
+
     #[test]
     fn test_sign_pczt_orchard_change_output_spend() {
         let sample = crate::pczt::test_support::sample_orchard_change_pczt();
         let pczt = Pczt::parse(&sample.bytes).unwrap();
 
-        let signed =
-            sign_pczt(pczt, &sample.seed).expect("Orchard change output spend should sign");
+        let signed = sign_pczt(&MAIN_NETWORK, pczt, &sample.seed)
+            .expect("Orchard change output spend should sign");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
         let signed_actions = parsed
             .orchard()
@@ -1081,7 +1148,8 @@ mod tests {
     #[test]
     fn firmware_equal_version_stamps_response() {
         let pczt = pczt_with_min_version(&KEYSTONE_FW_VERSION.encode());
-        let signed = sign_pczt(pczt, &test_seed()).expect("equal-version PCZT should sign");
+        let signed =
+            sign_pczt(&MAIN_NETWORK, pczt, &test_seed()).expect("equal-version PCZT should sign");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
 
         let stamp = parsed
@@ -1102,7 +1170,8 @@ mod tests {
     #[test]
     fn firmware_older_min_version_still_stamps_response() {
         let pczt = pczt_with_min_version(&[1, 0, 0]);
-        let signed = sign_pczt(pczt, &test_seed()).expect("older-min PCZT should sign");
+        let signed =
+            sign_pczt(&MAIN_NETWORK, pczt, &test_seed()).expect("older-min PCZT should sign");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
 
         let stamp = parsed
@@ -1116,8 +1185,8 @@ mod tests {
     #[test]
     fn malformed_min_version_round_trips_and_stamps() {
         let pczt = pczt_with_min_version(&[1, 2]);
-        let signed =
-            sign_pczt(pczt, &test_seed()).expect("malformed min bytes must not block signing");
+        let signed = sign_pczt(&MAIN_NETWORK, pczt, &test_seed())
+            .expect("malformed min bytes must not block signing");
         let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
 
         let stamp = parsed
@@ -1139,12 +1208,17 @@ mod tests {
 #[cfg(all(test, feature = "multi_coins", not(feature = "cypherpunk")))]
 mod legacy_tests {
     use super::*;
+    use zcash_vendor::zcash_protocol::consensus::MAIN_NETWORK;
 
     #[test]
     fn legacy_signing_accepts_transparent_only_v6_pczt() {
         let sample = super::super::legacy_test_support::legacy_transparent_v6_sample();
-        let signed = sign_pczt(Pczt::parse(&sample.bytes).unwrap(), &sample.seed)
-            .expect("transparent-only v6 PCZT should sign");
+        let signed = sign_pczt(
+            &MAIN_NETWORK,
+            Pczt::parse(&sample.bytes).unwrap(),
+            &sample.seed,
+        )
+        .expect("transparent-only v6 PCZT should sign");
         let signed = Pczt::parse(&signed).unwrap();
 
         assert!(super::super::pczt_is_v6(&signed));

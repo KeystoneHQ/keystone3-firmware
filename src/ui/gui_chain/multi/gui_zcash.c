@@ -4,6 +4,7 @@
 #include "account_manager.h"
 #include "account_public_info.h"
 #include "gui_chain.h"
+#include "gui_home_widgets.h"
 #include "keystore.h"
 #include "screen_manager.h"
 #include "gui_chain.h"
@@ -17,6 +18,11 @@ static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static DisplayPczt *g_zcashData;
 static ZcashCheckedPczt *g_checkedPczt = NULL;
+
+NetworkType GetZcashNetworkType(void)
+{
+    return GetNetworkType(HOME_WALLET_CARD_ZEC);
+}
 
 static void FreeCheckedPczt(void)
 {
@@ -367,7 +373,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
-                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), GetZcashNetworkType(), &g_checkedPczt);
 #endif
 }
 

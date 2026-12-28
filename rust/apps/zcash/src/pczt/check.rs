@@ -23,6 +23,8 @@ use zcash_vendor::{
 };
 
 #[cfg(feature = "cypherpunk")]
+use keystore::algorithms::zcash::zip32_account_path;
+#[cfg(feature = "cypherpunk")]
 use zcash_vendor::zcash_protocol::consensus::NetworkConstants;
 
 #[cfg(feature = "cypherpunk")]
@@ -569,7 +571,7 @@ fn check_action_spend<P: consensus::Parameters>(
             let matched_account = super::matching_seed_supported_orchard_account(
                 seed_fingerprint,
                 Some(zip32_derivation),
-                params.network_type().coin_type(),
+                params.coin_type(),
                 pool,
             )?;
             if matched_account != Some(account_index) {
@@ -588,11 +590,7 @@ fn check_action_spend<P: consensus::Parameters>(
             if value.inner() != 0
                 && zip32_derivation.seed_fingerprint() == seed_fingerprint
                 && zip32_derivation.derivation_path()
-                    == &[
-                        zip32::ChildIndex::hardened(32),
-                        zip32::ChildIndex::hardened(params.network_type().coin_type()),
-                        account_index.into(),
-                    ] =>
+                    == &zip32_account_path(params.coin_type(), account_index) =>
         {
             Some(Some(fvk))
         }

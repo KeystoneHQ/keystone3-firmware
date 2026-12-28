@@ -4,6 +4,7 @@
 #include "account_manager.h"
 #include "account_public_info.h"
 #include "gui_chain.h"
+#include "gui_home_widgets.h"
 #include "keystore.h"
 #include "screen_manager.h"
 #include "gui_chain.h"
@@ -18,6 +19,11 @@ static void *g_parseResult = NULL;
 static DisplayPczt *g_zcashData;
 static ZcashCheckedPczt *g_checkedPczt = NULL;
 
+NetworkType GetZcashNetworkType(void)
+{
+    return GetNetworkType(HOME_WALLET_CARD_ZEC);
+}
+
 static void FreeCheckedPczt(void)
 {
     if (g_checkedPczt != NULL) {
@@ -25,6 +31,24 @@ static void FreeCheckedPczt(void)
         g_checkedPczt = NULL;
     }
 }
+
+#ifdef CYPHERPUNK_VERSION
+void GuiZcashSetNetwork(NetworkType network)
+{
+    if (GetNetworkType(HOME_WALLET_CARD_ZEC) == network) {
+        return;
+    }
+    SetNetworkType(HOME_WALLET_CARD_ZEC, network);
+
+    // A checked PCZT has the old network baked into it — `ZcashCheckedPczt` records the
+    // network the check ran under precisely so parse and sign cannot disagree with it —
+    // so it must not outlive the change.
+    FreeCheckedPczt();
+
+    // The UFVK needs nothing: both networks' keys were decrypted at login, and
+    // `GetZcashUFVK` reads the selection.
+}
+#endif
 
 #define CHECK_FREE_PARSE_RESULT(result)                                                             \
     if (result != NULL)                                                                             \
@@ -367,7 +391,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
-                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), GetZcashNetworkType(), &g_checkedPczt);
 #endif
 }
 

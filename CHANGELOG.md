@@ -1,3 +1,13 @@
+## Unreleased
+
+**Cypherpunk:**
+
+### What's new
+
+1. Added support for Zcash transparent multi-sig wallets, following ZIP 48. Share this device's key with a coordinator — as a QR code for it to scan, or as text to copy — import wallets by scanning their BIP 389 descriptors, manage the ones you have imported, then review and sign P2SH spends from them. Scanning a spend from a wallet this device has not imported offers to scan that wallet’s descriptor and carries on with the transaction already in hand, rather than refusing it. An output paying a wallet is shown as change only when the spend also takes an input from it, so a wallet you have not checked against the coordinator cannot present somebody else’s output as your change.
+2. Zcash can be switched between mainnet and testnet, under Receive → ⋯ → Network. The status bar shows a badge while testnet is selected, the choice survives a reboot, and multi-sig wallets are listed only for the network they were imported on.
+
+
 ## 4.0.6 (2026-12-22)
 
 **Web3:**

@@ -4,12 +4,24 @@
 #include "account_manager.h"
 #include "account_public_info.h"
 #include "gui_chain.h"
+#include "gui_home_widgets.h"
 #include "keystore.h"
+#ifdef CYPHERPUNK_VERSION
+#include "zcash_multi_sig_wallet_manager.h"
+#endif
 #include "screen_manager.h"
 #include "gui_chain.h"
 
 #define MAX_MEMO_LENGTH 1024
 #define ZCASH_OVERVIEW_DEFAULT_HEIGHT 480
+/// How tall the review may grow.
+///
+/// Every position is stored as a style coordinate, whose top two bits say what kind of
+/// value it is, so anything past `LV_COORD_MAX` — 8191 with `LV_USE_LARGE_COORD` off —
+/// reads back as a percentage instead. That bounds the page itself, not just one
+/// container: splitting the list across several does not help, because each one's own
+/// position runs into the same ceiling. This stops just short of it.
+#define REVIEW_MAX_TOTAL_HEIGHT 7800
 
 static bool g_isMulti = false;
 static URParseResult *g_urResult = NULL;
@@ -17,6 +29,16 @@ static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static DisplayPczt *g_zcashData;
 static ZcashCheckedPczt *g_checkedPczt = NULL;
+/// How much of the review has been laid out, and whether any of it had to be left off.
+/// Both belong to the page built by `GuiZcashOverviewWithDataAndHeight`, which resets
+/// them before it starts.
+static uint32_t g_reviewHeight = 0;
+static bool g_reviewOverflowed = false;
+
+NetworkType GetZcashNetworkType(void)
+{
+    return GetNetworkType(HOME_WALLET_CARD_ZEC);
+}
 
 static void FreeCheckedPczt(void)
 {
@@ -25,6 +47,29 @@ static void FreeCheckedPczt(void)
         g_checkedPczt = NULL;
     }
 }
+
+#ifdef CYPHERPUNK_VERSION
+void GuiZcashSetNetwork(NetworkType network)
+{
+    if (GetNetworkType(HOME_WALLET_CARD_ZEC) == network) {
+        return;
+    }
+    SetNetworkType(HOME_WALLET_CARD_ZEC, network);
+
+    // A checked PCZT has the old network baked into it — `ZcashCheckedPczt` records the
+    // network the check ran under precisely so parse and sign cannot disagree with it —
+    // so it must not outlive the change.
+    FreeCheckedPczt();
+
+    // The selected multi-sig wallet may belong to the network just left, in which case
+    // it is no longer one this device offers. Dropping the selection lets the next check
+    // choose among the wallets that are now eligible.
+    ZcashMultiSigWalletSetCurrent(-1);
+
+    // The UFVK needs nothing: both networks' keys were decrypted at login, and
+    // `GetZcashUFVK` reads the selection.
+}
+#endif
 
 #define CHECK_FREE_PARSE_RESULT(result)                                                             \
     if (result != NULL)                                                                             \
@@ -35,10 +80,26 @@ static void FreeCheckedPczt(void)
 
 void GuiSetZcashUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi)
 {
+    // Nothing else frees a transaction that was scanned but never reviewed:
+    // `FreeZcashMemory` runs only when the transaction-detail view is torn down, which a
+    // refused scan never opened. `GuiSetZcashBatchUrData` clears first for the same reason.
+    CHECK_FREE_UR_RESULT(g_urResult, false);
+    CHECK_FREE_UR_RESULT(g_urMultiResult, true);
     g_urResult = urResult;
     g_urMultiResult = urMultiResult;
     g_isMulti = multi;
 }
+
+#ifdef CYPHERPUNK_VERSION
+bool GuiZcashPcztWantsMultiSigWallet(void)
+{
+    if (g_isMulti ? g_urMultiResult == NULL : g_urResult == NULL) {
+        return false;
+    }
+    void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
+    return zcash_pczt_wants_multi_sig_wallet(data);
+}
+#endif
 
 void *GuiGetZcashGUIData(void)
 {
@@ -62,7 +123,8 @@ void *GuiGetZcashGUIData(void)
             break;
         }
         parseResult = parse_zcash_tx_cypherpunk(g_checkedPczt, ufvk, sfp,
-                                                (char *)GetCurrentAccountZcashBonsaiKey());
+                                                (char *)GetCurrentAccountZcashBonsaiKey(),
+                                                ZcashMultiSigWalletCurrentHandle());
 #endif
         CHECK_CHAIN_BREAK(parseResult);
         g_zcashData = parseResult->data;
@@ -76,10 +138,16 @@ static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_vi
 static lv_obj_t* GuiZcashOverviewShielded(lv_obj_t *parent, lv_obj_t *last_view, DisplayOrchard *pool, const char *labelText);
 static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from, lv_obj_t *last_view);
 static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_obj_t *last_view);
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height);
 
 void GuiZcashOverview(lv_obj_t *parent, void *totalData)
 {
     GuiZcashOverviewWithDataAndHeight(parent, g_zcashData, ZCASH_OVERVIEW_DEFAULT_HEIGHT);
+}
+
+bool GuiZcashReviewOverflowed(void)
+{
+    return g_reviewOverflowed;
 }
 
 void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
@@ -87,42 +155,100 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (height <= 0) {
         height = ZCASH_OVERVIEW_DEFAULT_HEIGHT;
     }
+    g_reviewHeight = 0;
+    g_reviewOverflowed = false;
+    // The rows go straight into the scrolling parent, as `GuiBtcTxOverview` does. A
+    // container of its own would scroll independently, so a transaction with more rows
+    // than fit would scroll them inside a box that the parent then scrolls again, past
+    // everything below them.
     lv_obj_set_size(parent, 408, height);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* container = GuiCreateContainerWithParent(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
-
     lv_obj_t* last_view = NULL;
 
     if (data->bonsai_network != NULL) {
-        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+        last_view = CreateTransactionItemView(parent, _("Network"), data->bonsai_network, last_view);
     }
     if (data->bonsai_keys != NULL) {
-        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        CreateTransactionItemView(parent, _("Bonsai keys"), data->bonsai_keys, last_view);
         return;
     }
 
     if (data->has_sapling) {
-        last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
+        last_view = CreateTransactionItemView(parent, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
 
-    last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
-    last_view = CreateTransactionItemView(container, _("Fee"), data->fee_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
+
+#ifdef CYPHERPUNK_VERSION
+    // Where the signing round has got to, and which wallet it is for. A multi-sig spend
+    // takes several passes between co-signers, and without this the device gives the user
+    // no way to tell a first signature from a last one.
+    uint32_t present = 0;
+    uint32_t required = 0;
+    ZcashMultiSigWalletItem_t *walletItem = ZcashMultiSigWalletCurrent();
+    if (walletItem != NULL &&
+            zcash_multi_sig_signature_status(g_checkedPczt, ZcashMultiSigWalletCurrentHandle(),
+                                             &present, &required)) {
+        // The count is before this device signs, so it is what the PCZT arrived with.
+        char status[BUFFER_SIZE_64] = {0};
+        snprintf_s(status, sizeof(status), "%s  %u/%u", walletItem->name, present, required);
+        last_view = CreateTransactionItemView(parent, _("multi_signature_title"), status,
+                                              last_view);
+    }
+#endif
 
     if (data->transparent != NULL) {
-        last_view = GuiZcashOverviewTransparent(container, last_view, data->transparent);
+        last_view = GuiZcashOverviewTransparent(parent, last_view, data->transparent);
     }
 
     if (data->orchard != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->orchard, _("Orchard"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->orchard, _("Orchard"));
     }
 
     if (data->ironwood != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->ironwood, _("Ironwood"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->ironwood, _("Ironwood"));
     }
+
+    if (g_reviewOverflowed) {
+        GuiZcashOverviewTooLong(parent, data, height);
+    }
+}
+
+/// Replaces a review that ran out of page with a page that says so.
+///
+/// Reached only when the outputs do not fit, which the layout above discovers as it
+/// goes. Showing the ones that did fit would be worse than useless: the transaction
+/// cannot be signed here, and a list cut off at an arbitrary point invites the reader to
+/// believe they have seen it.
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
+{
+    uint32_t outputs = 0;
+    if (data->transparent != NULL) {
+        outputs += data->transparent->to->size;
+    }
+    if (data->orchard != NULL) {
+        outputs += data->orchard->to->size;
+    }
+    if (data->ironwood != NULL) {
+        outputs += data->ironwood->to->size;
+    }
+
+    lv_obj_clean(parent);
+    lv_obj_set_size(parent, 408, height);
+
+    char notice[BUFFER_SIZE_256] = {0};
+    snprintf_s(notice, sizeof(notice),
+               "This transaction pays %lu recipients, more than this device can show. It "
+               "cannot be signed here. Ask the wallet for fewer recipients per transaction.",
+               (unsigned long)outputs);
+
+    lv_obj_t *last_view = CreateTransactionItemView(parent, _("Warning"), notice, NULL);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value,
+                                          last_view);
+    CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 }
 
 static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_view, DisplayTransparent *transparent)
@@ -237,6 +363,9 @@ static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        // Counts towards the page as much as a recipient does, so the ceiling the
+        // recipient list watches accounts for the inputs above it.
+        g_reviewHeight += innerHeight;
     }
 
     // bottom padding
@@ -253,9 +382,10 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     lv_obj_t* label, *container;
     uint16_t height = 0;
 
+    // No scrolling of its own, as the `From` list above it has none: the height below is
+    // set to exactly the recipients it holds, so the only thing an inner scroll can do is
+    // move the list within the page that is already scrolling it.
     container = CreateTransactionContentContainer(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align_to(container, last_view, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 24);
 
     // top padding
@@ -335,6 +465,24 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        g_reviewHeight += innerHeight;
+
+        // Chunking keeps each container within `LV_COORD_MAX`, but the page scrolling
+        // them is bounded too, by what a plain 16-bit area can express. A row past that
+        // could not be placed, so it is dropped rather than drawn somewhere wrong, and
+        // the count of what is missing goes on screen. `GuiZcashReviewOverflowed` then
+        // keeps the device from signing what it has not shown.
+        if (g_reviewHeight > REVIEW_MAX_TOTAL_HEIGHT) {
+            lv_obj_del(innerContainer);
+            g_reviewHeight -= innerHeight;
+            height -= innerHeight;
+            // What is shown gets thrown away by the caller, which rebuilds the page as a
+            // refusal: a list broken off three quarters of the way down says nothing
+            // useful about a transaction that cannot be signed here anyway.
+            g_reviewOverflowed = true;
+            break;
+        }
+
     }
 
     // bottom padding
@@ -345,6 +493,70 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
 
     return container;
 }
+
+#ifdef CYPHERPUNK_VERSION
+/// Checks the PCZT against each stored wallet, leaving the one it belongs to selected.
+///
+/// A PCZT names its wallet only by the redeem script on the input, so the device has to
+/// try them. Selecting the match here means the parse and signing paths keep reading
+/// `ZcashMultiSigWalletCurrentHandle()` and see the right wallet, and a user who has
+/// imported several never has to pick the right one before scanning.
+static PtrT_TransactionCheckResult CheckAgainstStoredWallets(void *data, PtrString ufvk,
+        uint8_t *sfp, uint32_t accountIndex, bool disabled, bool overUsb, bool shortSeed,
+        bool passphraseWallet)
+{
+    int count = ZcashMultiSigWalletCount();
+    if (count <= 0) {
+        FreeCheckedPczt();
+        return check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                         shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                         NULL, &g_checkedPczt);
+    }
+
+    int restore = ZcashMultiSigWalletCurrentIndex();
+    PtrT_TransactionCheckResult firstError = NULL;
+    for (int i = 0; i < count; i++) {
+        // Start from the selected wallet, so with one stored — or in the ordinary case of
+        // spending from the wallet on screen — this loop runs once, and any error the user
+        // does see is the one for the wallet they thought they were using.
+        int index = restore >= 0 ? (restore + i) % count : i;
+        // A wallet imported on the other side of the passphrase is derived from a
+        // different seed, so this session could not sign for it whatever the PCZT says.
+        if (ZcashMultiSigWalletUsableByIndex(index) == NULL) {
+            continue;
+        }
+        ZcashMultiSigWalletSetCurrent(index);
+        FreeCheckedPczt();
+        PtrT_TransactionCheckResult result =
+            check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                      shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                      ZcashMultiSigWalletCurrentHandle(), &g_checkedPczt);
+        if (result != NULL && result->error_code == 0) {
+            if (firstError != NULL) {
+                free_TransactionCheckResult(firstError);
+            }
+            return result;
+        }
+        if (firstError == NULL) {
+            firstError = result;
+        } else {
+            free_TransactionCheckResult(result);
+        }
+    }
+
+    ZcashMultiSigWalletSetCurrent(restore);
+    FreeCheckedPczt();
+    if (firstError == NULL) {
+        // Every stored wallet belongs to the other side of the passphrase, so none was
+        // tried. Check once with no wallet to get the ordinary “none of these inputs are
+        // mine” answer rather than returning nothing at all.
+        return check_zcash_tx_cypherpunk(data, ufvk, sfp, accountIndex, disabled, overUsb,
+                                         shortSeed, passphraseWallet, GetZcashNetworkType(),
+                                         NULL, &g_checkedPczt);
+    }
+    return firstError;
+}
+#endif
 
 /// Checks a Zcash request. `overUsb` says whether it came over USB, where Bonsai is refused.
 PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
@@ -366,8 +578,9 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
-                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
+    return CheckAgainstStoredWallets(data, ufvk, sfp, zcash_account_index,
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed,
+                                     GetIsTempAccount());
 #endif
 }
 

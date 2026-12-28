@@ -88,6 +88,9 @@ typedef enum {
     ERR_EXPORT_FILE_TO_MICRO_CARD_FAILED,
     ERR_SIGN_MESSAGE_INVALID_CHARACTERS,
 
+    /// The imported multi-sig wallet holds none of this device's keys.
+    ERR_MULTISIG_WALLET_NOT_MY_WALLET,
+
     ERR_ZCASH_INVALID_ACCOUNT_INDEX,
 
     ERR_AR_NOT_SETUP,
@@ -97,6 +100,11 @@ typedef enum {
     ERR_GD25_BUSY_TIMEOUT,
     ERR_GD25_LOCK,
     ERR_INVALID_PSBT_FILE,
+
+    /// The wallet list would no longer fit its flash region. Distinct from the
+    /// count limit: descriptors vary in length, so the region can fill first.
+    ERR_MULTISIG_WALLET_NO_ROOM,
+
     ERR_END,
 } Error_Code;
 

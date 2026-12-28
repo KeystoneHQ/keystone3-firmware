@@ -21,6 +21,7 @@
 #include "gui_home_widgets.h"
 #include "user_fatfs.h"
 #include "multi_sig_wallet_manager.h"
+#include "zcash_multi_sig_wallet_manager.h"
 #include "log_print.h"
 #include "rsa.h"
 #include "secret_cache.h"
@@ -87,12 +88,13 @@ static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey);
 #ifdef CYPHERPUNK_VERSION
 static bool IsValidZcashUfvkBlob(const char *value);
 static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3WithCacheKey(
-    const uint8_t *seed, int seedLen, const uint8_t *cacheKey,
+    uint8_t chain, const uint8_t *seed, int seedLen, const uint8_t *cacheKey,
     char *ufvkOut, uint32_t ufvkOutLen);
 static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3(
-    uint8_t accountIndex, const uint8_t *seed, int seedLen, const char *password,
-    char *ufvkOut, uint32_t ufvkOutLen);
-static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, const SimpleResponse_c_char *encryptResult);
+    uint8_t accountIndex, uint8_t chain, const uint8_t *seed, int seedLen,
+    const char *password, char *ufvkOut, uint32_t ufvkOutLen);
+static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, uint8_t chain,
+                                      const SimpleResponse_c_char *encryptResult);
 #endif
 
 #ifdef BTC_ONLY
@@ -584,6 +586,7 @@ static const ChainItem_t g_chainTable[] = {
     //a redpallas key with path M/32'/133'/x'
     //but we use 32 to identify it for now
     {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_0",      "M/32'/133'/0'"    },
+    {ZCASH_UFVK_ENCRYPTED_TEST_0,     ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_test_0", "M/32'/1'/0'"      },
     {XPUB_TYPE_MONERO_0,              EDWARDS_25519,  "monero_0",                "M/44'/128'/0'"    },
     {XPUB_TYPE_MONERO_PVK_0,          MONERO_PVK,     "monero_pvk_0",            ""                 },
 #endif
@@ -728,6 +731,9 @@ void AccountPublicHomeCoinGet(WalletState_t *walletList, uint8_t count)
             cJSON_AddItemToObject(jsonItem, "defaultWallet", cJSON_CreateNumber(SINGLE_WALLET));
             cJSON_AddItemToObject(jsonItem, "defaultPassphraseWallet", cJSON_CreateNumber(SINGLE_WALLET));
 #endif
+#ifdef CYPHERPUNK_VERSION
+            cJSON_AddItemToObject(jsonItem, "network", cJSON_CreateNumber(MainNet));
+#endif
             cJSON_AddItemToObject(rootJson, walletList[i].name, jsonItem);
         }
         retStr = cJSON_PrintBuffered(rootJson, SPI_FLASH_SIZE_USER1_MUTABLE_DATA - 4, false);
@@ -754,6 +760,9 @@ void AccountPublicHomeCoinGet(WalletState_t *walletList, uint8_t count)
             walletList[i].testNet = GetBoolValue(item, "testNet", false);
             walletList[i].defaultWallet = GetIntValue(item, "defaultWallet", SINGLE_WALLET);
             walletList[i].defaultPassphraseWallet = GetIntValue(item, "defaultPassphraseWallet", SINGLE_WALLET);
+#endif
+#ifdef CYPHERPUNK_VERSION
+            walletList[i].network = (NetworkType)GetIntValue(item, "network", MainNet);
 #endif
         }
     }
@@ -823,6 +832,15 @@ void AccountPublicHomeCoinSet(WalletState_t *walletList, uint8_t count)
                 needUpdate = true;
             } else if (GetIntValue(item, "defaultPassphraseWallet", SINGLE_WALLET) != walletList[i].defaultPassphraseWallet) {
                 cJSON_ReplaceItemInObject(item, "defaultPassphraseWallet", cJSON_CreateNumber(walletList[i].defaultPassphraseWallet));
+                needUpdate = true;
+            }
+#endif
+#ifdef CYPHERPUNK_VERSION
+            if (cJSON_GetObjectItem(item, "network") == NULL) {
+                cJSON_AddItemToObject(item, "network", cJSON_CreateNumber(walletList[i].network));
+                needUpdate = true;
+            } else if ((NetworkType)GetIntValue(item, "network", MainNet) != walletList[i].network) {
+                cJSON_ReplaceItemInObject(item, "network", cJSON_CreateNumber(walletList[i].network));
                 needUpdate = true;
             }
 #endif
@@ -980,7 +998,8 @@ int32_t AccountPublicSavePublicInfo(uint8_t accountIndex, const char *password, 
 #ifdef CYPHERPUNK_VERSION
             //encrypt zcash ufvk
             if (g_chainTable[i].cryptoKey == ZCASH_UFVK_ENCRYPTED) {
-                xPubResult = DeriveEncryptedZcashUFVKV3(accountIndex, seed, seedLen, password, NULL, 0);
+                xPubResult = DeriveEncryptedZcashUFVKV3(accountIndex, g_chainTable[i].chain,
+                                                        seed, seedLen, password, NULL, 0);
             } else {
                 xPubResult = ProcessKeyType(seed, seedLen, g_chainTable[i].cryptoKey, g_chainTable[i].path, icarusMasterKey, ledgerBitbox02Key);
             }
@@ -1090,8 +1109,11 @@ int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool
         }
 #ifdef CYPHERPUNK_VERSION
         if (!regeneratePubKey && IsZcashSupportedForCurrentMnemonic()) {
-            char *zcashEncrypted = GetCurrentAccountPublicKey(ZCASH_UFVK_ENCRYPTED_0);
-            if (!IsValidZcashUfvkBlob(zcashEncrypted)) {
+            // Both slots, so an account written before testnet existed — which has
+            // only the mainnet one — re-derives rather than failing later with no
+            // key for the network the user selects.
+            if (!IsValidZcashUfvkBlob(GetCurrentAccountPublicKey(ZCASH_UFVK_ENCRYPTED_0)) ||
+                    !IsValidZcashUfvkBlob(GetCurrentAccountPublicKey(ZCASH_UFVK_ENCRYPTED_TEST_0))) {
                 regeneratePubKey = true;
             }
         }
@@ -1111,6 +1133,10 @@ int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool
     ret = LoadCurrentAccountMultisigWallet(password);
     CHECK_ERRCODE_RETURN_INT(ret);
     LoadCurrentAccountMultiReceiveIndex();
+#endif
+#ifdef CYPHERPUNK_VERSION
+    ret = ZcashMultiSigWalletLoad(accountIndex);
+    CHECK_ERRCODE_RETURN_INT(ret);
 #endif
     printf("acount public key info sitch over\r\n");
     //PrintInfo();
@@ -1231,12 +1257,24 @@ static bool IsValidZcashUfvkBlob(const char *value)
 /// @param[out] ufvkOut Optional, receives the plaintext UFVK. Can be NULL if not needed.
 /// @param[in] ufvkOutLen Size of ufvkOut.
 ///         the derivation/encryption error. Caller frees.
-static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3WithCacheKey(
-    const uint8_t *seed, int seedLen, const uint8_t *cacheKey, char *ufvkOut,
-    uint32_t ufvkOutLen)
+NetworkType ZcashUfvkSlotNetwork(uint8_t chain)
 {
+    return chain == ZCASH_UFVK_ENCRYPTED_TEST_0 ? TestNet : MainNet;
+}
+
+uint8_t ZcashUfvkSlotForNetwork(NetworkType network)
+{
+    return network == TestNet ? ZCASH_UFVK_ENCRYPTED_TEST_0 : ZCASH_UFVK_ENCRYPTED_0;
+}
+
+static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3WithCacheKey(
+    uint8_t chain, const uint8_t *seed, int seedLen, const uint8_t *cacheKey,
+    char *ufvkOut, uint32_t ufvkOutLen)
+{
+    // Each slot is derived under its own coin type, not under whichever network
+    // happens to be selected: both are written at account creation.
     SimpleResponse_c_char *ufvkResponse = derive_zcash_ufvk(
-            (uint8_t *)seed, seedLen, g_chainTable[ZCASH_UFVK_ENCRYPTED_0].path);
+            (uint8_t *)seed, seedLen, GetXPubPath(chain), ZcashUfvkSlotNetwork(chain));
     if (ufvkResponse == NULL || ufvkResponse->error_code != 0) {
         return ufvkResponse;
     }
@@ -1257,8 +1295,8 @@ static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3WithCacheKey(
 }
 
 static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3(
-    uint8_t accountIndex, const uint8_t *seed, int seedLen, const char *password,
-    char *ufvkOut, uint32_t ufvkOutLen)
+    uint8_t accountIndex, uint8_t chain, const uint8_t *seed, int seedLen,
+    const char *password, char *ufvkOut, uint32_t ufvkOutLen)
 {
     uint8_t cacheKey[AES_KEY_LEN] = {0};
     int32_t ret = VerifyAccountPasswordAndDeriveZcashCacheKey(
@@ -1268,12 +1306,13 @@ static SimpleResponse_c_char *DeriveEncryptedZcashUFVKV3(
         return NULL;
     }
     SimpleResponse_c_char *encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(
-            seed, seedLen, cacheKey, ufvkOut, ufvkOutLen);
+            chain, seed, seedLen, cacheKey, ufvkOut, ufvkOutLen);
     CLEAR_ARRAY(cacheKey);
     return encryptResult;
 }
 
-static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, const SimpleResponse_c_char *encryptResult)
+static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, uint8_t chain,
+                                      const SimpleResponse_c_char *encryptResult)
 {
     if (encryptResult == NULL) {
         return ERR_GENERAL_FAIL;
@@ -1290,10 +1329,10 @@ static int32_t ReplaceStoredZcashUFVK(uint8_t accountIndex, const SimpleResponse
         return ERR_GENERAL_FAIL;
     }
     strcpy_s(newValue, valueLen, encryptResult->data);
-    if (g_accountPublicInfo[ZCASH_UFVK_ENCRYPTED_0].value != NULL) {
-        SRAM_FREE(g_accountPublicInfo[ZCASH_UFVK_ENCRYPTED_0].value);
+    if (g_accountPublicInfo[chain].value != NULL) {
+        SRAM_FREE(g_accountPublicInfo[chain].value);
     }
-    g_accountPublicInfo[ZCASH_UFVK_ENCRYPTED_0].value = newValue;
+    g_accountPublicInfo[chain].value = newValue;
     if (!GetIsTempAccount()) {
         uint32_t addr = SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
         return SaveCurrentPublicInfoToFlash(accountIndex, addr);
@@ -1310,19 +1349,25 @@ int32_t MigrateLegacyZcashPublicInfoToV3(uint8_t accountIndex, uint8_t *seed, in
         return ERR_GENERAL_FAIL;
     }
 
-    SimpleResponse_c_char *encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(
-            seed, seedLen, cacheKey, ufvkOut, ufvkOutLen);
-    int32_t ret = ERR_GENERAL_FAIL;
-    if (encryptResult != NULL && encryptResult->error_code == 0) {
-        ret = CalculateAndStoreZcashSFP(seed, seedLen);
-        if (ret == SUCCESS_CODE) {
-            ret = ReplaceStoredZcashUFVK(accountIndex, encryptResult);
+    // Both slots, because a half-migrated account has one network's key under
+    // the v3 scheme and the other still absent.
+    const uint8_t slots[] = {ZCASH_UFVK_ENCRYPTED_0, ZCASH_UFVK_ENCRYPTED_TEST_0};
+    int32_t ret = CalculateAndStoreZcashSFP(seed, seedLen);
+    for (size_t i = 0; i < NUMBER_OF_ARRAYS(slots) && ret == SUCCESS_CODE; i++) {
+        // Only the selected network's plaintext is handed back; the other slot is
+        // stored and nothing more.
+        bool wanted = slots[i] == ZcashUfvkSlotForNetwork(GetNetworkType(HOME_WALLET_CARD_ZEC));
+        SimpleResponse_c_char *encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(
+            slots[i], seed, seedLen, cacheKey,
+            wanted ? ufvkOut : NULL, wanted ? ufvkOutLen : 0);
+        if (encryptResult != NULL && encryptResult->error_code == 0) {
+            ret = ReplaceStoredZcashUFVK(accountIndex, slots[i], encryptResult);
+        } else {
+            ret = encryptResult != NULL ? encryptResult->error_code : ERR_GENERAL_FAIL;
         }
-    } else if (encryptResult != NULL) {
-        ret = encryptResult->error_code;
-    }
-    if (encryptResult != NULL) {
-        free_simple_response_c_char(encryptResult);
+        if (encryptResult != NULL) {
+            free_simple_response_c_char(encryptResult);
+        }
     }
     return ret;
 }
@@ -1335,20 +1380,26 @@ int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int see
         return ERR_GENERAL_FAIL;
     }
 
+    const uint8_t slots[] = {ZCASH_UFVK_ENCRYPTED_0, ZCASH_UFVK_ENCRYPTED_TEST_0};
     uint8_t cacheKey[AES_KEY_LEN] = {0};
-    SimpleResponse_c_char *encryptResult = NULL;
     int32_t ret = VerifyAccountPasswordAndDeriveZcashCacheKey(accountIndex, password, cacheKey);
     if (ret == SUCCESS_CODE) {
-        encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(seed, seedLen, cacheKey, NULL, 0);
         // The vault key moves to the new cache key in the same save. If that fails its copy is
         // dropped, and the next unlock derives it again.
         (void)EncryptZcashBonsaiKey(cacheKey);
+        // Both slots together. Doing one would leave the other encrypted under a key
+        // the seed no longer produces after a password change, which decrypts to
+        // nothing at the next login.
+        for (size_t i = 0; i < NUMBER_OF_ARRAYS(slots) && ret == SUCCESS_CODE; i++) {
+            SimpleResponse_c_char *encryptResult = DeriveEncryptedZcashUFVKV3WithCacheKey(
+                slots[i], seed, seedLen, cacheKey, NULL, 0);
+            ret = ReplaceStoredZcashUFVK(accountIndex, slots[i], encryptResult);
+            if (encryptResult != NULL) {
+                free_simple_response_c_char(encryptResult);
+            }
+        }
     }
     CLEAR_ARRAY(cacheKey);
-    ret = ReplaceStoredZcashUFVK(accountIndex, encryptResult);
-    if (encryptResult != NULL) {
-        free_simple_response_c_char(encryptResult);
-    }
     return ret;
 }
 #endif
@@ -1472,7 +1523,8 @@ int32_t TempAccountPublicInfo(uint8_t accountIndex, const char *password, bool s
 #ifdef CYPHERPUNK_VERSION
                 if (g_chainTable[i].cryptoKey == ZCASH_UFVK_ENCRYPTED) {
                     xPubResult = DeriveEncryptedZcashUFVKV3(
-                                     accountIndex, seed, seedLen, password, NULL, 0);
+                                     accountIndex, g_chainTable[i].chain, seed, seedLen, password,
+                                     NULL, 0);
                 } else {
                     xPubResult = ProcessKeyType(seed, seedLen, g_chainTable[i].cryptoKey,
                                                 g_chainTable[i].path, icarusMasterKey,
@@ -1587,6 +1639,12 @@ int32_t DeleteAccountPublicInfoFlash(uint8_t accountIndex)
         }
     }
     FreePublicKeyRam();
+#ifdef CYPHERPUNK_VERSION
+    // Same reason: the region above is erased, but the parsed wallets stay in RAM until
+    // the next unlock reloads them, so a deleted account's descriptors would otherwise
+    // still be readable — and spendable-looking — from the Zcash screens.
+    ZcashMultiSigWalletFree();
+#endif
     return result;
 }
 

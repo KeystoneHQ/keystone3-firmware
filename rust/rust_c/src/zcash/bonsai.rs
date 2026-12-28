@@ -151,7 +151,9 @@ pub(super) fn display(
     if reviewed.review().network == Network::Main {
         let key = core::cell::OnceCell::new();
         reviewed.mark_legacy_outputs(|scope, index| {
-            use zcash_vendor::transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
+            use zcash_vendor::zcash_keys::keys::transparent::{
+                NonHardenedChildIndex, TransparentKeyScope,
+            };
             let account = key
                 .get_or_init(|| {
                     UnifiedFullViewingKey::decode(&ChainNetwork::MainNetwork, mainnet_ufvk)

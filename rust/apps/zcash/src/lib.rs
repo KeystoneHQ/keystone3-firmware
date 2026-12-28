@@ -4,6 +4,11 @@ extern crate alloc;
 #[cfg(feature = "cypherpunk")]
 pub mod address_verification;
 pub mod errors;
+/// Only the cypherpunk firmware exposes a Zcash multi-sig flow, but the transparent
+/// check and parse paths are shared with multi-coins and name the wallet type, so the
+/// module is not gated. `app_zcash` is an rlib, so nothing `rust_c` leaves unreferenced
+/// survives linking.
+pub mod multi_sig;
 pub mod pczt;
 #[cfg(any(feature = "cypherpunk", test))]
 mod rng;
@@ -12,6 +17,10 @@ pub use rng::DeviceRng;
 pub mod version;
 
 use errors::{Result, ZcashError};
+// Only the cypherpunk entry points name the wallet type; the multi-coins check passes
+// `None` without needing it.
+#[cfg(feature = "cypherpunk")]
+use multi_sig::MultiSigWallet;
 
 use alloc::{
     string::{String, ToString},
@@ -71,7 +80,7 @@ pub fn get_transparent_address<P: consensus::Parameters>(
     ufvk_text: &str,
     index: u32,
 ) -> Result<String> {
-    use zcash_vendor::transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
+    use zcash_vendor::zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
     let ufvk = UnifiedFullViewingKey::decode(params, ufvk_text)
         .map_err(|e| ZcashError::GenerateAddressError(e.to_string()))?;
     let index = NonHardenedChildIndex::from_index(index)
@@ -112,6 +121,7 @@ pub fn check_pczt_cypherpunk<P: consensus::Parameters>(
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<Vec<u8>> {
     check_pczt_cypherpunk_with_policy(
         params,
@@ -119,6 +129,7 @@ pub fn check_pczt_cypherpunk<P: consensus::Parameters>(
         ufvk_text,
         seed_fingerprint,
         account_index,
+        multi_sig,
         ShieldedActionPolicy::Single,
     )
 }
@@ -138,6 +149,7 @@ pub fn check_batch_pczt_cypherpunk<P: consensus::Parameters>(
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<Vec<u8>> {
     check_pczt_cypherpunk_with_policy(
         params,
@@ -145,6 +157,7 @@ pub fn check_batch_pczt_cypherpunk<P: consensus::Parameters>(
         ufvk_text,
         seed_fingerprint,
         account_index,
+        multi_sig,
         ShieldedActionPolicy::Batch,
     )
 }
@@ -156,6 +169,7 @@ fn check_pczt_cypherpunk_with_policy<P: consensus::Parameters>(
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
     policy: ShieldedActionPolicy,
 ) -> Result<Vec<u8>> {
     let (mut pczt, input_encoding) = pczt::parse_pczt_with_encoding(pczt_bytes)?;
@@ -179,6 +193,7 @@ fn check_pczt_cypherpunk_with_policy<P: consensus::Parameters>(
         seed_fingerprint,
         account_index,
         xpub,
+        multi_sig,
         &pczt,
         false,
     )?;
@@ -228,6 +243,8 @@ pub fn check_pczt_multi_coins<P: consensus::Parameters>(
         seed_fingerprint,
         account_index,
         &account_pubkey,
+        // The multi-coins firmware has no Zcash multi-sig flow.
+        None,
         &pczt,
         true,
     )?;
@@ -239,7 +256,7 @@ pub fn check_pczt_multi_coins<P: consensus::Parameters>(
 #[cfg(feature = "multi_coins")]
 fn transparent_account_pubkey_from_xpub(
     xpub: &str,
-) -> Result<zcash_vendor::transparent::keys::AccountPubKey> {
+) -> Result<zcash_vendor::zcash_keys::keys::transparent::AccountPubKey> {
     use core::str::FromStr;
     use zcash_vendor::{bip32, transparent};
 
@@ -256,7 +273,7 @@ fn transparent_account_pubkey_from_xpub(
         bytes
     };
 
-    transparent::keys::AccountPubKey::deserialize(&key)
+    zcash_vendor::zcash_keys::keys::transparent::AccountPubKey::deserialize(&key)
         .map_err(|e| ZcashError::InvalidDataError(e.to_string()))
 }
 
@@ -298,11 +315,12 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     pczt: &[u8],
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<ParsedPczt> {
     let ufvk = UnifiedFullViewingKey::decode(params, ufvk_text)
         .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?;
     let pczt = pczt::parse_pczt(pczt)?;
-    pczt::parse::parse_pczt_cypherpunk(params, seed_fingerprint, &ufvk, &pczt)
+    pczt::parse::parse_pczt_cypherpunk(params, seed_fingerprint, &ufvk, multi_sig, &pczt)
 }
 
 /// Caches the decoded UFVK and wallet viewing keys shared by every PCZT in a
@@ -356,6 +374,7 @@ fn check_and_parse_batch_pczt_internal<P: consensus::Parameters>(
     ctx: &BatchCheckContext<'_>,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<(
     Pczt,
     ParsedPczt,
@@ -401,6 +420,7 @@ fn check_and_parse_batch_pczt_internal<P: consensus::Parameters>(
         seed_fingerprint,
         account_index,
         xpub,
+        multi_sig,
         &pczt,
         false,
     )?;
@@ -423,6 +443,7 @@ fn check_and_parse_batch_pczt_internal<P: consensus::Parameters>(
     let parsed = pczt::parse::parse_pczt_cypherpunk_with_checked_shielded(
         params,
         seed_fingerprint,
+        multi_sig,
         &pczt,
         checked_orchard,
         checked_ironwood,
@@ -443,6 +464,7 @@ pub fn check_batch_pczt_with_display<P: consensus::Parameters>(
     ctx: &BatchCheckContext<'_>,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<(
     Vec<u8>,
     ParsedPczt,
@@ -455,6 +477,7 @@ pub fn check_batch_pczt_with_display<P: consensus::Parameters>(
         ctx,
         seed_fingerprint,
         account_index,
+        multi_sig,
     )?;
     // Classify from the complete display model produced by this check pass.
     // The check already bound every funded spend to the selected account.
@@ -474,6 +497,7 @@ pub fn check_and_parse_batch_pczt_cypherpunk<P: consensus::Parameters>(
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
     account_index: u32,
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<ParsedPczt> {
     let (_, parsed, _, _) = check_batch_pczt_with_display(
         params,
@@ -481,6 +505,7 @@ pub fn check_and_parse_batch_pczt_cypherpunk<P: consensus::Parameters>(
         &BatchCheckContext::new(ufvk_text),
         seed_fingerprint,
         account_index,
+        multi_sig,
     )?;
     Ok(parsed)
 }
@@ -681,6 +706,7 @@ pub fn parse_batch_with_migration_summary_cypherpunk<'a, P: consensus::Parameter
     pczts: impl IntoIterator<Item = &'a [u8]>,
     ufvk_text: &str,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
 ) -> Result<Vec<ParsedPczt>> {
     let ufvk = UnifiedFullViewingKey::decode(params, ufvk_text)
         .map_err(|e| ZcashError::InvalidDataError(e.to_string()))?;
@@ -689,7 +715,8 @@ pub fn parse_batch_with_migration_summary_cypherpunk<'a, P: consensus::Parameter
         let pczt = pczt::parse_pczt(pczt_bytes)?;
         // Parse once. The same complete display model determines whether a
         // transaction can be represented by a compact migration row.
-        let parsed = pczt::parse::parse_pczt_cypherpunk(params, seed_fingerprint, &ufvk, &pczt)?;
+        let parsed =
+            pczt::parse::parse_pczt_cypherpunk(params, seed_fingerprint, &ufvk, multi_sig, &pczt)?;
         let migration = migration_transfer_summary(&parsed);
         items.push(ParsedBatchItem { parsed, migration });
     }
@@ -742,6 +769,8 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
 /// and returns a signed PCZT.
 ///
 /// # Parameters
+/// * `params` - The network the PCZT is for, whose coin type shielded spend paths must
+///   name and shielded keys are derived under
 /// * `pczt` - The binary representation of the PCZT to sign
 /// * `seed` - The seed to sign the PCZT with
 ///
@@ -752,9 +781,13 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
 /// # Errors
 /// * `ZcashError::InvalidPczt` - If the PCZT data is malformed or cannot be parsed
 /// * Other errors from the underlying signing process
-pub fn sign_pczt(pczt: &[u8], seed: &[u8]) -> Result<Vec<u8>> {
+pub fn sign_pczt<P: consensus::Parameters>(
+    params: &P,
+    pczt: &[u8],
+    seed: &[u8],
+) -> Result<Vec<u8>> {
     let (pczt, encoding) = pczt::parse_pczt_with_encoding(pczt)?;
-    pczt::sign::sign_pczt_with_encoding(pczt, seed, encoding)
+    pczt::sign::sign_pczt_with_encoding(params, pczt, seed, encoding)
 }
 
 #[cfg(all(test, feature = "multi_coins", not(feature = "cypherpunk")))]
@@ -763,7 +796,7 @@ mod legacy_tests {
 
     use super::*;
     use serde::{Deserialize, Serialize};
-    use zcash_vendor::zcash_protocol::consensus::{BranchId, MainNetwork};
+    use zcash_vendor::zcash_protocol::consensus::{BranchId, MainNetwork, MAIN_NETWORK};
 
     #[derive(Serialize, Deserialize)]
     struct PcztGlobalPrefix {
@@ -869,7 +902,8 @@ mod legacy_tests {
                 .expect("v1 PCZT should pass the check");
         assert_eq!(&normalized[..8], b"PCZT\x01\0\0\0");
 
-        let signed = sign_pczt(&normalized, &sample.seed).expect("v1 PCZT should sign");
+        let signed =
+            sign_pczt(&MAIN_NETWORK, &normalized, &sample.seed).expect("v1 PCZT should sign");
         assert_eq!(&signed[..8], b"PCZT\x01\0\0\0");
         ::pczt::roles::spend_finalizer::SpendFinalizer::new(Pczt::parse(&signed).unwrap())
             .finalize_spends()
@@ -913,7 +947,7 @@ mod legacy_tests {
             "PCZT is not supported by transparent-only parsing",
         );
         assert_eq!(
-            sign_pczt(&bytes, &sample.seed),
+            sign_pczt(&MAIN_NETWORK, &bytes, &sample.seed),
             Err(ZcashError::SigningError(
                 "PCZT is not supported by transparent-only signing".to_string()
             ))
@@ -1104,7 +1138,7 @@ fn signable_action_decision<P: consensus::Parameters>(
     let matched_account = pczt::matching_seed_supported_orchard_account_parts(
         seed_fingerprint,
         spend_derivation,
-        params.network_type().coin_type(),
+        params.coin_type(),
         pool.shielded_pool(),
     )?;
     match matched_account {
@@ -1243,7 +1277,7 @@ fn signable_shielded_actions<P: consensus::Parameters>(
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&pczt);
     let mut actions = Vec::new();
-    let verifier = Verifier::new(pczt)
+    let verifier = Verifier::new(pczt)?
         .with_orchard::<ZcashError, _>(|bundle| {
             collect_signable_shielded_actions(
                 params,
@@ -1287,7 +1321,7 @@ fn ensure_shielded_actions_are_signed(
     use zcash_vendor::pczt::roles::verifier::Verifier;
 
     let should_process_ironwood = pczt::pczt_should_process_ironwood(&signed_pczt);
-    let verifier = Verifier::new(signed_pczt)
+    let verifier = Verifier::new(signed_pczt)?
         .with_orchard::<ZcashError, _>(|bundle| {
             ensure_actions_are_signed(bundle, SignableShieldedPool::Orchard, signable_actions)
         })
@@ -1389,7 +1423,8 @@ pub fn sign_checked_batch_pczt_with_cache<P: consensus::Parameters>(
 /// low-level signer. The signer still independently matches each action's
 /// derivation and `rk` to the seed-derived signing key.
 #[cfg(feature = "cypherpunk")]
-pub fn sign_checked_batch_pczt_with_cached_signability(
+pub fn sign_checked_batch_pczt_with_cached_signability<P: consensus::Parameters>(
+    params: &P,
     checked_pczt: &[u8],
     checked_signability: &CheckedBatchPcztSignability,
     seed: &[u8],
@@ -1399,6 +1434,7 @@ pub fn sign_checked_batch_pczt_with_cached_signability(
     let (pczt, encoding) = pczt::parse_pczt_with_encoding(checked_pczt)?;
     reject_unsupported_batch_pczt(&pczt)?;
     sign_pczt_with_required_actions(
+        params,
         pczt,
         encoding,
         seed,
@@ -1428,6 +1464,7 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
         return Err(ZcashError::PcztNoMyInputs);
     }
     sign_pczt_with_required_actions(
+        params,
         pczt,
         encoding,
         seed,
@@ -1438,7 +1475,8 @@ fn sign_checked_pczt_with_policy<P: consensus::Parameters>(
 }
 
 #[cfg(feature = "cypherpunk")]
-fn sign_pczt_with_required_actions(
+fn sign_pczt_with_required_actions<P: consensus::Parameters>(
+    params: &P,
     pczt: Pczt,
     encoding: pczt::PcztEncoding,
     seed: &[u8],
@@ -1446,8 +1484,13 @@ fn sign_pczt_with_required_actions(
     required_actions: &[SignableShieldedAction],
     ask_cache: &SpendAuthCache,
 ) -> Result<Vec<u8>> {
-    let signed =
-        pczt::sign::sign_and_redact_pczt_with_cache(pczt, seed, Some(selected_account), ask_cache)?;
+    let signed = pczt::sign::sign_and_redact_pczt_with_cache(
+        params,
+        pczt,
+        seed,
+        Some(selected_account),
+        ask_cache,
+    )?;
     let signed = if required_actions.is_empty() {
         signed
     } else {
@@ -1482,9 +1525,10 @@ pub fn extract_compact_sigs_from_signed_pczt(
 #[cfg(test)]
 mod tests {
     use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+    use zcash_vendor::zcash_protocol::consensus::NetworkType;
 
     use ::pczt::roles::creator::Creator;
-    use consensus::MainNetwork;
+    use consensus::{MainNetwork, MAIN_NETWORK};
     use keystore::algorithms::zcash::{calculate_seed_fingerprint, derive_ufvk};
     use serde::{Deserialize, Serialize};
     use zcash_vendor::zcash_protocol::constants;
@@ -1608,6 +1652,7 @@ mod tests {
                 malformed_pczt,
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             )
             .map(|_| ()),
             check_pczt_cypherpunk(
@@ -1616,6 +1661,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .map(|_| ()),
             check_batch_pczt_with_display(
@@ -1624,9 +1670,10 @@ mod tests {
                 &ctx,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .map(|_| ()),
-            sign_pczt(malformed_pczt, &sample.seed).map(|_| ()),
+            sign_pczt(&MAIN_NETWORK, malformed_pczt, &sample.seed).map(|_| ()),
             sign_checked_pczt(
                 &pczt::test_support::Nu6_3Network,
                 malformed_pczt,
@@ -1662,6 +1709,7 @@ mod tests {
 
         let mut alphas = Vec::new();
         Verifier::new(parsed)
+            .unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1689,6 +1737,7 @@ mod tests {
             reparsed.orchard().actions()[1].spend().rk(),
         );
         Verifier::new(reparsed)
+            .unwrap()
             .with_orchard::<ZcashError, _>(|bundle| {
                 for action in bundle.actions() {
                     action.spend().verify_rk(None)?;
@@ -1761,8 +1810,14 @@ mod tests {
         let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
         let seed_fingerprint = calculate_seed_fingerprint(&seed).unwrap();
 
-        let result =
-            check_pczt_cypherpunk(&MainNetwork, &malformed_pczt, &ufvk, &seed_fingerprint, 0);
+        let result = check_pczt_cypherpunk(
+            &MainNetwork,
+            &malformed_pczt,
+            &ufvk,
+            &seed_fingerprint,
+            0,
+            None,
+        );
 
         assert_invalid_pczt_message(
             result,
@@ -1786,10 +1841,8 @@ mod tests {
         };
         use zcash_vendor::{
             orchard,
-            transparent::{
-                bundle as transparent,
-                keys::{AccountPrivKey, IncomingViewingKey},
-            },
+            transparent::bundle as transparent,
+            zcash_keys::keys::transparent::{AccountPrivKey, IncomingViewingKey},
             zcash_protocol::{memo::MemoBytes, value::Zatoshis},
             zip32,
         };
@@ -1811,7 +1864,7 @@ mod tests {
         let victim_sk = victim_account
             .derive_external_secret_key(address_index)
             .unwrap();
-        let victim_pubkey = victim_sk.public_key(&bitcoin::secp256k1::Secp256k1::signing_only());
+        let victim_pubkey = victim_sk.public_key();
 
         // Attacker-controlled Orchard recipient that does NOT belong to the victim wallet.
         let attacker_sk = orchard::keys::SpendingKey::from_bytes([2; 32]).unwrap();
@@ -1874,12 +1927,12 @@ mod tests {
         let expected =
             "output was recoverable with an internal OVK but does not belong to this wallet";
 
-        match parse_pczt_cypherpunk(&params, &pczt_bytes, &ufvk_text, &seed_fingerprint) {
+        match parse_pczt_cypherpunk(&params, &pczt_bytes, &ufvk_text, &seed_fingerprint, None) {
             Err(ZcashError::InvalidPczt(msg)) if msg.contains(expected) => {}
             other => panic!("parse must reject internal-OVK change spoofing, got: {other:?}"),
         }
 
-        match check_pczt_cypherpunk(&params, &pczt_bytes, &ufvk_text, &seed_fingerprint, 0) {
+        match check_pczt_cypherpunk(&params, &pczt_bytes, &ufvk_text, &seed_fingerprint, 0, None) {
             Err(ZcashError::InvalidPczt(msg)) if msg.contains(expected) => {}
             other => panic!("check must reject internal-OVK change spoofing, got: {other:?}"),
         }
@@ -1899,6 +1952,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .map(|_| ()),
             check_batch_pczt_with_display(
@@ -1907,6 +1961,7 @@ mod tests {
                 &ctx,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .map(|_| ()),
         ] {
@@ -1963,12 +2018,13 @@ mod tests {
             &sample.bytes,
             &sample.ufvk_text,
             &seed_fingerprint,
+            None,
         )
         .unwrap();
 
         assert!(parsed_pczt.get_ironwood().is_some());
         assert!(parsed_pczt.get_orchard().is_none());
-        assert_eq!(parsed_pczt.get_fee_value(), "0.0001 ZEC");
+        assert_eq!(parsed_pczt.get_fee_value(), "0.00002 ZEC");
 
         // The output pays the wallet's own external Ironwood receiver: not
         // change, but recognized as the wallet's own address.
@@ -1984,10 +2040,12 @@ mod tests {
             &sample.ufvk_text,
             &seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
 
-        let signed = sign_pczt(&sample.bytes, &sample.seed).expect("Ironwood PCZT should sign");
+        let signed = sign_pczt(&MAIN_NETWORK, &sample.bytes, &sample.seed)
+            .expect("Ironwood PCZT should sign");
         let signed_pczt = Pczt::parse(&signed).expect("signed PCZT must parse");
         assert!(
             signed_pczt
@@ -2007,6 +2065,7 @@ mod tests {
             &sample.bytes,
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .unwrap();
 
@@ -2039,6 +2098,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
     }
@@ -2065,6 +2125,7 @@ mod tests {
             &sample.bytes,
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .unwrap();
         assert!(parsed.get_ironwood().is_none());
@@ -2096,6 +2157,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert_eq!(&normalized[..8], b"PCZT\x01\0\0\0");
@@ -2108,6 +2170,14 @@ mod tests {
             )
         ));
 
+        // This fixture is a captured V1 PCZT, so its padding actions still carry the
+        // builder's dummy spend keys. Canonical `librustzcash` refuses to construct a
+        // signer for one of those, so clear them the way a coordinator's IO finalization
+        // would before the device ever sees the bytes.
+        let normalized =
+            pczt::test_support::clear_dummy_spend_keys(Pczt::parse(&normalized).unwrap())
+                .serialize()
+                .unwrap();
         let signed = sign_checked_pczt(
             &MainNetwork,
             &normalized,
@@ -2144,6 +2214,7 @@ mod tests {
             &sample.bytes,
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .unwrap();
         assert!(parsed_pczt
@@ -2154,7 +2225,7 @@ mod tests {
             .unwrap()
             .get_is_mine());
 
-        for path in pczt::test_support::unsupported_orchard_spend_paths() {
+        for (path, reason) in pczt::test_support::unsupported_orchard_spend_paths() {
             let pczt = pczt::test_support::ironwood_pczt_with_spend_derivation(
                 &sample.bytes,
                 sample.seed_fingerprint,
@@ -2166,6 +2237,7 @@ mod tests {
                 &pczt,
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             )
             .expect("parse uses seed fingerprint ownership only");
             assert_invalid_pczt_message(
@@ -2175,8 +2247,9 @@ mod tests {
                     &sample.ufvk_text,
                     &sample.seed_fingerprint,
                     0,
+                    None,
                 ),
-                "unsupported Ironwood spend ZIP 32 derivation path",
+                &alloc::format!("unsupported Ironwood spend ZIP 32 derivation path: {reason}"),
             );
         }
     }
@@ -2184,8 +2257,14 @@ mod tests {
     #[test]
     fn test_parse_and_check_ignore_dummy_ironwood_spend_zip32_metadata() {
         let sample = pczt::test_support::sample_ironwood_pczt();
-        let mut paths = pczt::test_support::unsupported_orchard_spend_paths();
-        paths.push(pczt::test_support::orchard_spend_path_for_account(1));
+        let mut paths: Vec<_> = pczt::test_support::unsupported_orchard_spend_paths()
+            .into_iter()
+            .map(|(path, _reason)| path)
+            .collect();
+        paths.push(pczt::test_support::orchard_spend_path(
+            MAIN_NETWORK.coin_type(),
+            1,
+        ));
 
         for path in paths {
             let pczt = pczt::test_support::ironwood_pczt_with_dummy_spend_derivation(
@@ -2199,6 +2278,7 @@ mod tests {
                 &pczt,
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             )
             .unwrap();
             assert!(parsed_pczt
@@ -2214,6 +2294,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .unwrap();
         }
@@ -2230,6 +2311,7 @@ mod tests {
                 &malformed_pczt,
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             ),
             "Ironwood actions require a v6 PCZT",
         );
@@ -2240,11 +2322,12 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             ),
             "Ironwood actions require a v6 PCZT",
         );
         assert_invalid_pczt_message(
-            sign_pczt(&malformed_pczt, &sample.seed),
+            sign_pczt(&MAIN_NETWORK, &malformed_pczt, &sample.seed),
             "Ironwood actions require a v6 PCZT",
         );
     }
@@ -2273,6 +2356,7 @@ mod tests {
             &ufvk.to_string(),
             &seed_fingerprint,
             0,
+            None,
         );
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), ZcashError::InvalidPczt(_)));
@@ -2287,6 +2371,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert_eq!(&normalized[..8], b"PCZT\x02\0\0\0");
@@ -2299,6 +2384,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert_eq!(normalized, renormalized);
@@ -2316,6 +2402,7 @@ mod tests {
             &ufvk,
             &seed_fingerprint,
             0,
+            None,
         );
         assert!(matches!(result.unwrap_err(), ZcashError::InvalidPczt(_)));
     }
@@ -2332,6 +2419,7 @@ mod tests {
             invalid_pczt,
             &ufvk.to_string(),
             &seed_fingerprint,
+            None,
         );
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), ZcashError::InvalidPczt(_)));
@@ -2342,7 +2430,7 @@ mod tests {
         let invalid_pczt = b"invalid_pczt_data";
         let seed = hex::decode("d561f5aba9db8b100a9a84197322e522f952171a388ad74eaab1ab9db815be3335c3099a0a2bb0fee57e630db5ed7251412b6bd4b905cf518627411fee3f32dd").unwrap();
 
-        let result = sign_pczt(invalid_pczt, &seed);
+        let result = sign_pczt(&MAIN_NETWORK, invalid_pczt, &seed);
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), ZcashError::InvalidPczt(_)));
     }
@@ -2438,7 +2526,8 @@ mod tests {
 
         let spending_key = SpendingKey::from_zip32_seed(&sample.seed, 133, account).unwrap();
         let ask = SpendAuthorizingKey::from(&spending_key);
-        let mut signer = Signer::new(original).expect("sample PCZT should be signable");
+        let mut signer =
+            Signer::new(original, NetworkType::Main).expect("sample PCZT should be signable");
         let action_index = required_actions[0].index;
         let signing_result = match pool {
             SignableShieldedPool::Orchard => {
@@ -2491,6 +2580,7 @@ mod tests {
                     &BatchCheckContext::new(&sample.ufvk_text),
                     &sample.seed_fingerprint,
                     0,
+                    None,
                 ),
                 pool.label(),
             );
@@ -2516,6 +2606,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         let signed = sign_checked_batch_pczt(
@@ -2549,12 +2640,14 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         // The C bridge performs this canonical round trip when rebuilding the
         // checked batch envelope.
         let canonical = Pczt::parse(&normalized).unwrap().serialize().unwrap();
         let signed = sign_checked_batch_pczt_with_cached_signability(
+            &MAIN_NETWORK,
             &canonical,
             &signability,
             &sample.seed,
@@ -2573,6 +2666,7 @@ mod tests {
         different_pczt[0] ^= 1;
         assert!(matches!(
             sign_checked_batch_pczt_with_cached_signability(
+                &MAIN_NETWORK,
                 &different_pczt,
                 &signability,
                 &sample.seed,
@@ -2584,6 +2678,7 @@ mod tests {
         signability.selected_account = zip32::AccountId::try_from(1).unwrap();
         assert!(matches!(
             sign_checked_batch_pczt_with_cached_signability(
+                &MAIN_NETWORK,
                 &canonical,
                 &signability,
                 &sample.seed,
@@ -2602,11 +2697,47 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
 
         let signed = sign_checked_pczt(
             &pczt::test_support::Nu6_3Network,
+            &normalized,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .unwrap();
+
+        let parsed = Pczt::parse(&signed).expect("signed PCZT must parse");
+        let signed_actions = parsed
+            .orchard()
+            .actions()
+            .iter()
+            .filter(|action| action.spend().spend_auth_sig().is_some())
+            .count();
+        assert_eq!(signed_actions, 2);
+    }
+
+    /// Signing derives under the coin type of the network it was checked against, so a
+    /// testnet spend at `m/32'/1'/…` is signed rather than refused as a mainnet path.
+    #[test]
+    fn test_sign_checked_pczt_signs_testnet_orchard_actions() {
+        let params = pczt::test_support::Nu6_3TestNetwork;
+        let sample = pczt::test_support::sample_testnet_orchard_change_pczt();
+        let normalized = check_pczt_cypherpunk(
+            &params,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            None,
+        )
+        .unwrap();
+
+        let signed = sign_checked_pczt(
+            &params,
             &normalized,
             &sample.seed,
             &sample.seed_fingerprint,
@@ -2684,6 +2815,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .expect("an NU8 payment should pass the check");
             let signed = sign_checked_pczt(
@@ -2699,9 +2831,10 @@ mod tests {
                 *signed.global().consensus_branch_id(),
                 u32::from(consensus::BranchId::Nu8)
             );
-            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap())
+            let sighash = RoleSigner::new(Pczt::parse(&bytes).unwrap(), NetworkType::Main)
                 .expect("an NU8 payment should have a sighash")
-                .shielded_sighash();
+                .shielded_sighash()
+                .unwrap();
             let mut signatures = [0; 2];
             for (pool, actions) in [signed.orchard().actions(), signed.ironwood().actions()]
                 .into_iter()
@@ -2734,6 +2867,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         );
         assert!(matches!(check_result, Err(ZcashError::PcztNoMyInputs)));
 
@@ -2759,6 +2893,7 @@ mod tests {
             &sample.ufvk_text,
             &foreign_fingerprint,
             0,
+            None,
         );
         assert!(matches!(check_result, Err(ZcashError::PcztNoMyInputs)));
 
@@ -2768,6 +2903,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
 
@@ -2786,9 +2922,14 @@ mod tests {
         let sample = pczt::legacy_test_support::legacy_transparent_sample();
         for seed in [sample.seed, [8u8; 32].into()] {
             let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
-            let parsed =
-                parse_pczt_cypherpunk(&MainNetwork, &sample.bytes, &ufvk, &sample.seed_fingerprint)
-                    .unwrap();
+            let parsed = parse_pczt_cypherpunk(
+                &MainNetwork,
+                &sample.bytes,
+                &ufvk,
+                &sample.seed_fingerprint,
+                None,
+            )
+            .unwrap();
             let rows = parsed.get_transparent().unwrap();
             let output = &rows.get_to()[0];
             assert!(!output.get_is_mine());
@@ -2801,10 +2942,8 @@ mod tests {
     fn verified_external_recipient_is_mine_but_not_change() {
         use zcash_vendor::{
             pczt::roles::updater::Updater,
-            transparent::{
-                keys::{NonHardenedChildIndex, TransparentKeyScope},
-                pczt::Bip32Derivation,
-            },
+            transparent::pczt::Bip32Derivation,
+            zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope},
         };
 
         let sample = pczt::legacy_test_support::legacy_transparent_sample();
@@ -2825,6 +2964,7 @@ mod tests {
             path[4] = index;
             let origin = Bip32Derivation::parse(fingerprint, path).unwrap();
             let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap())
+                .unwrap()
                 .update_transparent_with(|mut bundle| {
                     bundle.update_output_with(0, |mut output| {
                         output.set_bip32_derivation(public_key, origin);
@@ -2838,6 +2978,7 @@ mod tests {
                 &fingerprint,
                 zip32::AccountId::ZERO,
                 account,
+                None,
                 &tx,
                 false,
             );
@@ -2847,7 +2988,8 @@ mod tests {
             }
             checked.unwrap();
             let parsed =
-                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, &tx).unwrap();
+                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, None, &tx)
+                    .unwrap();
             let output = &parsed.get_transparent().unwrap().get_to()[0];
             assert!(output.get_is_mine());
             assert!(!output.get_is_change());
@@ -2866,6 +3008,7 @@ mod tests {
             &ufvk,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("an owned transparent input satisfies singleton ownership");
     }
@@ -2923,6 +3066,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .unwrap();
             assert!(Pczt::parse(&normalized).is_ok());
@@ -2935,6 +3079,7 @@ mod tests {
                     &sample.ufvk_text,
                     &sample.seed_fingerprint,
                     1,
+                    None,
                 )
                 .unwrap_err(),
                 ZcashError::PcztNoMyInputs
@@ -2952,6 +3097,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("Ironwood batch PCZT should parse");
         assert!(parsed.get_orchard().is_some() || parsed.get_ironwood().is_some());
@@ -2963,6 +3109,7 @@ mod tests {
                 &BatchCheckContext::new(&sample.ufvk_text),
                 &sample.seed_fingerprint,
                 1,
+                None,
             )
             .unwrap_err(),
             ZcashError::PcztNoMyInputs
@@ -2979,6 +3126,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("migration batch PCZT should parse");
         assert!(!parsed
@@ -2991,7 +3139,7 @@ mod tests {
             .expect("migration must show Ironwood outputs")
             .get_to()
             .is_empty());
-        assert_eq!(parsed.get_fee_value(), "0.0002 ZEC");
+        assert_eq!(parsed.get_fee_value(), "0.00004 ZEC");
 
         assert_eq!(
             check_batch_pczt_with_display(
@@ -3000,6 +3148,7 @@ mod tests {
                 &BatchCheckContext::new(&sample.ufvk_text),
                 &sample.seed_fingerprint,
                 1,
+                None,
             )
             .unwrap_err(),
             ZcashError::PcztNoMyInputs
@@ -3061,6 +3210,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect_err("check must reject a PCZT with an undecryptable output");
         assert!(
@@ -3077,6 +3227,7 @@ mod tests {
                     &BatchCheckContext::new(&sample.ufvk_text),
                     &sample.seed_fingerprint,
                     0,
+                    None,
                 ),
                 Err(ZcashError::InvalidPczt(message)) if message.contains("undecryptable")
             ),
@@ -3093,6 +3244,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("migration transfer should pass batch review");
         let transfer =
@@ -3101,8 +3253,8 @@ mod tests {
             transfer,
             BatchMigrationTransferSummary {
                 input: 1_010_000,
-                output: 990_000,
-                fee: 20_000,
+                output: 1_006_000,
+                fee: 4_000,
             }
         );
 
@@ -3112,15 +3264,15 @@ mod tests {
         assert_eq!(
             summary,
             BatchMigrationSummary {
-                total_output: 990_000,
-                total_fee: 20_000,
+                total_output: 1_006_000,
+                total_fee: 4_000,
                 transfers: vec![transfer],
             }
         );
 
         let parsed = summary.to_parsed_pczt();
-        assert_eq!(parsed.get_total_transfer_value(), "0.0099 ZEC");
-        assert_eq!(parsed.get_fee_value(), "0.0002 ZEC");
+        assert_eq!(parsed.get_total_transfer_value(), "0.01006 ZEC");
+        assert_eq!(parsed.get_fee_value(), "0.00004 ZEC");
         assert_eq!(
             parsed
                 .get_orchard()
@@ -3177,6 +3329,7 @@ mod tests {
                     &sample.ufvk_text,
                     &sample.seed_fingerprint,
                     0,
+                    None,
                 )
                 .unwrap()
             })
@@ -3186,19 +3339,22 @@ mod tests {
             checked.iter().map(Vec::as_slice),
             &samples[0].ufvk_text,
             &samples[0].seed_fingerprint,
+            None,
         )
         .expect("all migration transfers should aggregate");
 
         assert_eq!(parsed.len(), 1);
         let summary = &parsed[0];
-        assert_eq!(summary.get_total_transfer_value(), "0.0297 ZEC");
-        assert_eq!(summary.get_fee_value(), "0.0006 ZEC");
+        assert_eq!(summary.get_total_transfer_value(), "0.03018 ZEC");
+        assert_eq!(summary.get_fee_value(), "0.00012 ZEC");
         let inputs = summary.get_orchard().unwrap().get_from();
         let outputs = summary.get_ironwood().unwrap().get_to();
         assert_eq!(inputs.len(), 3);
         assert!(inputs.iter().all(|input| input.get_amount() == 1_010_000));
         assert_eq!(outputs.len(), 3);
-        assert!(outputs.iter().all(|output| output.get_amount() == 990_000));
+        assert!(outputs
+            .iter()
+            .all(|output| output.get_amount() == 1_006_000));
     }
 
     #[test]
@@ -3215,6 +3371,7 @@ mod tests {
                 &ufvk_text,
                 &seed_fingerprint,
                 0,
+                None,
             )
             .unwrap()
         };
@@ -3245,14 +3402,15 @@ mod tests {
                 order,
                 &ufvk_text,
                 &seed_fingerprint,
+                None,
             )
             .expect("PCZT order must not affect migration classification");
 
             assert_eq!(parsed.len(), 2);
             let summary = &parsed[1];
             assert_eq!(summary.get_ironwood().unwrap().get_to().len(), 2);
-            assert_eq!(summary.get_total_transfer_value(), "0.0198 ZEC");
-            assert_eq!(summary.get_fee_value(), "0.0004 ZEC");
+            assert_eq!(summary.get_total_transfer_value(), "0.02012 ZEC");
+            assert_eq!(summary.get_fee_value(), "0.00008 ZEC");
         }
     }
 
@@ -3265,6 +3423,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         let parsed = parse_batch_with_migration_summary_cypherpunk(
@@ -3272,6 +3431,7 @@ mod tests {
             core::iter::once(checked.as_slice()),
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .unwrap();
 
@@ -3291,6 +3451,7 @@ mod tests {
                 core::iter::empty(),
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             ),
             "batch review has no transactions",
         );
@@ -3307,6 +3468,7 @@ mod tests {
             &context,
             &ordinary.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         let (_, migration, migration_summary, _) = check_batch_pczt_with_display(
@@ -3315,6 +3477,7 @@ mod tests {
             &context,
             &migration.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert!(ordinary_migration.is_none());
@@ -3337,8 +3500,8 @@ mod tests {
         assert!(parsed[..3].iter().all(|item| item.get_ironwood().is_none()));
 
         let summary = &parsed[3];
-        assert_eq!(summary.get_total_transfer_value(), "0.297 ZEC");
-        assert_eq!(summary.get_fee_value(), "0.006 ZEC");
+        assert_eq!(summary.get_total_transfer_value(), "0.3018 ZEC");
+        assert_eq!(summary.get_fee_value(), "0.0012 ZEC");
         assert_eq!(summary.get_orchard().unwrap().get_from().len(), 30);
         assert_eq!(summary.get_ironwood().unwrap().get_to().len(), 30);
         assert_eq!(
@@ -3361,6 +3524,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         );
         let batch = check_batch_pczt_with_display(
             params,
@@ -3368,6 +3532,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         );
         for error in [single.err(), batch.err()] {
             assert!(matches!(
@@ -3392,6 +3557,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("review for each PCZT must accept the memo-carrying transfer");
         let shown_memo = parsed
@@ -3414,6 +3580,7 @@ mod tests {
                     &item.ufvk_text,
                     &item.seed_fingerprint,
                     0,
+                    None,
                 )
                 .unwrap()
             })
@@ -3423,6 +3590,7 @@ mod tests {
             checked.iter().map(Vec::as_slice),
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .unwrap();
         assert_eq!(batch.len(), 2);
@@ -3447,11 +3615,12 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("ordinary review should show a foreign output");
         let outputs = parsed.get_ironwood().unwrap().get_to();
         let output = &outputs[0];
-        assert_eq!(output.get_amount(), 990_000);
+        assert_eq!(output.get_amount(), 1_006_000);
         assert!(!output.get_is_change());
         // Another account's receiver must not be marked as the selected
         // account's own address.
@@ -3473,15 +3642,16 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("ordinary review should accept the zero output");
         let transfer = migration_transfer_summary(&parsed)
             .expect("dummy-equivalent zero output should not block the summary");
-        assert_eq!(transfer.output, 990_000);
-        assert_eq!(transfer.fee, 20_000);
+        assert_eq!(transfer.output, 1_006_000);
+        assert_eq!(transfer.fee, 4_000);
         let outputs = parsed.get_ironwood().unwrap().get_to();
         assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].get_amount(), 990_000);
+        assert_eq!(outputs[0].get_amount(), 1_006_000);
         assert!(outputs[0].get_memo().is_none());
     }
 
@@ -3499,6 +3669,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("ordinary review should show the zero output");
         let outputs = parsed.get_ironwood().unwrap().get_to();
@@ -3625,6 +3796,7 @@ mod tests {
             core::iter::once(corrupted.as_slice()),
             &sample.ufvk_text,
             &sample.seed_fingerprint,
+            None,
         )
         .expect_err("summary must reject a migration transfer with an undecryptable output");
         assert!(
@@ -3641,6 +3813,7 @@ mod tests {
                     &BatchCheckContext::new(&sample.ufvk_text),
                     &sample.seed_fingerprint,
                     0,
+                    None,
                 ),
                 Err(ZcashError::InvalidPczt(message)) if message.contains("undecryptable")
             ),
@@ -3655,6 +3828,7 @@ mod tests {
         let sample = pczt::test_support::sample_migration_pczt();
         let pczt = Pczt::parse(&sample.bytes).expect("sample PCZT should parse");
         let redacted = Redactor::new(pczt)
+            .unwrap()
             .redact_orchard_with(|mut r| {
                 r.redact_actions(|mut ar| {
                     ar.clear_spend_fvk();
@@ -3675,14 +3849,15 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("redacted migration transfer should pass batch review");
         let transfer = migration_transfer_summary(&parsed)
             .expect("redacted migration transfer should summarize");
 
         assert_eq!(transfer.input, 1_010_000);
-        assert_eq!(transfer.output, 990_000);
-        assert_eq!(transfer.fee, 20_000);
+        assert_eq!(transfer.output, 1_006_000);
+        assert_eq!(transfer.fee, 4_000);
 
         let signed = sign_checked_batch_pczt(
             &pczt::test_support::Nu6_3Network,
@@ -3714,6 +3889,7 @@ mod tests {
         let compact = {
             let parsed = Pczt::parse(&sample.bytes).unwrap();
             let redacted = Redactor::new(parsed)
+                .unwrap()
                 .redact_orchard_with(|mut r| {
                     r.redact_actions(|mut ar| ar.clear_cv_net());
                     r.clear_anchor();
@@ -3749,6 +3925,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .expect("the check must resolve compact fields first");
 
@@ -3788,6 +3965,7 @@ mod tests {
             &sample.ufvk_text,
             &sample.seed_fingerprint,
             0,
+            None,
         ));
         assert_batch_unsupported_sapling_error(check_batch_pczt_with_display(
             &pczt::test_support::Nu6_3Network,
@@ -3795,6 +3973,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         ));
     }
 
@@ -3816,6 +3995,7 @@ mod tests {
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .unwrap();
             let (bytes, _parsed, _summary, _) = check_batch_pczt_with_display(
@@ -3824,6 +4004,7 @@ mod tests {
                 &ctx,
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -3850,6 +4031,7 @@ mod tests {
                 &BatchCheckContext::new(&sample.ufvk_text),
                 &sample.seed_fingerprint,
                 0,
+                None,
             )
             .unwrap();
             let reparsed = parse_pczt_cypherpunk(
@@ -3857,6 +4039,7 @@ mod tests {
                 &bytes,
                 &sample.ufvk_text,
                 &sample.seed_fingerprint,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -3877,12 +4060,13 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         let summary = summary.expect("migration transfer should be compact-eligible");
         assert_eq!(summary.input, 1_010_000);
-        assert_eq!(summary.output, 990_000);
-        assert_eq!(summary.fee, 20_000);
+        assert_eq!(summary.output, 1_006_000);
+        assert_eq!(summary.fee, 4_000);
     }
 
     /// A non-migration-shaped PCZT (here, a memo-carrying migration PCZT that the
@@ -3902,6 +4086,7 @@ mod tests {
             &BatchCheckContext::new(&sample.ufvk_text),
             &sample.seed_fingerprint,
             0,
+            None,
         )
         .unwrap();
         assert!(

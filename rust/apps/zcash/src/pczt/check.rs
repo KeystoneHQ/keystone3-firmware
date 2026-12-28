@@ -1,10 +1,13 @@
 // checking logic for PCZT
 
-#[cfg(feature = "cypherpunk")]
 use alloc::vec;
 use alloc::{format, string::ToString};
+#[cfg(feature = "cypherpunk")]
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 
 use crate::errors::ZcashError;
+use crate::multi_sig::MultiSigWallet;
+use zcash_vendor::zcash_script::script::Evaluable;
 
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::{
@@ -16,12 +19,15 @@ use zcash_vendor::{
     pczt::{self, roles::verifier::Verifier, Pczt},
     ripemd::Ripemd160,
     sha2::{Digest, Sha256},
-    transparent::{self, address::TransparentAddress, keys::AccountPubKey},
+    transparent::{self, address::TransparentAddress},
     zcash_address::{ToAddress, ZcashAddress},
+    zcash_keys::keys::transparent::AccountPubKey,
     zcash_protocol::consensus::{self},
     zip32,
 };
 
+#[cfg(feature = "cypherpunk")]
+use keystore::algorithms::zcash::zip32_account_path;
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::zcash_protocol::consensus::NetworkConstants;
 
@@ -53,7 +59,7 @@ pub fn check_pczt_orchard<P: consensus::Parameters>(
     super::validate_supported_pczt(pczt)?;
     let keys = WalletKeys::derive(ufvk)?;
     let should_process_ironwood = super::pczt_should_process_ironwood(pczt);
-    let verifier = Verifier::new(pczt.clone())
+    let verifier = Verifier::new(pczt.clone())?
         .with_orchard(|bundle| {
             check_shielded_bundle(
                 params,
@@ -132,7 +138,7 @@ pub(crate) fn check_and_parse_pczt_shielded<P: consensus::Parameters>(
     let should_process_ironwood = super::pczt_should_process_ironwood(&pczt);
 
     // Validate Orchard while collecting the rows shown during review.
-    let verifier = Verifier::new(pczt)
+    let verifier = Verifier::new(pczt)?
         .with_orchard(|bundle| {
             parsed_orchard = check_and_parse_shielded_bundle(
                 params,
@@ -187,18 +193,20 @@ pub fn check_pczt_transparent<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
     super::validate_supported_pczt(pczt)?;
     let mut has_my_input = false;
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
             has_my_input = check_transparent(
                 params,
                 seed_fingerprint,
                 account_index,
                 xpub,
+                multi_sig,
                 bundle,
                 check_sfp,
             )
@@ -217,19 +225,34 @@ fn check_transparent<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
-    bundle: &transparent::pczt::Bundle,
+    multi_sig: Option<&MultiSigWallet>,
+    bundle: &transparent::pczt::Bundle<Zatoshis>,
     check_sfp: bool,
 ) -> Result<bool, ZcashError> {
     let mut has_my_input = false;
     bundle.inputs().iter().try_for_each(|input| {
-        let _has = check_transparent_input(params, seed_fingerprint, account_index, xpub, input)?;
+        let _has = check_transparent_input(
+            params,
+            seed_fingerprint,
+            account_index,
+            xpub,
+            multi_sig,
+            input,
+        )?;
         if _has {
             has_my_input = true;
         }
         Ok::<_, ZcashError>(())
     })?;
     bundle.outputs().iter().try_for_each(|output| {
-        check_transparent_output(params, seed_fingerprint, account_index, xpub, output)?;
+        check_transparent_output(
+            params,
+            seed_fingerprint,
+            account_index,
+            xpub,
+            multi_sig,
+            output,
+        )?;
         Ok::<_, ZcashError>(())
     })?;
     if check_sfp && !has_my_input {
@@ -243,41 +266,195 @@ fn check_transparent_input<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
-    input: &transparent::pczt::Input,
+    multi_sig: Option<&MultiSigWallet>,
+    input: &transparent::pczt::Input<Zatoshis>,
 ) -> Result<bool, ZcashError> {
     let script = input.script_pubkey().clone();
-    // p2sh transparent input is not supported yet
-    let Some(TransparentAddress::PublicKeyHash(hash)) =
-        TransparentAddress::from_script_from_chain(&script)
-    else {
-        return Err(ZcashError::InvalidPczt(
-            "transparent input script pubkey is not a public key hash".to_string(),
-        ));
+    match TransparentAddress::from_script_from_chain(&script) {
+        Some(TransparentAddress::PublicKeyHash(hash)) => {
+            // 1: find my derivation (none means the input isn't ours, pass)
+            input
+                .bip32_derivation()
+                .iter()
+                .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
+                .map_or(Ok(false), |(pubkey, derivation)| {
+                    // 2: derive my pubkey
+                    super::check_transparent_derivation(
+                        params,
+                        account_index,
+                        xpub,
+                        pubkey,
+                        derivation,
+                        "input",
+                    )?;
+                    // 3: check script pubkey
+                    if hash[..] != Ripemd160::digest(Sha256::digest(pubkey))[..] {
+                        return Err(ZcashError::InvalidPczt(
+                            "transparent input script pubkey mismatch".to_string(),
+                        ));
+                    }
+                    Ok(true)
+                })
+        }
+        Some(TransparentAddress::ScriptHash(hash)) => {
+            p2sh_input_is_ours(seed_fingerprint, multi_sig, input, &hash)
+        }
+        None => Err(ZcashError::InvalidPczt(
+            "transparent input script pubkey is not a supported script".to_string(),
+        )),
+    }
+}
+
+/// Whether a P2SH input is one the imported multi-sig wallet can spend.
+///
+/// A P2SH scriptPubKey commits only to the hash of a redeem script, so — unlike P2PKH,
+/// where the scriptPubKey commits to our pubkey directly — the BIP 32 derivation the PCZT
+/// supplies proves nothing on its own. The input is ours only if the wallet itself would
+/// have produced this exact script:
+///
+/// 1. an imported wallet is required, and
+/// 2. the PCZT must supply the redeem script, and
+/// 3. it must hash to the script hash in the scriptPubKey, and
+/// 4. the wallet must derive that same address and redeem script at the claimed scope and
+///    index.
+///
+/// Step 4 subsumes checking that our own key appears in the script: the derivation names a
+/// scope and index, and `derive_address` rebuilds the sorted-multisig script from every
+/// participant key — ours among them — so a script we can reproduce is one we are party to.
+pub(crate) fn p2sh_input_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    input: &transparent::pczt::Input<Zatoshis>,
+    script_hash: &[u8; 20],
+) -> Result<bool, ZcashError> {
+    p2sh_is_ours(
+        seed_fingerprint,
+        multi_sig,
+        input.bip32_derivation(),
+        input.redeem_script().as_ref().map(|s| s.to_bytes()),
+        script_hash,
+        "input",
+    )
+}
+
+/// The same rule for a transparent output, which is how a P2SH change output is
+/// recognized. An output we cannot prove is ours is shown as a payment to someone else,
+/// which is the safe way round: marking it change would hide it from the user.
+pub(crate) fn p2sh_output_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    output: &transparent::pczt::Output<Zatoshis>,
+    script_hash: &[u8; 20],
+) -> Result<bool, ZcashError> {
+    p2sh_is_ours(
+        seed_fingerprint,
+        multi_sig,
+        output.bip32_derivation(),
+        output.redeem_script().as_ref().map(|s| s.to_bytes()),
+        script_hash,
+        "output",
+    )
+}
+
+fn p2sh_is_ours(
+    seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
+    bip32_derivation: &alloc::collections::BTreeMap<[u8; 33], transparent::pczt::Bip32Derivation>,
+    redeem_script: Option<alloc::vec::Vec<u8>>,
+    script_hash: &[u8; 20],
+    field_label: &str,
+) -> Result<bool, ZcashError> {
+    // Without a wallet there is nothing to check the script against, so the input is
+    // simply not ours. This is not an error: a PCZT may legitimately spend P2SH inputs
+    // belonging to someone else.
+    let Some(wallet) = multi_sig else {
+        return Ok(false);
     };
 
-    // 1: find my derivation (none means the input isn't ours, pass)
-    input
-        .bip32_derivation()
-        .iter()
-        .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint())
-        .map_or(Ok(false), |(pubkey, derivation)| {
-            // 2: derive my pubkey
-            super::check_transparent_derivation(
-                params,
-                account_index,
-                xpub,
-                pubkey,
-                derivation,
-                "input",
-            )?;
-            // 3: check script pubkey
-            if hash[..] != Ripemd160::digest(Sha256::digest(pubkey))[..] {
-                return Err(ZcashError::InvalidPczt(
-                    "transparent input script pubkey mismatch".to_string(),
-                ));
-            }
-            Ok(true)
-        })
+    // The derivation only names the address to check. Ours is preferred, but any
+    // participant’s ZIP 48 derivation will do: every key of a standard wallet shares the
+    // path, and a coordinator that knows the wallet only from its key information vector
+    // has no seed fingerprint of ours to attach. The checks below establish ownership.
+    let (scope, index) = match bip32_derivation
+        .values()
+        .find(|derivation| seed_fingerprint == derivation.seed_fingerprint())
+    {
+        // A BIP 44 derivation is genuinely ours but says nothing about who can spend a
+        // P2SH script, so it is not evidence here.
+        Some(derivation) => {
+            zip_48_scope_and_index(derivation.derivation_path()).ok_or_else(|| {
+                ZcashError::InvalidPczt(format!(
+                    "transparent P2SH {field_label} bip32 derivation is not a ZIP 48 path"
+                ))
+            })?
+        }
+        None => match bip32_derivation
+            .values()
+            .find_map(|derivation| zip_48_scope_and_index(derivation.derivation_path()))
+        {
+            Some(scope_and_index) => scope_and_index,
+            // One naming no ZIP 48 address at all is somebody else's.
+            None => return Ok(false),
+        },
+    };
+
+    // The PCZT must supply the redeem script; without it nothing proves this pays the
+    // wallet, and treating it as ours anyway would let a coordinator claim any P2SH
+    // script as ours.
+    let redeem_script = redeem_script.ok_or_else(|| {
+        ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} has no redeem script"
+        ))
+    })?;
+
+    if script_hash[..] != Ripemd160::digest(Sha256::digest(&redeem_script))[..] {
+        return Err(ZcashError::InvalidPczt(format!(
+            "transparent P2SH {field_label} redeem script does not match its script hash"
+        )));
+    }
+
+    let (expected_address, expected_redeem_script) =
+        crate::multi_sig::address::derive_address(wallet, scope, index)?;
+    let expected_hash = match expected_address {
+        TransparentAddress::ScriptHash(hash) => hash,
+        _ => {
+            return Err(ZcashError::InvalidPczt(
+                "multi-sig wallet did not derive a P2SH address".to_string(),
+            ))
+        }
+    };
+    if &expected_hash != script_hash || expected_redeem_script.to_bytes() != redeem_script {
+        return Err(ZcashError::PcztNotMyMultiSigWallet(field_label.to_string()));
+    }
+
+    Ok(true)
+}
+
+/// Splits a ZIP 48 derivation path into the scope and address index it names.
+///
+/// Returns `None` for anything that is not
+/// `m/48'/<coin>'/<account>'/133000'/<scope>/<index>` with a non-hardened scope and index.
+pub(crate) fn zip_48_scope_and_index(
+    path: &[zcash_vendor::bip32::ChildNumber],
+) -> Option<(zip32::Scope, u32)> {
+    match path {
+        [purpose, _coin_type, _account, script_type, scope, index]
+            if purpose.is_hardened()
+                && purpose.index() == 48
+                && script_type.is_hardened()
+                && script_type.index() == crate::multi_sig::ZIP_48_P2SH_SCRIPT_TYPE
+                && !scope.is_hardened()
+                && !index.is_hardened() =>
+        {
+            let scope = match scope.index() {
+                0 => zip32::Scope::External,
+                1 => zip32::Scope::Internal,
+                _ => return None,
+            };
+            Some((scope, index.index()))
+        }
+        _ => None,
+    }
 }
 
 fn check_transparent_output<P: consensus::Parameters>(
@@ -285,7 +462,8 @@ fn check_transparent_output<P: consensus::Parameters>(
     seed_fingerprint: &[u8; 32],
     account_index: zip32::AccountId,
     xpub: &AccountPubKey,
-    output: &transparent::pczt::Output,
+    multi_sig: Option<&MultiSigWallet>,
+    output: &transparent::pczt::Output<Zatoshis>,
 ) -> Result<(), ZcashError> {
     let script = output.script_pubkey().clone();
     match TransparentAddress::from_script_pubkey(&script) {
@@ -357,29 +535,12 @@ fn check_transparent_output<P: consensus::Parameters>(
                     ))
                 }
             }
-            // 1: find my derivation
-            let my_derivation = output
-                .bip32_derivation()
-                .iter()
-                .find(|(_pubkey, derivation)| seed_fingerprint == derivation.seed_fingerprint());
-            match my_derivation {
-                None => {
-                    //not my output, pass
-                    Ok(())
-                }
-                Some((pubkey, derivation)) => {
-                    super::check_transparent_derivation(
-                        params,
-                        account_index,
-                        xpub,
-                        pubkey,
-                        derivation,
-                        "output",
-                    )?;
-                    // TODO: find a proper way to check script pubkey
-                    Ok(())
-                }
-            }
+            // A P2SH output is ours only on the same evidence an input needs: the
+            // wallet has to derive this exact address and redeem script. `check_transparent_derivation`
+            // is deliberately not used — it validates a BIP 44 key, which proves nothing
+            // about who can spend a P2SH script.
+            p2sh_output_is_ours(seed_fingerprint, multi_sig, output, &hash)?;
+            Ok(())
         }
         _ => Err(ZcashError::InvalidPczt(
             "transparent output script pubkey is not a public key hash".to_string(),
@@ -569,7 +730,7 @@ fn check_action_spend<P: consensus::Parameters>(
             let matched_account = super::matching_seed_supported_orchard_account(
                 seed_fingerprint,
                 Some(zip32_derivation),
-                params.network_type().coin_type(),
+                params.coin_type(),
                 pool,
             )?;
             if matched_account != Some(account_index) {
@@ -588,11 +749,7 @@ fn check_action_spend<P: consensus::Parameters>(
             if value.inner() != 0
                 && zip32_derivation.seed_fingerprint() == seed_fingerprint
                 && zip32_derivation.derivation_path()
-                    == &[
-                        zip32::ChildIndex::hardened(32),
-                        zip32::ChildIndex::hardened(params.network_type().coin_type()),
-                        account_index.into(),
-                    ] =>
+                    == &zip32_account_path(params.coin_type(), account_index) =>
         {
             Some(Some(fvk))
         }
@@ -701,5 +858,367 @@ mod tests {
             &pczt,
         )
         .expect("valid Orchard spend with a transparent output should pass checking");
+    }
+
+    /// Asserts the exact `InvalidPczt` message.
+    ///
+    /// These tests all describe a rule that only holds for one reason, and an
+    /// `is_err()` assertion would also be satisfied by failing for an unrelated one —
+    /// which is exactly what happened before this check reached the output at all.
+    #[cfg(feature = "cypherpunk")]
+    fn assert_invalid_pczt<T: core::fmt::Debug>(result: Result<T, ZcashError>, expected: &str) {
+        match result {
+            Err(ZcashError::InvalidPczt(message)) if message == expected => {}
+            other => panic!("expected InvalidPczt({expected:?}), got {other:?}"),
+        }
+    }
+
+    /// Runs the transparent checks over a sample against a given wallet.
+    #[cfg(feature = "cypherpunk")]
+    fn check_sample(
+        sample: &crate::pczt::multi_sig_test_support::P2shTransparentSample,
+        wallet: Option<&crate::multi_sig::MultiSigWallet>,
+    ) -> Result<bool, ZcashError> {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+        check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            wallet,
+            &pczt,
+            false,
+        )
+    }
+
+    /// The device holds one participant of the 2-of-2 wallet the sample spends from.
+    #[cfg(feature = "cypherpunk")]
+    fn p2sh_sample_and_wallet() -> (
+        crate::pczt::multi_sig_test_support::P2shTransparentSample,
+        crate::multi_sig::MultiSigWallet,
+    ) {
+        use crate::pczt::multi_sig_test_support as support;
+        (support::p2sh_transparent_sample(), support::sample_wallet())
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_input_from_our_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let (sample, wallet) = p2sh_sample_and_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        let has_my_input = check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            Some(&wallet),
+            &pczt,
+            false,
+        )
+        .expect("a P2SH input from our own multi-sig wallet should check");
+        assert!(
+            has_my_input,
+            "the P2SH input pays our wallet, so it is ours to spend"
+        );
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_input_without_the_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let (sample, _) = p2sh_sample_and_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        // With no wallet imported there is nothing to check the redeem script against,
+        // so the input must not be treated as ours.
+        let has_my_input = check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            None,
+            &pczt,
+            false,
+        )
+        .expect("an unrecognized P2SH input is not an error, just not ours");
+        assert!(!has_my_input);
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_change_output_to_our_wallet() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+        let pczt = Pczt::parse(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &sample.ufvk_text).unwrap();
+        let xpub = ufvk.transparent().unwrap();
+
+        check_pczt_transparent(
+            &MainNetwork,
+            &sample.seed_fingerprint,
+            zip32::AccountId::ZERO,
+            xpub,
+            Some(&wallet),
+            &pczt,
+            false,
+        )
+        .expect("change back to our own multi-sig wallet should check");
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_output_the_wallet_did_not_produce() {
+        // The input is ours, so the check reaches the output; the output claims our
+        // change derivation but pays a different wallet. Treating it as ours would let a
+        // coordinator hide a payment to itself behind our own change.
+        let sample = crate::pczt::multi_sig_test_support::p2sh_foreign_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        match check_sample(&sample, Some(&wallet)) {
+            Err(ZcashError::PcztNotMyMultiSigWallet(field)) if field == "output" => {}
+            other => panic!("expected PcztNotMyMultiSigWallet(\"output\"), got {other:?}"),
+        }
+    }
+
+    /// The whole flow a reviewer needs to see work: check the PCZT against the imported
+    /// wallet, then sign it, and confirm a signature landed on the P2SH input.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn a_p2sh_spend_checks_then_signs() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MainNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        let signed = crate::sign_checked_pczt(
+            &MainNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        // The device holds one key of a 2-of-2, so it contributes exactly its own
+        // signature; the coordinator collects the rest.
+        let signed = Pczt::parse(&signed).expect("signed PCZT parses");
+        let mut signature_count = 0;
+        Verifier::new(signed)
+            .unwrap()
+            .with_transparent(|bundle| {
+                signature_count = bundle.inputs()[0].partial_signatures().len();
+                Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
+            })
+            .expect("signed PCZT has a transparent bundle");
+        assert_eq!(
+            signature_count, 1,
+            "our participant key should have signed the P2SH input"
+        );
+    }
+
+    /// The probe behind the “scan its descriptor?” offer. A PCZT holding P2SH evidence
+    /// means a refusal is “we do not hold that wallet”; without it, the same refusal
+    /// means the transaction is somebody else’s and no descriptor would help.
+    ///
+    /// The one shape left unfixtured is a P2SH input with a ZIP 48 derivation but no
+    /// redeem script: the check fails that with `InvalidPczt` rather than
+    /// `PcztNoMyInputs`, so it never reaches the probe, and no sample builder omits a
+    /// redeem script — `add_transparent_p2sh_input` always records one.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn wants_multi_sig_wallet_sees_p2sh_evidence() {
+        use crate::pczt::multi_sig_test_support as support;
+
+        assert!(
+            crate::multi_sig::wants_multi_sig_wallet(&support::p2sh_transparent_sample().bytes)
+                .unwrap(),
+            "a P2SH input with its redeem script and a ZIP 48 derivation is the case the \
+             offer exists for"
+        );
+
+        // The input is P2SH but carries no derivation at all, so nothing names a ZIP 48
+        // address and a descriptor could not be checked against it.
+        assert!(!crate::multi_sig::wants_multi_sig_wallet(
+            &support::p2sh_change_sample_without_our_input().bytes
+        )
+        .unwrap());
+
+        // Shielded-only: no transparent input to carry the evidence.
+        assert!(!crate::multi_sig::wants_multi_sig_wallet(
+            &crate::pczt::test_support::sample_migration_pczt().bytes
+        )
+        .unwrap());
+    }
+
+    /// What the review screen reports: how far through a 2-of-2 round the PCZT is.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn signature_status_counts_what_the_pczt_carries() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        let sample = crate::pczt::multi_sig_test_support::p2sh_change_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MainNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        assert_eq!(
+            crate::multi_sig::signature_status(&checked, &wallet).unwrap(),
+            Some((0, 2)),
+            "nothing has signed this yet, and the wallet needs two"
+        );
+
+        let signed = crate::sign_checked_pczt(
+            &MainNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        assert_eq!(
+            crate::multi_sig::signature_status(&signed, &wallet).unwrap(),
+            Some((1, 2)),
+            "this device contributes one share, so a co-signer is still owed"
+        );
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_p2sh_output_claiming_a_legacy_derivation() {
+        // The derivation is genuinely ours and derives correctly from the account xpub,
+        // but a BIP 44 key says nothing about who can spend a P2SH script. Accepting it
+        // would let a coordinator present a payment to itself as our change.
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_output_with_legacy_derivation_sample();
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        assert_invalid_pczt(
+            check_sample(&sample, Some(&wallet)),
+            "transparent P2SH output bip32 derivation is not a ZIP 48 path",
+        );
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_accepts_a_p2sh_input_carrying_only_a_co_signer_derivation() {
+        use zcash_vendor::zcash_protocol::consensus::MainNetwork;
+
+        // Every participant of a standard ZIP 48 wallet derives the same path, so the
+        // co-signer’s derivation names the address as well as ours would.
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_change_sample_with_co_signer_derivations(
+                MainNetwork,
+            );
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        match check_sample(&sample, Some(&wallet)) {
+            Ok(true) => {}
+            other => panic!("expected the input to be ours, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn check_rejects_a_co_signer_derivation_naming_another_address() {
+        // The derivation claims external address 1, but the input pays address 0. That
+        // is a coordinator mislabelling the input, not an input belonging to someone else.
+        let sample =
+            crate::pczt::multi_sig_test_support::p2sh_sample_with_co_signer_derivation_for(1);
+        let wallet = crate::pczt::multi_sig_test_support::sample_wallet();
+
+        match check_sample(&sample, Some(&wallet)) {
+            Err(ZcashError::PcztNotMyMultiSigWallet(field)) if field == "input" => {}
+            other => panic!("expected PcztNotMyMultiSigWallet(\"input\"), got {other:?}"),
+        }
+    }
+
+    /// The round a real group runs: a testnet spend whose coordinator could attach only
+    /// the co-signer’s derivations still checks, and this device adds its own signature.
+    #[cfg(feature = "cypherpunk")]
+    #[test]
+    fn a_testnet_p2sh_spend_with_only_co_signer_derivations_checks_then_signs() {
+        use zcash_vendor::zcash_protocol::consensus::TestNetwork;
+
+        use crate::pczt::multi_sig_test_support as support;
+
+        let sample = support::p2sh_change_sample_with_co_signer_derivations(TestNetwork);
+        let wallet = support::sample_wallet_for(&TestNetwork);
+
+        let checked = crate::check_pczt_cypherpunk(
+            &TestNetwork,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a P2SH spend from our wallet should check");
+
+        let signed = crate::sign_checked_pczt(
+            &TestNetwork,
+            &checked,
+            &sample.seed,
+            &sample.seed_fingerprint,
+            0,
+        )
+        .expect("and then sign");
+
+        let our_pubkey = support::participant_pubkey(
+            &TestNetwork,
+            &support::OUR_SEED,
+            zip32::Scope::External,
+            0,
+        );
+        let signed = Pczt::parse(&signed).expect("signed PCZT parses");
+        let mut signers = alloc::vec::Vec::new();
+        Verifier::new(signed)
+            .unwrap()
+            .with_transparent(|bundle| {
+                signers = bundle.inputs()[0]
+                    .partial_signatures()
+                    .keys()
+                    .copied()
+                    .collect();
+                Ok::<_, pczt::roles::verifier::TransparentError<ZcashError>>(())
+            })
+            .expect("signed PCZT has a transparent bundle");
+        assert_eq!(
+            signers,
+            [our_pubkey],
+            "exactly this device’s key should have signed the P2SH input"
+        );
     }
 }

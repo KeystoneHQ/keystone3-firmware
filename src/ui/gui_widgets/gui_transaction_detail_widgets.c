@@ -518,6 +518,18 @@ static bool GuiCheckIsTransactionSign(void)
         return false;
     }
 #endif
+#ifndef BTC_ONLY
+    // A Zcash review too long for the page leaves outputs off it. Signing what the user
+    // was never shown is the one outcome worth refusing outright. Asked only of the
+    // screens that build such a review, since the answer belongs to the page just built.
+    bool isZcashReview = g_viewType == ZcashTx;
+#ifdef CYPHERPUNK_VERSION
+    isZcashReview = isZcashReview || g_viewType == ZcashBatchTx;
+#endif
+    if (isZcashReview && GuiZcashReviewOverflowed()) {
+        return false;
+    }
+#endif
     return true;
 }
 

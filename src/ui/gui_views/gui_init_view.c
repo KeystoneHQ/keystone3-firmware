@@ -178,7 +178,7 @@ int32_t GUI_InitViewEventProcess(void *self, uint16_t usEvent, void *param, uint
     case SIG_STATUS_BAR_REFRESH:
         GuiStatusBarSetUsb();
         break;
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     case SIG_STATUS_BAR_TEST_NET:
         GuiStatusBarSetTestNet();
         break;

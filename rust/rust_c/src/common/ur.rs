@@ -395,6 +395,13 @@ pub enum ViewType {
     MultisigBytesImportXpub,
     #[cfg(feature = "cypherpunk")]
     ZcashAddressCheck,
+    /// A Zcash multi-sig wallet, as a BIP 389 multipath descriptor.
+    ///
+    /// Gated on `cypherpunk` rather than `zcash`: `zcash` is also on for multi-coins
+    /// builds, and this enum is cbindgen’d, so widening it would shift the C values that
+    /// firmware sees. Added after `ZcashAddressCheck` for the same reason.
+    #[cfg(feature = "cypherpunk")]
+    ZcashMultisigWalletImport,
     ViewTypeUnKnown,
 }
 
@@ -810,6 +817,7 @@ mod tests {
     #[test]
     fn zcash_address_text_qr_owns_and_releases_its_payload() {
         use crate::common::qrcode::parse_qrcode_text;
+        use crate::zcash::structs::NetworkType;
         use crate::zcash::{verify_zcash_address, zcash_address_qr_text, ZcashAddressVerification};
         let key = keystore::algorithms::zcash::derive_ufvk(
             &zcash_vendor::zcash_protocol::consensus::MainNetwork,
@@ -834,7 +842,8 @@ mod tests {
                     verify_zcash_address(
                         key.as_ptr() as PtrString,
                         core::ptr::null_mut(),
-                        borrowed as PtrString
+                        borrowed as PtrString,
+                        NetworkType::MainNet,
                     ),
                     ZcashAddressVerification::ZcashAddressOwned
                 ));
@@ -859,6 +868,7 @@ mod tests {
                     key.as_ptr() as PtrString,
                     core::ptr::null_mut(),
                     borrowed as PtrString,
+                    NetworkType::MainNet,
                 );
                 if owned {
                     assert!(matches!(
@@ -886,7 +896,8 @@ mod tests {
                 verify_zcash_address(
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
-                    core::ptr::null_mut()
+                    core::ptr::null_mut(),
+                    NetworkType::MainNet,
                 ),
                 ZcashAddressVerification::ZcashAddressKeyUnavailable
             ));
@@ -899,6 +910,7 @@ mod tests {
     #[test]
     fn zcash_vault_text_qr_is_checked_against_the_vault() {
         use crate::common::qrcode::parse_qrcode_text;
+        use crate::zcash::structs::NetworkType;
         use crate::zcash::{verify_zcash_address, zcash_address_qr_text, ZcashAddressVerification};
         use app_zcash_bonsai::{derive_regular_key, Network, Vault};
         let public_key = derive_regular_key(&[1; 32], Network::Main, 0, 0)
@@ -917,7 +929,8 @@ mod tests {
                     verify_zcash_address(
                         ufvk.as_ptr() as PtrString,
                         vault_key.as_ptr() as PtrString,
-                        borrowed as PtrString
+                        borrowed as PtrString,
+                        NetworkType::MainNet,
                     ),
                     ZcashAddressVerification::ZcashVaultOwned
                 ));

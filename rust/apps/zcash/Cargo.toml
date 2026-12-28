@@ -29,14 +29,18 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 keystore = { path = "../../keystore" }
-pczt = { version = "=0.10.0-keystone.0", default-features = false, features = ["io-finalizer", "orchard", "sapling", "spend-finalizer", "transparent", "zcp-builder"] }
-zcash_primitives = { version = "=0.31.0-keystone.0", default-features = false, features = ["circuits", "test-dependencies", "transparent-inputs"] }
+pczt = { version = "0.11.0", default-features = false, features = ["io-finalizer", "orchard", "sapling", "spend-finalizer", "transparent", "zcp-builder"] }
+zcash_primitives = { version = "0.32.1", default-features = false, features = ["circuits", "test-dependencies", "transparent-inputs"] }
 incrementalmerkletree = { version = "0.9", default-features = false }
 shardtree = "0.8"
 # Nameable only so the transparent-only `legacy_test_support` can spell the
-# `BuildConfig::orchard_pool_bundle_type` value; orchard is already built transitively
-# via the `zcash_primitives` dev-dependency.
-orchard = { version = "0.16", default-features = false }
+# `BuildConfig` padding values; orchard is already built transitively via the
+# `zcash_primitives` dev-dependency.
+orchard = { version = "0.17", default-features = false }
+# Nameable only so `address_verification`'s tests can build a *valid* Sapling receiver.
+# Canonical `librustzcash` parses the Sapling receiver when decoding a unified address,
+# so a placeholder of zero bytes no longer decodes at all.
+sapling = { package = "sapling-crypto", version = "0.10.1", default-features = false }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

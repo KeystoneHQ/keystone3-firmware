@@ -10,6 +10,14 @@
 
 #define MAX_MEMO_LENGTH 1024
 #define ZCASH_OVERVIEW_DEFAULT_HEIGHT 480
+/// How tall the review may grow.
+///
+/// Every position is stored as a style coordinate, whose top two bits say what kind of
+/// value it is, so anything past `LV_COORD_MAX` — 8191 with `LV_USE_LARGE_COORD` off —
+/// reads back as a percentage instead. That bounds the page itself, not just one
+/// container: splitting the list across several does not help, because each one's own
+/// position runs into the same ceiling. This stops just short of it.
+#define REVIEW_MAX_TOTAL_HEIGHT 7800
 
 static bool g_isMulti = false;
 static URParseResult *g_urResult = NULL;
@@ -17,6 +25,11 @@ static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static DisplayPczt *g_zcashData;
 static ZcashCheckedPczt *g_checkedPczt = NULL;
+/// How much of the review has been laid out, and whether any of it had to be left off.
+/// Both belong to the page built by `GuiZcashOverviewWithDataAndHeight`, which resets
+/// them before it starts.
+static uint32_t g_reviewHeight = 0;
+static bool g_reviewOverflowed = false;
 
 static void FreeCheckedPczt(void)
 {
@@ -76,10 +89,16 @@ static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_vi
 static lv_obj_t* GuiZcashOverviewShielded(lv_obj_t *parent, lv_obj_t *last_view, DisplayOrchard *pool, const char *labelText);
 static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from, lv_obj_t *last_view);
 static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_obj_t *last_view);
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height);
 
 void GuiZcashOverview(lv_obj_t *parent, void *totalData)
 {
     GuiZcashOverviewWithDataAndHeight(parent, g_zcashData, ZCASH_OVERVIEW_DEFAULT_HEIGHT);
+}
+
+bool GuiZcashReviewOverflowed(void)
+{
+    return g_reviewOverflowed;
 }
 
 void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
@@ -87,42 +106,82 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (height <= 0) {
         height = ZCASH_OVERVIEW_DEFAULT_HEIGHT;
     }
+    g_reviewHeight = 0;
+    g_reviewOverflowed = false;
+    // The rows go straight into the scrolling parent, as `GuiBtcTxOverview` does. A
+    // container of its own would scroll independently, so a transaction with more rows
+    // than fit would scroll them inside a box that the parent then scrolls again, past
+    // everything below them.
     lv_obj_set_size(parent, 408, height);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* container = GuiCreateContainerWithParent(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
-
     lv_obj_t* last_view = NULL;
 
     if (data->bonsai_network != NULL) {
-        last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
+        last_view = CreateTransactionItemView(parent, _("Network"), data->bonsai_network, last_view);
     }
     if (data->bonsai_keys != NULL) {
-        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        CreateTransactionItemView(parent, _("Bonsai keys"), data->bonsai_keys, last_view);
         return;
     }
 
     if (data->has_sapling) {
-        last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
+        last_view = CreateTransactionItemView(parent, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
 
-    last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
-    last_view = CreateTransactionItemView(container, _("Fee"), data->fee_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value, last_view);
+    last_view = CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 
     if (data->transparent != NULL) {
-        last_view = GuiZcashOverviewTransparent(container, last_view, data->transparent);
+        last_view = GuiZcashOverviewTransparent(parent, last_view, data->transparent);
     }
 
     if (data->orchard != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->orchard, _("Orchard"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->orchard, _("Orchard"));
     }
 
     if (data->ironwood != NULL) {
-        last_view = GuiZcashOverviewShielded(container, last_view, data->ironwood, _("Ironwood"));
+        last_view = GuiZcashOverviewShielded(parent, last_view, data->ironwood, _("Ironwood"));
     }
+
+    if (g_reviewOverflowed) {
+        GuiZcashOverviewTooLong(parent, data, height);
+    }
+}
+
+/// Replaces a review that ran out of page with a page that says so.
+///
+/// Reached only when the outputs do not fit, which the layout above discovers as it
+/// goes. Showing the ones that did fit would be worse than useless: the transaction
+/// cannot be signed here, and a list cut off at an arbitrary point invites the reader to
+/// believe they have seen it.
+static void GuiZcashOverviewTooLong(lv_obj_t *parent, DisplayPczt *data, lv_coord_t height)
+{
+    uint32_t outputs = 0;
+    if (data->transparent != NULL) {
+        outputs += data->transparent->to->size;
+    }
+    if (data->orchard != NULL) {
+        outputs += data->orchard->to->size;
+    }
+    if (data->ironwood != NULL) {
+        outputs += data->ironwood->to->size;
+    }
+
+    lv_obj_clean(parent);
+    lv_obj_set_size(parent, 408, height);
+
+    char notice[BUFFER_SIZE_256] = {0};
+    snprintf_s(notice, sizeof(notice),
+               "This transaction pays %lu recipients, more than this device can show. It "
+               "cannot be signed here. Ask the wallet for fewer recipients per transaction.",
+               (unsigned long)outputs);
+
+    lv_obj_t *last_view = CreateTransactionItemView(parent, _("Warning"), notice, NULL);
+    last_view = CreateTransactionItemView(parent, _("Amount"), data->total_transfer_value,
+                                          last_view);
+    CreateTransactionItemView(parent, _("Fee"), data->fee_value, last_view);
 }
 
 static lv_obj_t* GuiZcashOverviewTransparent(lv_obj_t *parent, lv_obj_t *last_view, DisplayTransparent *transparent)
@@ -237,6 +296,9 @@ static lv_obj_t* GuiZcashOverviewFrom(lv_obj_t *parent, VecFFI_DisplayFrom *from
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        // Counts towards the page as much as a recipient does, so the ceiling the
+        // recipient list watches accounts for the inputs above it.
+        g_reviewHeight += innerHeight;
     }
 
     // bottom padding
@@ -253,9 +315,10 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
     lv_obj_t* label, *container;
     uint16_t height = 0;
 
+    // No scrolling of its own, as the `From` list above it has none: the height below is
+    // set to exactly the recipients it holds, so the only thing an inner scroll can do is
+    // move the list within the page that is already scrolling it.
     container = CreateTransactionContentContainer(parent, 408, height);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align_to(container, last_view, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 24);
 
     // top padding
@@ -335,6 +398,24 @@ static lv_obj_t* GuiZcashOverviewTo(lv_obj_t *parent, VecFFI_DisplayTo *to, lv_o
         lv_obj_update_layout(innerContainer);
 
         height += innerHeight;
+        g_reviewHeight += innerHeight;
+
+        // Chunking keeps each container within `LV_COORD_MAX`, but the page scrolling
+        // them is bounded too, by what a plain 16-bit area can express. A row past that
+        // could not be placed, so it is dropped rather than drawn somewhere wrong, and
+        // the count of what is missing goes on screen. `GuiZcashReviewOverflowed` then
+        // keeps the device from signing what it has not shown.
+        if (g_reviewHeight > REVIEW_MAX_TOTAL_HEIGHT) {
+            lv_obj_del(innerContainer);
+            g_reviewHeight -= innerHeight;
+            height -= innerHeight;
+            // What is shown gets thrown away by the caller, which rebuilds the page as a
+            // refusal: a list broken off three quarters of the way down says nothing
+            // useful about a transaction that cannot be signed here anyway.
+            g_reviewOverflowed = true;
+            break;
+        }
+
     }
 
     // bottom padding

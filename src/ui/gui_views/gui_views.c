@@ -365,6 +365,20 @@ void *GuiCreateErrorCodeWindow(int32_t errCode, lv_obj_t **param, ErrorWindowCal
         titleText = _("multisig_import_wallet_exist");
         descText = _("multisig_import_wallet_exist_desc");
         break;
+    case ERR_MULTISIG_WALLET_NOT_MY_WALLET:
+        // These strings say exactly the right thing but carry a Bitcoin-specific ID.
+        // Renaming them means regenerating lv_i18n.c from data.csv, which is its own
+        // pass; reusing them here beats inventing seven translations.
+        titleText = _("rust_error_bitcoin_not_my_multisig_wallet");
+        descText = _("rust_error_bitcoin_not_my_multisig_wallet_desc");
+        break;
+    case ERR_MULTISIG_WALLET_NO_ROOM:
+        // Same reuse as above: "Multisig Limit Reached" is what the import screen
+        // already shows when the count is reached, and running out of flash is the
+        // same thing from the user's side.
+        titleText = _("manage_multi_wallet_add_limit_title");
+        descText = _("manage_multi_wallet_add_limit_desc");
+        break;
     case ERR_INVALID_QRCODE:
         titleText = _("scan_qr_code_error_invalid_qrcode");
         descText = _("scan_qr_code_error_invalid_qrcode_desc");
@@ -430,6 +444,13 @@ void *GuiCreateRustErrorWindow(int32_t errCode, const char* errMessage, lv_obj_t
     case BitcoinWalletTypeError:
     case MasterFingerprintMismatch:
     case UnsupportedTransaction:
+#ifdef CYPHERPUNK_VERSION
+    // “The transaction doesn’t belong to the current wallet” is exactly right for a PCZT
+    // spending from a multi-sig wallet this device has not imported, so it reuses these
+    // rather than adding a key — new strings mean regenerating lv_i18n.c from data.csv,
+    // which every variant links.
+    case ZcashPcztNotMyMultiSigWallet:
+#endif
         titleText = _("rust_error_not_my_transaction");
         descText = _("rust_error_not_my_transaction_desc");
         break;
@@ -441,6 +462,16 @@ void *GuiCreateRustErrorWindow(int32_t errCode, const char* errMessage, lv_obj_t
         titleText = _("scan_qr_code_error_invalid_wallet_file");
         descText = _("scan_qr_code_error_invalid_wallet_file_desc");
         break;
+#ifdef CYPHERPUNK_VERSION
+    // The reason is the only thing that tells one malformed PCZT from another, and the
+    // person holding the device is the one who has to take it back to the coordinator.
+    // It is untranslated, as the Rust side has no access to the string table.
+    case ZcashInvalidPczt:
+        if (errMessage != NULL && errMessage[0] != '\0') {
+            descText = errMessage;
+        }
+        break;
+#endif
     }
 
     lv_obj_t *cont = GuiCreateConfirmHintBox(&imgFailed, titleText, descText, NULL, _("OK"), WHITE_COLOR_OPA20);

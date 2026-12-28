@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn uppercase_addresses_are_owned_but_mixed_case_is_invalid() {
         let key = key(1);
-        let ufvk = key.encode(&MainNetwork).unwrap();
+        let ufvk = encoded(&key);
         let (address, _) = key.default_address(UnifiedAddressRequest::ORCHARD).unwrap();
         let text = address.encode(&MainNetwork);
         assert_eq!(
@@ -134,12 +134,32 @@ mod tests {
         );
     }
 
+    /// `UnifiedFullViewingKey::encode` is fallible, and every key encoded here is one
+    /// the test just derived.
+    fn encoded(key: &UnifiedFullViewingKey) -> alloc::string::String {
+        key.encode(&MainNetwork)
+            .expect("a key this test derived encodes")
+    }
+
     fn key(seed: u8) -> UnifiedFullViewingKey {
         UnifiedFullViewingKey::decode(
             &MainNetwork,
             &derive_ufvk(&MainNetwork, &[seed; 32], "m/32'/133'/0'").unwrap(),
         )
         .unwrap()
+    }
+
+    /// A valid Sapling receiver.
+    ///
+    /// Canonical `librustzcash` parses the Sapling receiver while decoding a unified
+    /// address, so a placeholder of zero bytes makes the whole address fail to decode and
+    /// never reaches the ownership logic these tests are about.
+    fn sapling_receiver() -> Receiver {
+        use sapling::zip32::ExtendedSpendingKey;
+        let (_, address) = ExtendedSpendingKey::master(&[0u8; 32])
+            .expect("a 32-byte seed yields a master key")
+            .default_address();
+        Receiver::Sapling(address.to_bytes())
     }
 
     fn check(key: &UnifiedFullViewingKey, receivers: Vec<Receiver>) -> VerificationResult {
@@ -149,7 +169,7 @@ mod tests {
         )
         .unwrap()
         .encode(&NetworkType::Main);
-        verify(&MainNetwork, &key.encode(&MainNetwork).unwrap(), &text)
+        verify(&MainNetwork, &encoded(key), &text)
     }
 
     #[test]
@@ -162,7 +182,7 @@ mod tests {
             assert_eq!(
                 verify(
                     &MainNetwork,
-                    &key.encode(&MainNetwork).unwrap(),
+                    &encoded(&key),
                     &address.encode(&MainNetwork)
                 ),
                 VerificationResult::Owned
@@ -178,7 +198,7 @@ mod tests {
         assert_eq!(
             verify(
                 &MainNetwork,
-                &key.encode(&MainNetwork).unwrap(),
+                &encoded(&key),
                 &address.encode(&MainNetwork)
             ),
             VerificationResult::Owned
@@ -194,7 +214,7 @@ mod tests {
         assert_eq!(
             verify(
                 &MainNetwork,
-                &self::key(2).encode(&MainNetwork).unwrap(),
+                &encoded(&self::key(2)),
                 &other.encode(&MainNetwork)
             ),
             VerificationResult::NotOwned
@@ -255,7 +275,7 @@ mod tests {
             .address(0u32.into(), UnifiedAddressRequest::ORCHARD)
             .unwrap();
         let orchard = Receiver::Orchard(address.orchard().unwrap().to_raw_address_bytes());
-        let sapling = Receiver::Sapling([0; 43]);
+        let sapling = sapling_receiver();
         assert_eq!(
             check(&other, vec![orchard.clone(), sapling.clone()]),
             VerificationResult::NotOwned
@@ -287,11 +307,11 @@ mod tests {
             VerificationResult::UnsupportedReceiver
         );
         assert_eq!(
-            check(&key, vec![orchard, Receiver::Sapling([0; 43])]),
+            check(&key, vec![orchard, sapling_receiver()]),
             VerificationResult::UnsupportedReceiver
         );
         assert_eq!(
-            check(&key, vec![Receiver::Sapling([0; 43])]),
+            check(&key, vec![sapling_receiver()]),
             VerificationResult::UnsupportedReceiver
         );
     }
@@ -302,7 +322,7 @@ mod tests {
         let ua = key
             .address(0u32.into(), UnifiedAddressRequest::ORCHARD)
             .unwrap();
-        let ufvk = key.encode(&MainNetwork).unwrap();
+        let ufvk = encoded(&key);
         for text in ["", "u1invalid", "zcash:u1invalid"] {
             assert_eq!(
                 verify(&MainNetwork, &ufvk, text),

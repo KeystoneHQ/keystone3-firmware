@@ -1,0 +1,11 @@
+[package]
+name = "stateless_reply"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+app_zcash = { workspace = true, features = ["cypherpunk"] }
+hex = { workspace = true }
+ur-parse-lib = { workspace = true }
+ur-registry = { workspace = true }
+zcash_vendor = { workspace = true, features = ["cypherpunk"] }

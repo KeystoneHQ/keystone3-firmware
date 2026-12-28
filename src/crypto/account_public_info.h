@@ -248,6 +248,10 @@ typedef enum {
 
 #ifdef CYPHERPUNK_VERSION
     ZCASH_UFVK_ENCRYPTED_0,
+    /// The same account on testnet. Both are derived at account creation and kept, so
+    /// selecting a network picks an existing key rather than needing the seed again —
+    /// the way the four `XPUB_TYPE_BTC_*_TEST` entries work for Bitcoin.
+    ZCASH_UFVK_ENCRYPTED_TEST_0,
     XPUB_TYPE_MONERO_0,
     XPUB_TYPE_MONERO_PVK_0,
 #endif
@@ -284,6 +288,12 @@ int32_t VerifyAccountPasswordAndDeriveZcashCacheKey(
 int32_t MigrateLegacyZcashPublicInfoToV3(uint8_t accountIndex, uint8_t *seed, int seedLen,
     const uint8_t *cacheKey, char *ufvkOut,
     uint32_t ufvkOutLen);
+/// Which network a UFVK slot holds the key for.
+NetworkType ZcashUfvkSlotNetwork(uint8_t chain);
+
+/// The slot holding the key for a network. The inverse of `ZcashUfvkSlotNetwork`.
+uint8_t ZcashUfvkSlotForNetwork(NetworkType network);
+
 int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int seedLen,
                               const char *password);
 const char *GetCurrentAccountZcashBonsaiKey(void);

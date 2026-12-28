@@ -1,3 +1,4 @@
+use zcash_vendor::zcash_protocol::value::Zatoshis;
 use alloc::{
     format,
     string::{String, ToString},
@@ -44,6 +45,7 @@ use super::structs::{ParsedFrom, ParsedPczt, ParsedTo, ParsedTransparent};
 #[cfg(feature = "cypherpunk")]
 use super::ShieldedPool;
 use crate::errors::ZcashError;
+use crate::multi_sig::MultiSigWallet;
 
 const ZEC_DIVIDER: u32 = 100_000_000;
 
@@ -270,16 +272,22 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
     ufvk: &UnifiedFullViewingKey,
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
 ) -> Result<ParsedPczt, ZcashError> {
     super::validate_supported_pczt(pczt)?;
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so the review screen reads ownership from that rather than from a stored wallet
+    // the PCZT never named.
+    let embedded = crate::multi_sig::zip48_fields::embedded_wallet(params, pczt)?;
+    let multi_sig = embedded.as_ref().or(multi_sig);
     let keys = WalletKeys::derive(ufvk)?;
     let mut parsed_orchard = None;
     let mut parsed_ironwood = None;
     let should_process_ironwood = super::pczt_should_process_ironwood(pczt);
     let mut parsed_transparent = None;
 
-    let verifier = Verifier::new(pczt.clone())
+    let verifier = Verifier::new(pczt.clone())?
         .with_orchard(|bundle| {
             parsed_orchard = parse_orchard(
                 params,
@@ -311,7 +319,7 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
     };
     verifier
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, multi_sig, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -326,17 +334,23 @@ pub fn parse_pczt_cypherpunk<P: consensus::Parameters>(
 pub(crate) fn parse_pczt_cypherpunk_with_checked_shielded<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
+    multi_sig: Option<&MultiSigWallet>,
     pczt: &Pczt,
     parsed_orchard: Option<ParsedOrchard>,
     parsed_ironwood: Option<ParsedOrchard>,
 ) -> Result<ParsedPczt, ZcashError> {
     super::validate_supported_pczt(pczt)?;
+    // A PCZT carrying its own ZIP 48 descriptor names the policy its signature commits
+    // to, so the review screen reads ownership from that rather than from a stored wallet
+    // the PCZT never named.
+    let embedded = crate::multi_sig::zip48_fields::embedded_wallet(params, pczt)?;
+    let multi_sig = embedded.as_ref().or(multi_sig);
     let mut parsed_transparent = None;
 
     // Parse the remaining transparent rows.
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, multi_sig, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -396,9 +410,9 @@ pub fn parse_pczt_multi_coins<P: consensus::Parameters>(
 
     let mut parsed_transparent = None;
 
-    Verifier::new(pczt.clone())
+    Verifier::new(pczt.clone())?
         .with_transparent(|bundle| {
-            parsed_transparent = parse_transparent(params, seed_fingerprint, bundle)
+            parsed_transparent = parse_transparent(params, seed_fingerprint, None, bundle)
                 .map_err(pczt::roles::verifier::TransparentError::Custom)?;
             Ok(())
         })
@@ -444,16 +458,28 @@ fn reject_unsupported_pczt(pczt: &Pczt) -> Result<(), ZcashError> {
 fn parse_transparent<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
-    transparent: &transparent::pczt::Bundle,
+    multi_sig: Option<&MultiSigWallet>,
+    transparent: &transparent::pczt::Bundle<Zatoshis>,
 ) -> Result<Option<ParsedTransparent>, ZcashError> {
     let mut parsed_transparent = ParsedTransparent::new(vec![], vec![]);
+    // Whether any P2SH input is one the wallet can spend. Collected from the inputs
+    // before the outputs are parsed, because it is what licenses calling one change.
+    let mut has_my_p2sh_input = false;
     transparent.inputs().iter().try_for_each(|input| {
-        let parsed_from = parse_transparent_input(params, seed_fingerprint, input)?;
+        let (parsed_from, is_my_p2sh_input) =
+            parse_transparent_input(params, seed_fingerprint, multi_sig, input)?;
+        has_my_p2sh_input |= is_my_p2sh_input;
         parsed_transparent.add_from(parsed_from);
         Ok::<_, ZcashError>(())
     })?;
     transparent.outputs().iter().try_for_each(|output| {
-        let parsed_to = parse_transparent_output(params, seed_fingerprint, output)?;
+        let parsed_to = parse_transparent_output(
+            params,
+            seed_fingerprint,
+            multi_sig,
+            has_my_p2sh_input,
+            output,
+        )?;
         parsed_transparent.add_to(parsed_to);
         Ok::<_, ZcashError>(())
     })?;
@@ -464,13 +490,19 @@ fn parse_transparent<P: consensus::Parameters>(
     }
 }
 
+/// Parses one transparent input, and says whether it is a P2SH input the wallet can
+/// spend.
+///
+/// That second verdict is separate from `ParsedFrom::is_mine`, which a P2PKH input of
+/// ours also sets: only a P2SH input pins the multi-sig wallet, so only it can license
+/// treating an output as change.
 fn parse_transparent_input<P: consensus::Parameters>(
     params: &P,
     seed_fingerprint: &[u8; 32],
-    input: &transparent::pczt::Input,
-) -> Result<ParsedFrom, ZcashError> {
+    multi_sig: Option<&MultiSigWallet>,
+    input: &transparent::pczt::Input<Zatoshis>,
+) -> Result<(ParsedFrom, bool), ZcashError> {
     let script = input.script_pubkey().clone();
-    //P2SH address is not supported by Zashi yet, we only consider P2PKH address at the moment.
     match TransparentAddress::from_script_from_chain(&script) {
         Some(TransparentAddress::PublicKeyHash(hash)) => {
             //find the pubkey in the derivation path
@@ -491,14 +523,33 @@ fn parse_transparent_input<P: consensus::Parameters>(
                 },
                 None => false,
             };
-            Ok(ParsedFrom::new(
-                Some(ta),
-                zec_value,
-                input.value().into_u64(),
+            Ok((
+                ParsedFrom::new(Some(ta), zec_value, input.value().into_u64(), is_mine),
+                false,
+            ))
+        }
+        Some(TransparentAddress::ScriptHash(hash)) => {
+            let ta = ZcashAddress::from_transparent_p2sh(params.network_type(), hash).encode();
+            // Ownership is decided by the same rule the check enforces, so the review
+            // screen cannot disagree with what was validated.
+            let is_mine = crate::pczt::check::p2sh_input_is_ours(
+                seed_fingerprint,
+                multi_sig,
+                input,
+                &hash,
+            )
+            .unwrap_or(false);
+            Ok((
+                ParsedFrom::new(
+                    Some(ta),
+                    format_zec_value(input.value().into_u64() as f64),
+                    input.value().into_u64(),
+                    is_mine,
+                ),
                 is_mine,
             ))
         }
-        _ => Err(ZcashError::InvalidPczt(
+        None => Err(ZcashError::InvalidPczt(
             "transparent input script pubkey mismatch".to_string(),
         )),
     }
@@ -507,7 +558,9 @@ fn parse_transparent_input<P: consensus::Parameters>(
 fn parse_transparent_output<P: consensus::Parameters>(
     _params: &P,
     seed_fingerprint: &[u8; 32],
-    output: &transparent::pczt::Output,
+    multi_sig: Option<&MultiSigWallet>,
+    has_my_p2sh_input: bool,
+    output: &transparent::pczt::Output<Zatoshis>,
 ) -> Result<ParsedTo, ZcashError> {
     let script = output.script_pubkey().clone();
     match TransparentAddress::from_script_pubkey(&script) {
@@ -545,19 +598,38 @@ fn parse_transparent_output<P: consensus::Parameters>(
                 is_mine,
             ))
         }
-        Some(TransparentAddress::ScriptHash(_hash)) => {
+        Some(TransparentAddress::ScriptHash(hash)) => {
             let address = output.user_address().clone().ok_or_else(|| {
                 ZcashError::InvalidPczt("missing user address for transparent output".into())
             })?;
             let zec_value = format_zec_value(output.value().into_u64() as f64);
+            // Change only when the wallet would have produced this exact script — the
+            // same rule the check enforces, so the review screen cannot call something
+            // change that the check treated as a payment.
+            //
+            // And only when a P2SH input of ours is present. The input's script hash is
+            // fixed by the UTXO, so it is the one thing here the coordinator does not
+            // choose: with an input to reproduce, only the real wallet matches, while
+            // without one the wallet is the sole evidence and a policy holding our key
+            // beside somebody else's would mark their output as our change. Showing it
+            // as a payment is the safe direction — a payment from the shielded pool to
+            // this wallet's transparent address is one.
+            let is_change = has_my_p2sh_input
+                && crate::pczt::check::p2sh_output_is_ours(
+                    seed_fingerprint,
+                    multi_sig,
+                    output,
+                    &hash,
+                )
+                .unwrap_or(false);
             Ok(ParsedTo::new(
                 address,
                 zec_value,
                 output.value().into_u64(),
-                false,
+                is_change,
                 false,
                 None,
-                false,
+                is_change,
             ))
         }
         _ => Err(ZcashError::InvalidPczt(
@@ -713,6 +785,22 @@ impl WalletKeys {
     }
 }
 
+/// A user address as an error message can carry it: whole when short, otherwise its two
+/// ends. The string comes from the PCZT, so its length is not ours to trust, and the
+/// message is read off a small screen.
+#[cfg(feature = "cypherpunk")]
+fn address_for_message(user_address: &str) -> String {
+    const HEAD: usize = 24;
+    const TAIL: usize = 8;
+    let length = user_address.chars().count();
+    if length <= HEAD + TAIL {
+        return user_address.to_string();
+    }
+    let head: String = user_address.chars().take(HEAD).collect();
+    let tail: String = user_address.chars().skip(length - TAIL).collect();
+    format!("{head}...{tail}")
+}
+
 #[cfg(feature = "cypherpunk")]
 pub(crate) fn validate_orchard_user_address<P: consensus::Parameters>(
     params: &P,
@@ -720,15 +808,26 @@ pub(crate) fn validate_orchard_user_address<P: consensus::Parameters>(
     address: &Address,
 ) -> Result<(), ZcashError> {
     let za = ZcashAddress::try_from_encoded(user_address)
-        .map_err(|e| ZcashError::InvalidPczt(format!("user address is invalid: {e:?}")))?;
+        .map_err(|e| {
+            ZcashError::InvalidPczt(format!(
+                "user address is invalid: {e:?} ({})",
+                address_for_message(user_address)
+            ))
+        })?;
     za.clone()
         .convert_if_network::<NetworkCheckedUnifiedAddress>(params.network_type())
-        .map_err(|e| ZcashError::InvalidPczt(format!("user address network mismatch: {e:?}")))?;
+        .map_err(|e| {
+            ZcashError::InvalidPczt(format!(
+                "user address network mismatch: {e:?} ({})",
+                address_for_message(user_address)
+            ))
+        })?;
     let receiver = Receiver::Orchard(address.to_raw_address_bytes());
     if !za.matches_receiver(&receiver) {
-        return Err(ZcashError::InvalidPczt(
-            "user address is not match with address in decoded note".to_string(),
-        ));
+        return Err(ZcashError::InvalidPczt(format!(
+            "user address is not match with address in decoded note ({})",
+            address_for_message(user_address)
+        )));
     }
     Ok(())
 }
@@ -1102,7 +1201,7 @@ mod tests {
 
     fn p2sh_output_with_matching_seed_fingerprint(
         seed_fingerprint: [u8; 32],
-    ) -> transparent::pczt::Output {
+    ) -> transparent::pczt::Output<Zatoshis> {
         let hash = [0x11; 20];
         let script_pubkey = {
             let mut script = vec![0xa9, 0x14];
@@ -1167,16 +1266,193 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_p2sh_output_is_never_marked_as_change() {
+    fn test_validate_orchard_user_address_names_the_address() {
+        let sk = orchard::keys::SpendingKey::from_bytes([2; 32]).unwrap();
+        let fvk = orchard::keys::FullViewingKey::from(&sk);
+        let address = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let long = "zutest1e89rexmxweshqnewvhqfxq0tshsxn443gwzcfx0qsz33q4408mp5yvj02t7hf87r5xr";
+
+        for (user_address, shown) in [
+            ("not-a-zcash-address", "not-a-zcash-address"),
+            (long, "zutest1e89rexmxweshqnewv...hf87r5xr"),
+        ] {
+            let result = validate_orchard_user_address(&MAIN_NETWORK, user_address, &address);
+
+            assert!(matches!(
+                result,
+                Err(ZcashError::InvalidPczt(msg)) if msg.ends_with(&format!("({shown})"))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_parse_p2sh_output_is_not_change_without_a_wallet() {
         let seed_fingerprint = [0x22; 32];
         let output = p2sh_output_with_matching_seed_fingerprint(seed_fingerprint);
 
-        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, &output).unwrap();
+        // A matching seed fingerprint is not enough on its own: with no imported wallet
+        // there is nothing to prove the script is ours, so it is shown as a payment.
+        let parsed =
+            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, false, &output)
+                .unwrap();
 
         assert!(!parsed.get_is_change());
     }
 
-    fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output {
+    #[test]
+    fn test_parse_marks_wallet_p2sh_change_as_change() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        let sample = support::p2sh_change_sample();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let to = parsed.get_transparent().unwrap();
+        let to = to.get_to();
+        assert_eq!(to.len(), 2, "one payment and one change output");
+        assert!(
+            to.iter().filter(|o| o.get_is_change()).count() == 1,
+            "exactly the output paying our own wallet is change"
+        );
+    }
+
+    #[test]
+    fn test_parse_p2sh_output_is_not_change_without_a_p2sh_input_of_ours() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // A P2SH input of ours pins the wallet: its script hash is fixed by the UTXO, so
+        // only the real wallet reproduces it. With no such input, the wallet is the sole
+        // evidence that the output is ours — so a wallet the user did not verify against
+        // the coordinator could present a payment to somebody else as our change, which
+        // is exactly what hiding it from the user achieves.
+        let sample = support::p2sh_change_sample_without_our_input();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().iter().all(|input| !input.get_is_mine()),
+            "the input pays a wallet we are not party to"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            0,
+            "with no input of ours, both outputs are shown as payments"
+        );
+    }
+
+    #[test]
+    fn test_parse_orchard_spend_does_not_make_a_p2sh_output_change() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // The reachable shape. The shielded spend is what makes the transaction
+        // signable, so the check accepts it with no transparent input at all — and then
+        // nothing on chain constrains which wallet the P2SH output is judged against.
+        let sample = support::orchard_spend_with_p2sh_output_sample();
+        let wallet = support::sample_wallet();
+
+        let checked = crate::check_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+            Some(&wallet),
+        )
+        .expect("a signable Orchard spend is accepted with no transparent input");
+
+        let pczt = crate::pczt::parse_pczt(&checked).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().is_empty(),
+            "the spend is shielded, so there is no transparent input to pin the wallet"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            0,
+            "an output the wallet derives is still a payment without an input of ours"
+        );
+    }
+
+    #[test]
+    fn test_parse_uses_a_co_signer_derivation_for_ownership() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        // What a coordinator that knows only the key information vector sends: the review
+        // screen must reach the same verdict as with our own derivation attached.
+        let sample = support::p2sh_change_sample_with_co_signer_derivations(MAIN_NETWORK);
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .unwrap();
+
+        let transparent = parsed.get_transparent().unwrap();
+        assert!(
+            transparent.get_from().iter().all(|input| input.get_is_mine()),
+            "the input pays our wallet"
+        );
+        assert_eq!(
+            transparent
+                .get_to()
+                .iter()
+                .filter(|output| output.get_is_change())
+                .count(),
+            1,
+            "exactly the output paying our own wallet is change"
+        );
+    }
+
+    fn p2pkh_output_to_external_recipient(value: u64) -> transparent::pczt::Output<Zatoshis> {
         let hash = [0x11; 20];
         let script_pubkey = {
             // OP_DUP OP_HASH160 <20-byte push> OP_EQUALVERIFY OP_CHECKSIG
@@ -1205,7 +1481,9 @@ mod tests {
         let seed_fingerprint = [0x22; 32];
         let output = p2pkh_output_to_external_recipient(100_000);
 
-        let parsed = parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, &output).unwrap();
+        let parsed =
+            parse_transparent_output(&MAIN_NETWORK, &seed_fingerprint, None, false, &output)
+                .unwrap();
 
         assert!(parsed.get_address().starts_with("t1"));
         assert_eq!(parsed.get_value(), "0.001 ZEC");
@@ -1454,5 +1732,34 @@ mod tests {
         for (input, expected) in test_cases {
             assert_eq!(format_zec_value(input as f64), expected);
         }
+    }
+
+    #[test]
+    fn parse_shows_a_p2sh_input_from_our_wallet_as_ours() {
+        use crate::pczt::multi_sig_test_support as support;
+        use zcash_vendor::zcash_keys::keys::UnifiedFullViewingKey;
+
+        let sample = support::p2sh_transparent_sample();
+        let wallet = support::sample_wallet();
+        let pczt = crate::pczt::parse_pczt(&sample.bytes).unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &sample.ufvk_text).unwrap();
+
+        let parsed = parse_pczt_cypherpunk(
+            &MAIN_NETWORK,
+            &sample.seed_fingerprint,
+            &ufvk,
+            Some(&wallet),
+            &pczt,
+        )
+        .expect("a P2SH spend from our own wallet should parse");
+
+        let from = parsed.get_transparent().expect("a transparent bundle");
+        let from = from.get_from();
+        let input = from.first().expect("the P2SH input");
+        assert!(
+            input.get_is_mine(),
+            "the review screen must show this input as ours, or the user cannot tell \
+             whose funds are being spent"
+        );
     }
 }

@@ -9,11 +9,11 @@ use blake2b_simd::{Hash, Params, State};
 
 use pczt::{
     common::determine_lock_time,
-    roles::low_level_signer::Signer,
+    roles::low_level_signer::{Error as SignerError, Signer},
     transparent::{Input, Output},
 };
 use transparent::sighash::SignableInput;
-use zcash_protocol::value::ZatBalance;
+use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 /// TxId tree root personalization
 const ZCASH_TX_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZcashTxHash_";
@@ -96,11 +96,11 @@ pub trait PcztSigner {
     fn sign_transparent<F>(
         &self,
         index: usize,
-        input: &mut transparent::pczt::Input,
+        input: &mut transparent::pczt::Input<Zatoshis>,
         hash: F,
     ) -> Result<(), Self::Error>
     where
-        F: FnOnce(SignableInput) -> [u8; 32];
+        F: FnOnce(SignableInput<Zatoshis>) -> [u8; 32];
 
     #[cfg(feature = "orchard")]
     fn sign_orchard(
@@ -454,7 +454,7 @@ fn hash_ironwood_v6_txid_empty() -> Hash {
 fn shielded_sig_commitment_v6(
     pczt: &Pczt,
     lock_time: u32,
-    input_info: Option<SignableInput>,
+    input_info: Option<SignableInput<Zatoshis>>,
 ) -> Hash {
     let mut personal = [0; 16];
     personal[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
@@ -502,7 +502,7 @@ fn shielded_sig_commitment_v6(
 pub fn shielded_sig_commitment(
     pczt: &Pczt,
     lock_time: u32,
-    input_info: Option<SignableInput>,
+    input_info: Option<SignableInput<Zatoshis>>,
 ) -> Hash {
     if is_v6(pczt) {
         return shielded_sig_commitment_v6(pczt, lock_time, input_info);
@@ -534,7 +534,7 @@ pub fn shielded_sig_commitment(
     h.finalize()
 }
 
-fn transparent_sig_digest(pczt: &Pczt, input_info: Option<SignableInput>) -> Hash {
+fn transparent_sig_digest(pczt: &Pczt, input_info: Option<SignableInput<Zatoshis>>) -> Hash {
     if !has_transparent(pczt) {
         hash_transparent_tx_id(None)
     } else if is_transparent_coinbase(pczt) || pczt.transparent().inputs().is_empty() {
@@ -604,13 +604,17 @@ fn transparent_sig_digest(pczt: &Pczt, input_info: Option<SignableInput>) -> Has
 }
 
 #[cfg(feature = "transparent")]
-pub fn sign_transparent<T>(llsigner: Signer, signer: &T) -> Result<Signer, T::Error>
+pub fn sign_transparent<T>(llsigner: Signer, signer: &T) -> Result<Signer, SignerError<T::Error>>
 where
     T: PcztSigner,
     T::Error: From<transparent::pczt::ParseError>,
 {
     llsigner.sign_transparent_with::<T::Error, _>(|pczt, signable, tx_modifiable| {
-        let lock_time = determine_lock_time(pczt.global(), pczt.transparent().inputs())
+        let lock_time = determine_lock_time(
+            pczt.global(),
+            pczt.transparent().inputs(),
+            pczt.transparent().pq_inputs(),
+        )
             .ok_or(transparent::pczt::ParseError::InvalidRequiredHeightLocktime)?;
         signable
             .inputs_mut()
@@ -643,7 +647,7 @@ where
 }
 
 #[cfg(feature = "orchard")]
-pub fn sign_orchard<T>(llsigner: Signer, signer: &T) -> Result<Signer, T::Error>
+pub fn sign_orchard<T>(llsigner: Signer, signer: &T) -> Result<Signer, SignerError<T::Error>>
 where
     T: PcztSigner,
     T::Error: From<pczt::roles::low_level_signer::OrchardParseError>,
@@ -651,7 +655,11 @@ where
     T::Error: From<transparent::pczt::ParseError>,
 {
     llsigner.sign_orchard_with::<T::Error, _>(|pczt, signable, tx_modifiable| {
-        let lock_time = determine_lock_time(pczt.global(), pczt.transparent().inputs())
+        let lock_time = determine_lock_time(
+            pczt.global(),
+            pczt.transparent().inputs(),
+            pczt.transparent().pq_inputs(),
+        )
             .ok_or(transparent::pczt::ParseError::InvalidRequiredHeightLocktime)?;
         let shielded_hash = shielded_sig_commitment(pczt, lock_time, None);
         signable.actions_mut().iter_mut().try_for_each(|action| {
@@ -698,7 +706,7 @@ where
 /// skipped, so an Orchard→Ironwood migration (Ironwood output-only) produces no
 /// Ironwood signature here.
 #[cfg(feature = "orchard")]
-pub fn sign_ironwood<T>(llsigner: Signer, signer: &T) -> Result<Signer, T::Error>
+pub fn sign_ironwood<T>(llsigner: Signer, signer: &T) -> Result<Signer, SignerError<T::Error>>
 where
     T: PcztSigner,
     T::Error: From<pczt::roles::low_level_signer::OrchardParseError>,
@@ -706,7 +714,11 @@ where
     T::Error: From<transparent::pczt::ParseError>,
 {
     llsigner.sign_ironwood_with::<T::Error, _>(|pczt, signable, tx_modifiable| {
-        let lock_time = determine_lock_time(pczt.global(), pczt.transparent().inputs())
+        let lock_time = determine_lock_time(
+            pczt.global(),
+            pczt.transparent().inputs(),
+            pczt.transparent().pq_inputs(),
+        )
             .ok_or(transparent::pczt::ParseError::InvalidRequiredHeightLocktime)?;
         let shielded_hash = shielded_sig_commitment(pczt, lock_time, None);
         signable.actions_mut().iter_mut().try_for_each(|action| {
@@ -731,15 +743,12 @@ mod tests {
     use super::*;
 
     fn script_from_bytes(script_pubkey: &[u8]) -> Script {
-        let mut encoded = vec![script_pubkey.len() as u8];
-        encoded.extend_from_slice(script_pubkey);
-        Script::read(&encoded[..]).unwrap()
+        Script(zcash_script::script::Code(script_pubkey.to_vec()))
     }
 
-    fn transparent_bundle_for_signable_inputs(pczt: &Pczt) -> Bundle<Authorized> {
-        Bundle {
-            vin: pczt
-                .transparent()
+    fn transparent_bundle_for_signable_inputs(pczt: &Pczt) -> Bundle<Authorized, Zatoshis> {
+        Bundle::from_parts(
+            pczt.transparent()
                 .inputs()
                 .iter()
                 .map(|input| {
@@ -750,9 +759,11 @@ mod tests {
                     )
                 })
                 .collect(),
-            vout: vec![],
-            authorization: Authorized,
-        }
+            vec![],
+            vec![],
+            vec![],
+            Authorized,
+        )
     }
 
     #[test]

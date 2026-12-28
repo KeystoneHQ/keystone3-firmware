@@ -29,6 +29,7 @@ members = [
 
     # other
     "keystore",
+    "stateless_reply",
     "sim_qr_reader",
     "tools",
     "zcash_vendor",
@@ -126,14 +127,24 @@ minicbor = { version = "0.19", features = ["alloc"] }
 zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
 
-# The Zcash keystone releases know no NU8 consensus branch ID yet. Until one does, take
-# them from a branch that adds it.
+## The ZIP 48 multi-sig support this firmware needs — the PCZT proprietary fields, and
+## the standard wallet descriptor the participant keys are read from — is upstream in
+## `zcash/librustzcash` but not yet in a release, so the crates come from `main` at a
+## pinned revision. Revert this once the crates carrying it are published.
+##
+## This replaces the `valargroup` pin upstream uses: that release family predates the
+## work (its `zip48` is still the pre-relocation `zcash_transparent` copy, and it has no
+## `pczt::zip48` at all), so it cannot build this branch.
+##
+## `f4jumble` and `zcash_encoding` are here although nothing in them differs: the pinned
+## crates take them by path, so the released copies would be distinct crates, and the Nix
+## vendor directory has room for only one source of a given name and version.
 [patch.crates-io]
-f4jumble = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-pczt = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_address = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_encoding = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_keys = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_primitives = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
+f4jumble = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+pczt = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_address = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash.git", rev = "3d45a60930c4c59b28ad95ea2a92d4cb6437928f" }

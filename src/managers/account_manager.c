@@ -869,11 +869,13 @@ bool IsMoneroSupportedForCurrentMnemonic(void)
     return GetMnemonicType() == MNEMONIC_TYPE_BIP39;
 }
 
-static void SetZcashUFVK(uint8_t accountIndex, const char* ufvk)
+static void SetZcashUFVK(uint8_t accountIndex, NetworkType network, const char* ufvk)
 {
     ASSERT(accountIndex <= 2);
+    ASSERT(network < ZCASH_NETWORK_COUNT);
     g_zcashUFVKcache.accountIndex = accountIndex;
-    strcpy_s(g_zcashUFVKcache.ufvkCache, sizeof(g_zcashUFVKcache.ufvkCache), ufvk);
+    strcpy_s(g_zcashUFVKcache.ufvkCache[network],
+             sizeof(g_zcashUFVKcache.ufvkCache[network]), ufvk);
 }
 
 static void SetZcashSFP(uint8_t accountIndex, const uint8_t* seedFingerprint)
@@ -888,7 +890,10 @@ static void SetZcashSFP(uint8_t accountIndex, const uint8_t* seedFingerprint)
 static void ClearZcashUFVK()
 {
     g_zcashUFVKcache.accountIndex = ACCOUNT_INDEX_LOGOUT;
-    memset_s(g_zcashUFVKcache.ufvkCache, sizeof(g_zcashUFVKcache.ufvkCache), '\0', sizeof(g_zcashUFVKcache.ufvkCache));
+    for (uint8_t i = 0; i < ZCASH_NETWORK_COUNT; i++) {
+        memset_s(g_zcashUFVKcache.ufvkCache[i], sizeof(g_zcashUFVKcache.ufvkCache[i]),
+                 '\0', sizeof(g_zcashUFVKcache.ufvkCache[i]));
+    }
     memset_s(g_zcashUFVKcache.seedFingerprint, sizeof(g_zcashUFVKcache.seedFingerprint),
              0, sizeof(g_zcashUFVKcache.seedFingerprint));
 }
@@ -899,8 +904,13 @@ int32_t GetZcashUFVK(uint8_t accountIndex, char* outUFVK)
     if (outUFVK == NULL) {
         return ERR_GENERAL_FAIL;
     }
-    if (g_zcashUFVKcache.accountIndex == accountIndex && g_zcashUFVKcache.ufvkCache[0] != '\0') {
-        strcpy_s(outUFVK, ZCASH_UFVK_BUFFER_SIZE, g_zcashUFVKcache.ufvkCache);
+    // The key for the network now selected, which is already in hand: both were
+    // decrypted at login.
+    NetworkType network = GetNetworkType(HOME_WALLET_CARD_ZEC);
+    ASSERT(network < ZCASH_NETWORK_COUNT);
+    if (g_zcashUFVKcache.accountIndex == accountIndex
+            && g_zcashUFVKcache.ufvkCache[network][0] != '\0') {
+        strcpy_s(outUFVK, ZCASH_UFVK_BUFFER_SIZE, g_zcashUFVKcache.ufvkCache[network]);
         return SUCCESS_CODE;
     }
     outUFVK[0] = '\0';
@@ -957,6 +967,39 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password)
 }
 
 #ifdef CYPHERPUNK_VERSION
+/// Decrypts each network's stored UFVK into the cache.
+///
+/// Both, so that selecting a network afterwards is a choice between keys already in
+/// hand rather than a derivation needing the seed again.
+static int32_t CacheZcashUFVKs(uint8_t accountIndex, const uint8_t *cacheKey)
+{
+    int32_t ret = SUCCESS_CODE;
+    for (uint8_t network = 0; network < ZCASH_NETWORK_COUNT && ret == SUCCESS_CODE; network++) {
+        char *blob = GetCurrentAccountPublicKey(ZcashUfvkSlotForNetwork(network));
+        if (blob == NULL) {
+            ret = ERR_GENERAL_FAIL;
+        } else {
+            SimpleResponse_c_char *response =
+                rust_decrypt_ufvk_blob_v3(blob, (uint8_t *)cacheKey, AES_KEY_LEN);
+            if (response == NULL) {
+                printf("zcash z3 ufvk decrypt failed.\r\n");
+                ret = ERR_GENERAL_FAIL;
+            } else {
+                ret = response->error_code;
+                if (ret == SUCCESS_CODE) {
+                    SetZcashUFVK(accountIndex, network, response->data);
+                    memset_s(response->data, strlen(response->data), 0, strlen(response->data));
+                } else {
+                    printf("zcash z3 ufvk decrypt failed: %s\r\n",
+                           response->error_message == NULL ? "unknown" : response->error_message);
+                }
+                free_simple_response_c_char(response);
+            }
+        }
+    }
+    return ret;
+}
+
 int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
                         const uint8_t *prederivedCacheKey)
 {
@@ -967,6 +1010,8 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
         return SUCCESS_CODE;
     }
 
+    // Either both slots are v3 or neither is, so the mainnet one decides which
+    // path this account takes.
     char *zcashEncrypted = GetCurrentAccountPublicKey(ZCASH_UFVK_ENCRYPTED_0);
     if (zcashEncrypted == NULL) {
         return ERR_GENERAL_FAIL;
@@ -976,8 +1021,6 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
     uint8_t cacheKey[AES_KEY_LEN] = {0};
     uint8_t seed[SEED_LEN] = {0};
     uint8_t sfp[ZCASH_SFP_LEN] = {0};
-    char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
-    SimpleResponse_c_char *response = NULL;
 
     do {
         if (prederivedCacheKey != NULL) {
@@ -990,22 +1033,8 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
         }
 
         if (strncmp(zcashEncrypted, "z3", 2) == 0) {
-            response = rust_decrypt_ufvk_blob_v3(zcashEncrypted, cacheKey, sizeof(cacheKey));
-            if (response == NULL) {
-                printf("zcash z3 ufvk decrypt failed.\r\n");
-                ret = ERR_GENERAL_FAIL;
-                break;
-            }
-            if (response->error_code != 0) {
-                ret = response->error_code;
-                printf("zcash z3 ufvk decrypt failed: %s\r\n",
-                       response->error_message == NULL ? "unknown" : response->error_message);
-                break;
-            }
-            strcpy_s(ufvk, sizeof(ufvk), response->data);
-            memset_s(response->data, strlen(response->data), 0, strlen(response->data));
-            free_simple_response_c_char(response);
-            response = NULL;
+            ret = CacheZcashUFVKs(accountIndex, cacheKey);
+            CHECK_ERRCODE_BREAK("decrypt zcash ufvks", ret);
 
             if (!GetCurrentAccountZcashSFP(sfp)) {
                 int seedLen = GetCurrentAccountSeedLen();
@@ -1028,16 +1057,19 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
             ret = GetAccountSeed(accountIndex, seed, password);
             CHECK_ERRCODE_BREAK("load seed for zcash z3 migration", ret);
             ret = MigrateLegacyZcashPublicInfoToV3(
-                      accountIndex, seed, seedLen, cacheKey, ufvk, sizeof(ufvk));
+                      accountIndex, seed, seedLen, cacheKey, NULL, 0);
             CLEAR_ARRAY(seed);
             CHECK_ERRCODE_BREAK("migrate zcash public info to z3", ret);
             if (!GetCurrentAccountZcashSFP(sfp)) {
                 ret = ERR_GENERAL_FAIL;
                 break;
             }
+            // Migration wrote both slots; read them back the same way as for an
+            // account that was already v3.
+            ret = CacheZcashUFVKs(accountIndex, cacheKey);
+            CHECK_ERRCODE_BREAK("decrypt zcash ufvks after migration", ret);
         }
 
-        SetZcashUFVK(accountIndex, ufvk);
         SetZcashSFP(accountIndex, sfp);
         // Without the key the device only leaves the vault out, so a failure doesn't stop the unlock.
         if (LoadCurrentZcashBonsaiKey(accountIndex, password, cacheKey) != SUCCESS_CODE) {
@@ -1046,13 +1078,9 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
         ret = SUCCESS_CODE;
     } while (0);
 
-    if (response != NULL) {
-        free_simple_response_c_char(response);
-    }
     CLEAR_ARRAY(cacheKey);
     CLEAR_ARRAY(seed);
     CLEAR_ARRAY(sfp);
-    CLEAR_ARRAY(ufvk);
     if (ret != SUCCESS_CODE) {
         ClearZcashUFVK();
     }

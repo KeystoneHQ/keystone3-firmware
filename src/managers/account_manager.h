@@ -48,9 +48,27 @@ typedef struct {
     char walletName[WALLET_NAME_MAX_LEN + 1];
 } AccountInfo_t;
 
+/// Number of networks a Zcash account holds a key for, and the bound on the cache and
+/// slot arrays indexed by `NetworkType`.
+///
+/// Only the cypherpunk build can select a network, so only it pays for the second key.
+/// The multi-coins build is mainnet-only — `GetNetworkType` there always answers
+/// `MainNet` — and it has the least RAM to spare of any variant.
+#ifdef CYPHERPUNK_VERSION
+#define ZCASH_NETWORK_COUNT                 (2)
+#else
+#define ZCASH_NETWORK_COUNT                 (1)
+#endif
+
 typedef struct {
     uint8_t accountIndex;
-    char ufvkCache[ZCASH_UFVK_BUFFER_SIZE];
+    /// Indexed by `NetworkType`. Both are decrypted at login, so selecting a network
+    /// afterwards is a choice between keys already in hand rather than a derivation
+    /// needing the seed — the same reason Bitcoin keeps its testnet xpubs alongside its
+    /// mainnet ones.
+    char ufvkCache[ZCASH_NETWORK_COUNT][ZCASH_UFVK_BUFFER_SIZE];
+    /// ZIP 32 seed fingerprint, which is a hash of the seed and so the same on both
+    /// networks.
     uint8_t seedFingerprint[ZCASH_SFP_LEN];
 } ZcashUFVKCache_t;
 

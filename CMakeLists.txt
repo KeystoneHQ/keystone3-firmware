@@ -161,6 +161,7 @@ set(SRC_INCLUDE_PATH
     src/utils/log
     src/managers
     src/managers/btc_only
+    src/managers/multi/cypherpunk
     src/error_codes
     src/firmware
     src/msg
@@ -394,6 +395,9 @@ else()
         set(excluded_directories
             src/ui/gui_views/btc_only
             src/ui/gui_widgets/btc_only)
+        if(CYPHERPUNK)
+            SET(INCLUDES src/managers/multi/cypherpunk/zcash_multi_sig_wallet_manager.c)
+        endif()
     endif()
 
     foreach(directory ${excluded_directories})

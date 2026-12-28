@@ -113,11 +113,24 @@ static bool IsZcashReceive(void);
 static void RefreshQrCode(void);
 static void RefreshSwitchAccount(void);
 static int GetMaxAddressIndex(void);
+/// One overflow-menu row, and the slack the hint box needs around however many there are.
+#define MORE_ROW_HEIGHT 84
+#define MORE_BOX_PADDING 48
+/// How far below the top of the hint box the first row sits.
+#define MORE_BOX_TOP_INSET 24
+
 static void GetAttentionText(char* text);
 
 static void CloseAttentionHandler(lv_event_t *e);
 static void MoreHandler(lv_event_t *e);
+#ifdef CYPHERPUNK_VERSION
+static void ZcashMultisigKeyHandler(lv_event_t *e);
+static void ZcashManageMultisigHandler(lv_event_t *e);
+#endif
 static void TutorialHandler(lv_event_t *e);
+#ifdef CYPHERPUNK_VERSION
+static void ZcashNetworkHandler(lv_event_t *e);
+#endif
 static void LeftBtnHandler(lv_event_t *e);
 static void RightBtnHandler(lv_event_t *e);
 static bool IsAccountSwitchable();
@@ -546,38 +559,61 @@ void GuiStandardReceivePrevTile(void)
     GuiStandardReceiveGotoTile(RECEIVE_TILE_QRCODE);
 }
 
-static void GuiCreateMoreWidgets(lv_obj_t *parent)
+/// One row of the overflow menu. Rows stack downwards from the top of the hint box, which
+/// `GuiCreateHintBox` draws against the bottom of the 800-pixel screen — so where a row
+/// goes depends on how tall the box is, and the caller passes that along with the row.
+static void CreateMoreRow(lv_obj_t *cont, uint16_t boxHeight, int row, const void *icon,
+                          lv_event_cb_t handler, const char *text)
 {
-    lv_obj_t *cont, *btn, *img, *label;
-
-    g_standardReceiveWidgets.moreCont = GuiCreateHintBox(IsZcashReceive() ? 208 : 132);
-    lv_obj_add_event_cb(lv_obj_get_child(g_standardReceiveWidgets.moreCont, 0), CloseHintBoxHandler, LV_EVENT_CLICKED, &g_standardReceiveWidgets.moreCont);
-    cont = g_standardReceiveWidgets.moreCont;
-
-#ifdef CYPHERPUNK_VERSION
-    if (IsZcashReceive()) {
-        btn = GuiCreateSelectButton(cont, _("receive_btc_more_address_settings"), &imgAddressType,
-                                    OpenZcashAddressSettingsHandler, NULL, true);
-        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 120 + 476);
-        btn = GuiCreateSelectButton(cont, _("zcash_verify_entry"), &imgVerifyAddress,
-                                    OpenZcashVerifyHandler, NULL, true);
-        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 120 + 572);
-        return;
-    }
-#endif
-
-    btn = lv_btn_create(cont);
-    lv_obj_set_size(btn, 456, 84);
-    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 120 + 572);
+    lv_obj_t *btn = lv_btn_create(cont);
+    lv_obj_set_size(btn, 456, MORE_ROW_HEIGHT);
+    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0,
+                 800 - boxHeight + MORE_BOX_TOP_INSET + row * MORE_ROW_HEIGHT);
     lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_outline_width(btn, 0, LV_PART_MAIN);
     lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN);
-    lv_obj_add_event_cb(btn, TutorialHandler, LV_EVENT_CLICKED, NULL);
-    img = GuiCreateImg(btn, &imgTutorial);
+    lv_obj_add_event_cb(btn, handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *img = GuiCreateImg(btn, icon);
     lv_obj_align(img, LV_ALIGN_CENTER, -186, 0);
-    label = GuiCreateTextLabel(btn, _("Tutorial"));
+    lv_obj_t *label = GuiCreateTextLabel(btn, text);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, 60, 4);
+}
+
+static void GuiCreateMoreWidgets(lv_obj_t *parent)
+{
+    int rows = 1;
+#ifdef CYPHERPUNK_VERSION
+    bool zcash = g_chainCard == HOME_WALLET_CARD_ZEC;
+    // Address settings and verification both need a viewing key, which a mnemonic
+    // Zcash does not support has no way to produce; the other rows stand either
+    // way.
+    bool verifiable = IsZcashReceive();
+    rows += (zcash ? 3 : 0) + (verifiable ? 2 : 0);
+#endif
+    uint16_t boxHeight = rows * MORE_ROW_HEIGHT + MORE_BOX_PADDING;
+    g_standardReceiveWidgets.moreCont = GuiCreateHintBox(boxHeight);
+    lv_obj_add_event_cb(lv_obj_get_child(g_standardReceiveWidgets.moreCont, 0), CloseHintBoxHandler, LV_EVENT_CLICKED, &g_standardReceiveWidgets.moreCont);
+    lv_obj_t *cont = g_standardReceiveWidgets.moreCont;
+
+    int row = 0;
+#ifdef CYPHERPUNK_VERSION
+    if (zcash) {
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashMultisigKeyHandler,
+                      _("multi_signature_title"));
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashManageMultisigHandler,
+                      _("wallet_profile_multi_sign_title"));
+        CreateMoreRow(cont, boxHeight, row++, &imgTutorial, ZcashNetworkHandler,
+                      _("wallet_profile_network_title"));
+    }
+    if (verifiable) {
+        CreateMoreRow(cont, boxHeight, row++, &imgAddressType, OpenZcashAddressSettingsHandler,
+                      _("receive_btc_more_address_settings"));
+        CreateMoreRow(cont, boxHeight, row++, &imgVerifyAddress, OpenZcashVerifyHandler,
+                      _("zcash_verify_entry"));
+    }
+#endif
+    CreateMoreRow(cont, boxHeight, row, &imgTutorial, TutorialHandler, _("Tutorial"));
 }
 
 static void GuiStandardReceiveGotoTile(StandardReceiveTile tile)
@@ -1066,6 +1102,26 @@ static void CloseAttentionHandler(lv_event_t *e)
     lv_obj_add_flag(g_standardReceiveWidgets.attentionCont, LV_OBJ_FLAG_HIDDEN);
 }
 
+#ifdef CYPHERPUNK_VERSION
+static void ZcashNetworkHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
+    GuiFrameOpenView(&g_zcashNetworkView);
+}
+
+static void ZcashMultisigKeyHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
+    GuiFrameOpenView(&g_zcashMultisigKeyView);
+}
+
+static void ZcashManageMultisigHandler(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_standardReceiveWidgets.moreCont);
+    GuiFrameOpenView(&g_zcashManageMultisigView);
+}
+#endif
+
 static void MoreHandler(lv_event_t *e)
 {
     if (g_standardReceiveWidgets.moreCont == NULL) {
@@ -1142,7 +1198,14 @@ static bool IsAccountSwitchable()
 
 static bool HasMoreBtn()
 {
-    return IsZcashReceive();
+#ifdef CYPHERPUNK_VERSION
+    // Zcash is the only chain with anything to put in this menu: its participant key,
+    // its multi-sig wallets, and the network it runs on — it is the only one here that
+    // runs on more than one.
+    return g_chainCard == HOME_WALLET_CARD_ZEC;
+#else
+    return false;
+#endif
 }
 
 /// Whether this is the Zcash receive screen of a wallet that can derive Zcash keys, which
@@ -1205,9 +1268,10 @@ static void ModelGetAddress(uint32_t index, AddressDataItem_t *item)
             }
             char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {'\0'};
             if (GetZcashUFVK(GetCurrentAccountIndex(), ufvk) == SUCCESS_CODE && ufvk[0] != '\0') {
+                NetworkType network = GetNetworkType(HOME_WALLET_CARD_ZEC);
                 result = g_zcashAddressType == ZCASH_ADDRESS_LEGACY ?
-                         generate_zcash_transparent_address(ufvk, index) :
-                         generate_zcash_default_address(ufvk);
+                         generate_zcash_transparent_address(ufvk, index, network) :
+                         generate_zcash_default_address(ufvk, network);
             }
             memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
         }

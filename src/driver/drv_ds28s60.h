@@ -125,6 +125,9 @@ typedef struct {
 } DS28S60_BlockProtection_t;
 
 void DS28S60_Init(void);
+#ifdef FORGEBOX
+bool ForgeBoxDs28s60BindFailed(void);
+#endif
 void DS28S60_Open(void);
 
 int32_t DS28S60_ReadPage(uint8_t *data, uint8_t page);
@@ -137,6 +140,8 @@ int32_t DS28S60_HmacEncryptRead(uint8_t *data, uint8_t page);
 int32_t DS28S60_HmacAuthenticatedRead(uint8_t *data, uint8_t page);
 int32_t DS28S60_HmacEncryptWrite(const uint8_t *data, uint8_t page);
 
+#ifndef FORGEBOX
 void DS28S60_Test(int argc, char *argv[]);
+#endif
 
 #endif

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# !/usr/bin/python
+# !/usr/bin/python3
 
 import shutil
 import platform
@@ -54,6 +54,12 @@ def build_firmware(environment, options, bin_type):
         if option == "simulator":
             cmd += ' -DBUILD_TYPE=Simulator'
             cmd += ' -DCMAKE_BUILD_TYPE=Debug'
+        if option == "forgebox":
+            cmd += ' -DFORGEBOX=true'
+        if option == "probe":
+            cmd += ' -DFORGEBOX_PROBE=true'
+        if option == "verified-hardware":
+            cmd += ' -DVERIFIED_HARDWARE=true'
         # add more option here.
 
     cmd += " -DRU_SUPPORT=true"
@@ -62,9 +68,18 @@ def build_firmware(environment, options, bin_type):
     if cmd_result != 0:
         return cmd_result
     make_result = os.system('make -j')
-    if make_result != 0:
-        return make_result
-    return os.system('python padding_bin_file.py mh1903.bin')
+    if make_result == 0 and "simulator" not in options:
+        # A simulator build produces `build/simulator` rather than a firmware
+        # image, so there is nothing to pad.
+        make_result = os.system('python3 padding_bin_file.py mh1903.bin')
+        if make_result == 0:
+            # The staged-bootloader check needs the padded image, which only exists
+            # once padding_bin_file has run — everything else is checked at link time
+            # from CMake, so that it holds for builds that never call this script.
+            checker = os.path.join(source_path, 'tools', 'check_image', 'check_image.py')
+            flags = ' --forgebox' if 'forgebox' in options else ''
+            make_result = os.system('python3 %s --image mh1903_full.bin%s' % (checker, flags))
+    return make_result
 
 
 def ota_maker():
@@ -144,8 +159,9 @@ if __name__ == '__main__':
     build_result = build_firmware(env, options, bin_type)
     if build_result != 0:
         exit(1)
-    if platform.system() == 'Darwin':
-        ota_maker()
-    purpose = args.purpose
-    if purpose == "debug" and platform.system() == 'Darwin':
-        ota_maker()
+    if "simulator" not in options:
+        if platform.system() == 'Darwin':
+            ota_maker()
+        purpose = args.purpose
+        if purpose == "debug" and platform.system() == 'Darwin':
+            ota_maker()

@@ -17,6 +17,13 @@
 #ifndef COMPILE_SIMULATOR
 #include "drv_mpu.h"
 #endif
+#if defined(FORGEBOX) && !defined(COMPILE_SIMULATOR)
+#include "anti_tamper.h"
+#include "draw_on_lcd.h"
+#include "drv_atecc608b.h"
+#include "drv_ds28s60.h"
+#include "drv_otp.h"
+#endif
 
 #define SHA256_COUNT                            3
 #define SE_HASH_LEN                             32
@@ -26,6 +33,9 @@ static int32_t SetNewKeyPieceToDs28s60(uint8_t accountIndex, uint8_t *piece, con
 static int32_t GetKeyPieceFromDs28s60(uint8_t accountIndex, uint8_t *piece, const char *password);
 static int32_t SetSeHash(uint8_t page, const uint8_t *info);
 static bool VerifySeHash(uint8_t page, uint8_t *info);
+#if defined(FORGEBOX) && !defined(COMPILE_SIMULATOR)
+static void ForgeBoxReportSeAndHalt(void);
+#endif
 
 // gen-1-specific 608 derivation lives in se_backend_gen1.c; gen-2 in se_backend_gen2.c. This file keeps
 // the generation-agnostic pieces: the shared DS28S60 key piece, GetAccountSlot, the SeBackend() dispatcher
@@ -569,9 +579,27 @@ void SeManagerInit(void)
     g_seGen = ResolveSeGen();
 #endif
     printf("SeManagerInit: GetSeGen=%d (1=gen1 2=gen2 3=unprovisioned 4=invalid)\r\n", (int)g_seGen);
+#if defined(FORGEBOX) && !defined(COMPILE_SIMULATOR)
+    // On a Keystone this is a manufacturing defect and asserting is right. On a
+    // ForgeBox it is the expected outcome of declining to provision, and it is
+    // the one thing we most need to know — so report it rather than hanging on
+    // a blank screen. Everything here is a read.
+#ifdef FORGEBOX_PROBE
+    // A probe stops here whatever it found. Everything that can permanently
+    // change this device runs after this line — AccountsDataCheck (main.c:82),
+    // AccountManagerInit and PowerOnSelfCheck (:93-94), and the OTP writes on
+    // the first-passcode and first-wallet paths — so none of it executes.
+    ForgeBoxReportSeAndHalt();
+#else
+    if (g_seGen != SE_GEN_1 && g_seGen != SE_GEN_2) {
+        ForgeBoxReportSeAndHalt();
+    }
+#endif
+#else
     // A shipped device is ALWAYS provisioned -> must be gen-1 or gen-2. SE_GEN_UNKNOWN/UNPROVISIONED/INVALID
     // here means a read failure, blank, mis-provisioned, or tampered SE — must never happen on a real device.
     ASSERT(g_seGen == SE_GEN_1 || g_seGen == SE_GEN_2);
+#endif
 
     // gen-2 boot brick check: if the SE's counter shows the account can no longer derive, fail the device
     // cleanly here at boot rather than asserting mid-unlock. Guarded by the read return codes so a transient
@@ -589,6 +617,73 @@ void SeManagerInit(void)
     }
 #endif
 }
+
+#if defined(FORGEBOX) && !defined(COMPILE_SIMULATOR)
+LV_FONT_DECLARE(openSans_20);
+LV_FONT_DECLARE(openSans_24);
+
+static void ReportLine(uint16_t *y, const char *label, const char *value)
+{
+    char line[64];
+    snprintf_s(line, sizeof(line), "%-12s %s", label, value);
+    DrawStringOnLcd(24, *y, line, 0xFFFF, &openSans_20);
+    *y += 32;
+}
+
+/// @brief Draw what the secure elements actually are, then stop. Writes nothing.
+///
+/// Reached when the SE is neither gen-1 nor gen-2, which on ForgeBox means the
+/// guards declined to provision it. Which of the two `ResolveSeGen` reports
+/// matters: UNPROVISIONED is a blank chip we could adopt deliberately, INVALID
+/// is one provisioned to a manifest that is not ours.
+static void ForgeBoxReportSeAndHalt(void)
+{
+    uint16_t y = 120;
+    uint8_t keys[96];
+    bool otp608, otpDs, otpSalt, otpAes;
+
+    // Same reads the real call sites make — `ReadOtpData` then `CheckEntropy`
+    // over the same lengths — so this reports what they will decide, not a
+    // separate opinion. Salt and AES key are the two that get written
+    // permanently on first passcode (hash_and_salt.c:47) and first wallet
+    // (keystore.c:939), and neither is guarded, because a wallet needs them.
+    ReadOtpData(OTP_ADDR_ATECC608B, keys, 96);
+    otp608 = CheckEntropy(keys, 96);
+    ReadOtpData(OTP_ADDR_DS28S60, keys, 96);
+    otpDs = CheckEntropy(keys, 96);
+    ReadOtpData(OTP_ADDR_SALT, keys, 32);
+    otpSalt = CheckEntropy(keys, 32);
+    ReadOtpData(OTP_ADDR_AES_KEY, keys, 32);
+    otpAes = CheckEntropy(keys, 32);
+    CLEAR_ARRAY(keys);
+
+    DrawStringOnLcd(24, 64, "ForgeBox: secure element", 0xFFFF, &openSans_24);
+
+    ReportLine(&y, "SE gen", g_seGen == SE_GEN_1 ? "gen-1 (compatible)"
+               : g_seGen == SE_GEN_2 ? "gen-2 (compatible)"
+               : g_seGen == SE_GEN_UNPROVISIONED ? "unprovisioned (blank)"
+               : g_seGen == SE_GEN_INVALID ? "invalid (not our manifest)" : "unknown");
+    ReportLine(&y, "608B bind", ForgeBoxAtecc608bBindFailed() ? "declined" : "ok");
+    ReportLine(&y, "DS28S60", ForgeBoxDs28s60BindFailed() ? "declined" : "ok");
+    ReportLine(&y, "608B OTP", otp608 ? "set" : "blank");
+    ReportLine(&y, "DS OTP", otpDs ? "set" : "blank");
+    ReportLine(&y, "salt OTP", otpSalt ? "set" : "blank (written on 1st passcode)");
+    ReportLine(&y, "AES OTP", otpAes ? "set" : "blank (written on 1st wallet)");
+#ifdef UNVERIFIED_HARDWARE
+    // Only meaningful while the reading is recorded rather than acted on. With
+    // the hold lifted a device that read as tampered has already erased itself
+    // and never reaches here, so there is nothing to report.
+    ReportLine(&y, "tamper", ForgeBoxTamperReading() ? "ok" : "reads detected");
+#endif
+
+    y += 24;
+    DrawStringOnLcd(24, y, "Nothing permanent was written.", 0xFFFF, &openSans_20);
+    y += 32;
+    DrawStringOnLcd(24, y, "Hold power 12s to recover.", 0xFFFF, &openSans_20);
+    printf("ForgeBox: halting, SE gen=%d\r\n", (int)g_seGen);
+    while (1);
+}
+#endif
 
 /// @brief SE generation (resolved at SeManagerInit). Deterministic; UNPROVISIONED/INVALID mean a
 ///        manufacturing defect or tamper — callers must fail closed. Defensive lazy resolve: if a caller

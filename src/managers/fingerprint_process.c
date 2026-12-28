@@ -441,9 +441,30 @@ static void FpGetAesKeyState(char *indata, uint8_t len)
         printf("aes key %s\n", indata[0] ? "has been set" : "not set");
         state = indata[0];
         fpAesState = FpAesKeyExist();
+#ifdef FORGEBOX
+        // The module’s flag and page 82 disagreeing is the expected case here,
+        // not a defect: `FpAesKeyExist` runs `CheckEntropy` over all 32 bytes,
+        // and a device that stores a shorter key fails that while reporting the
+        // key set. Asserting would hang before the guard below.
+        if (!!state != !!fpAesState) {
+            printf("fp aes state %d vs page 82 %d; continuing\n", state, fpAesState);
+        }
+#else
         assert(!!state == !!fpAesState);
+#endif
         if (fpAesState == 0) {
+#ifdef FORGEBOX
+            // DS28S60 page 82 is ForgeBox’s to write, not ours: overwriting it
+            // is documented as being able to leave the fingerprint module
+            // unusable. Suppressed here rather than in `SetFpCommAesKey`,
+            // because by the time that runs `FpSetAesKeySend` has already given
+            // the module a new key — dropping only the write would leave the
+            // module and the secure element disagreeing, and every boot would
+            // try again.
+            printf("fp aes key unset; leaving it to the device on ForgeBox\n");
+#else
             FpSetAesKeySend(0, 0);
+#endif
         } else {
             InitFingerManagerInfo();
             printf("unlockFlag = %d\n", g_fpManager.unlockFlag);

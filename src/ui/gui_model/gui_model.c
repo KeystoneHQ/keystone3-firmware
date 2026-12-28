@@ -47,8 +47,6 @@
 #define APP_ADDR                       (0x1001000 + 0x80000)
 #define APP_CHECK_START_ADDR           (0x1400000)
 #define APP_END_ADDR                   (0x2000000)
-#define SD_CARD_OTA_FILE_PATH          "0:/keystone3.bin"
-#define INTERNAL_STORAGE_OTA_FILE_PATH "1:/keystone3.bin"
 
 static volatile bool g_walletOperationAborted = false;
 
@@ -1897,7 +1895,7 @@ static int32_t ModelCopySdCardOta(const void *inData, uint32_t inDataLen)
 #ifndef COMPILE_SIMULATOR
     static uint8_t walletAmount;
     SetPageLockScreen(false);
-    int32_t ret = FatfsFileCopy(SD_CARD_OTA_FILE_PATH, INTERNAL_STORAGE_OTA_FILE_PATH);
+    int32_t ret = FatfsFileCopy(SD_CARD_OTA_BIN_PATH, INTERNAL_STORAGE_OTA_BIN_PATH);
     if (ret == SUCCESS_CODE) {
         GetExistAccountNum(&walletAmount);
         if (walletAmount == 0) {
@@ -1927,7 +1925,7 @@ static int32_t ModelUpdateBoot(const void *inData, uint32_t inDataLen)
     if (g_walletOperationAborted) {
         return ERR_GENERAL_FAIL;
     }
-#ifdef BUILD_PRODUCTION
+#if defined(BUILD_PRODUCTION) && !defined(FORGEBOX)
     osDelay(1000);
     SetPageLockScreen(false);
     int32_t ret = UpdateBootFromFlash();

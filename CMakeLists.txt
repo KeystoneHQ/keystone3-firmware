@@ -37,6 +37,69 @@ if(BUILD_PRODUCTION)
     set(BUILD_ENVIRONMENT "PRODUCTION")
 endif()
 
+# Which device the image is for. Orthogonal to BUILD_VARIANT, which says which
+# coins it supports, and to BUILD_ENVIRONMENT.
+if(FORGEBOX_PROBE)
+    # A probe reports what the hardware is and stops. It implies FORGEBOX: the
+    # point is to look at a ForgeBox without changing it.
+    set(BUILD_DEVICE "FORGEBOX_PROBE")
+    add_compile_definitions(FORGEBOX FORGEBOX_PROBE)
+elseif(FORGEBOX)
+    set(BUILD_DEVICE "FORGEBOX")
+    add_compile_definitions(FORGEBOX)
+else()
+    set(BUILD_DEVICE "KEYSTONE3")
+endif()
+message(STATUS "build device: " ${BUILD_DEVICE})
+
+# Passed to tools/check_image, which refuses to produce an image that could
+# permanently damage the device it is built for.
+set(CHECK_IMAGE_FLAGS "")
+if(FORGEBOX)
+    list(APPEND CHECK_IMAGE_FLAGS --forgebox)
+endif()
+
+# src/boot_update.c and src/driver/drv_qspi_flash.c are `#ifdef BUILD_PRODUCTION` in
+# full, so the symbols they define are only expected in a production image.
+if(BUILD_PRODUCTION)
+    list(APPEND CHECK_IMAGE_FLAGS --production)
+endif()
+
+# The end of SRAM, which `.bss` must stay below. Read out of the linker script
+# rather than written here as well: a copy would go stale the moment the map
+# moved, and this is a ceiling nothing else enforces — the link is happy to run
+# `.bss` straight through it.
+#
+# Taken from the MEMORY block rather than from whatever section happens to sit
+# highest. Until v3.1.4 that was `.data_parser_section` at a fixed address; the
+# MPU sandbox replaced it, and nothing is pinned to the top of RAM now.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/mh1903b.ld SRAM_LINE
+     REGEX "SRAM[ \t]*\\([rwx]+\\)[ \t]*:[ \t]*ORIGIN[ \t]*=")
+string(REGEX MATCH "ORIGIN[ \t]*=[ \t]*(0x[0-9A-Fa-f]+)" _ "${SRAM_LINE}")
+set(SRAM_ORIGIN "${CMAKE_MATCH_1}")
+string(REGEX MATCH "LENGTH[ \t]*=[ \t]*([0-9]+)K" _ "${SRAM_LINE}")
+set(SRAM_LENGTH_K "${CMAKE_MATCH_1}")
+if(NOT SRAM_ORIGIN OR NOT SRAM_LENGTH_K)
+    message(FATAL_ERROR
+            "no SRAM ORIGIN/LENGTH in mh1903b.ld; check_image cannot bound "
+            ".bss without them")
+endif()
+math(EXPR RAM_CEILING "${SRAM_ORIGIN} + ${SRAM_LENGTH_K} * 1024" OUTPUT_FORMAT HEXADECIMAL)
+message(STATUS "RAM ceiling for .bss: " ${RAM_CEILING})
+list(APPEND CHECK_IMAGE_FLAGS --max-ebss ${RAM_CEILING})
+
+# Destructive responses to a hardware signal we have not validated on this
+# board — distinct from the FORGEBOX gates above, which say what the device *is*
+# and never come back. This one is a hold: each behavior it covers is wanted,
+# and comes back as soon as someone confirms it reads correctly here. Held by
+# default, because the cost of being wrong is a device we cannot repair; pass
+# `-o forgebox,verified-hardware` to lift it once you have checked.
+if(FORGEBOX AND NOT VERIFIED_HARDWARE)
+    add_compile_definitions(UNVERIFIED_HARDWARE)
+    list(APPEND CHECK_IMAGE_FLAGS --unverified-hardware)
+    message(STATUS "unverified hardware: destructive responses held")
+endif()
+
 set(CMAKE_C_FLAGS_DEBUG "-O0 -g2 -ggdb")
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 
@@ -184,9 +247,12 @@ if(NOT BTC_ONLY)
     list(APPEND INCLUDE_DIR src/webusb_protocol/general src/webusb_protocol/general/eapdu_services)
 endif()
 
-if(NOT BUILD_PRODUCTION)
+# Not on a ForgeBox — see the matching guard in firmware.cmake, which also
+# explains `TEST_CMD_ENABLED`.
+if(NOT BUILD_PRODUCTION AND NOT FORGEBOX)
     list(APPEND INCLUDE_DIR test)
     set(TEST_CMD test)
+    add_compile_definitions(TEST_CMD_ENABLED)
 endif()
     
 file(GLOB GUI_CUSTOM_VIEW_WIDGETS
@@ -368,7 +434,7 @@ if(COMPILE_KEYSTONE)
     file(RELATIVE_PATH ELF_FILE_FROM_SOURCE ${CMAKE_CURRENT_SOURCE_DIR} ${ELF_FILE})
     add_custom_command(TARGET "${PROJECT_NAME}.elf" POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_SOURCE_DIR}
-                python tools/check_mpu_sandbox_elf.py
+                python3 tools/check_mpu_sandbox_elf.py
                 ${ELF_FILE_FROM_SOURCE} --objdump ${CMAKE_OBJDUMP}
         COMMAND ${CMAKE_OBJCOPY} -Obinary ${ELF_FILE} ${BIN_FILE}
         COMMAND ${CMAKE_OBJCOPY} -Oihex ${ELF_FILE} ${HEX_FILE}
@@ -378,6 +444,15 @@ if(COMPILE_KEYSTONE)
 
         COMMAND ${CMAKE_SIZE} --format=berkeley ${PROJECT_NAME}.elf ${PROJECT_NAME}.hex
         COMMENT "Building firmware images and printing their sizes"
+
+        # Attached to the link rather than to any one build script, so that it
+        # holds however the firmware was built. See tools/check_image.
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/check_image/check_image.py
+                --elf ${ELF_FILE}
+                --nm ${CROSS_COMPILE_PREFIX}-nm
+                --readelf ${CROSS_COMPILE_PREFIX}-readelf
+                ${CHECK_IMAGE_FLAGS}
+        COMMENT "Checking the image cannot damage the device"
     )
 else()
     project(simulator)

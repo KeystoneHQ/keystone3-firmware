@@ -7,9 +7,17 @@ set(HARDENING_FLAGS "-Wformat -Werror=format-security -Werror=format")
 set(CMAKE_C_FLAGS "${MCU_FLAGS} ${SECTION_FLAGS} -Wall -Wno-unknown-pragmas -Wno-format -g ${HARDENING_FLAGS}")
 set(CMAKE_CXX_FLAGS "${MCU_FLAGS} ${SECTION_FLAGS} -Wall -Wno-unknown-pragmas -Wno-format -g ${HARDENING_FLAGS}")
 
-if(NOT BUILD_PRODUCTION)
+# Never on a ForgeBox, whatever the environment. `test/test_cmd.c` calls
+# `Atecc608bTest` and `DS28S60_Test`, which are exactly the two functions a
+# ForgeBox build compiles out because they can permanently claim a secure element
+# we did not provision. Building the command surface that drives them is the last
+# thing such an image should carry, and it does not link anyway.
+if(NOT BUILD_PRODUCTION AND NOT FORGEBOX)
     aux_source_directory(test/ TEST_CMD)
     list(APPEND INCLUDE_DIR test)
+    # So the code that reaches into test/ asks one question rather than
+    # restating this condition and drifting from it.
+    add_compile_definitions(TEST_CMD_ENABLED)
 endif()
 
 set_property(SOURCE external/mh1903_lib/Device/MegaHunt/mhscpu/Source/GCC/startup_mhscpu.s PROPERTY LANGUAGE C)

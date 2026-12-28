@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::String;
 use thiserror;
 use thiserror::Error;
@@ -26,6 +27,22 @@ pub enum ZcashError {
     UnsupportedMnemonic,
     #[error("Passphrase wallets cannot share Bonsai public keys by scanning a QR code.")]
     BonsaiPassphraseKeyRequest,
+    /// A P2SH input or output carries this device's seed fingerprint on a ZIP 48 path,
+    /// but pays a wallet none of the imported ones reproduces. Distinct from
+    /// [`ZcashError::InvalidPczt`] because the PCZT is well formed and the user can act
+    /// on it — import the wallet — where a malformed one only warrants rescanning.
+    #[error("transparent P2SH {0} does not pay any imported multi-sig wallet")]
+    PcztNotMyMultiSigWallet(String),
+    #[error("failed to parse multi-sig wallet, {0}")]
+    MultiSigWalletParseError(String),
+    #[error("failed to import multi-sig xpub, {0}")]
+    MultiSigWalletImportXpubError(String),
+    #[error("failed to create multi-sig wallet, {0}")]
+    MultiSigWalletCreateError(String),
+    #[error("failed to calculate multi-sig address, {0}")]
+    MultiSigWalletAddressCalError(String),
+    #[error("unsupported multi-sig wallet format, {0}")]
+    MultiSigUnsupportedWalletFormat(String),
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -39,6 +56,27 @@ impl From<orchard::pczt::ParseError> for ZcashError {
 impl From<zcash_vendor::pczt::roles::low_level_signer::OrchardParseError> for ZcashError {
     fn from(e: zcash_vendor::pczt::roles::low_level_signer::OrchardParseError) -> Self {
         Self::InvalidPczt(alloc::format!("Invalid Orchard bundle: {e:?}"))
+    }
+}
+
+impl From<zcash_vendor::pczt::ValidationError> for ZcashError {
+    fn from(e: zcash_vendor::pczt::ValidationError) -> Self {
+        ZcashError::InvalidPczt(format!("{e:?}"))
+    }
+}
+
+/// Folds the low-level signer's own failures in with the ones our signing callback
+/// raises. `Error` is `#[non_exhaustive]`, so the catch-all also covers pools this
+/// firmware does not build and variants added upstream later.
+impl From<zcash_vendor::pczt::roles::low_level_signer::Error<ZcashError>> for ZcashError {
+    fn from(e: zcash_vendor::pczt::roles::low_level_signer::Error<ZcashError>) -> Self {
+        use zcash_vendor::pczt::roles::low_level_signer::Error;
+        match e {
+            Error::Custom(e) => e,
+            Error::TransparentParse(e) => e.into(),
+            Error::OrchardParse(e) => e.into(),
+            other => ZcashError::SigningError(format!("{other:?}")),
+        }
     }
 }
 

@@ -170,6 +170,14 @@ void GuiScanResult(bool result, void *param)
             }
 #endif
 
+#ifdef CYPHERPUNK_VERSION
+            if (g_qrcodeViewType == ZcashMultisigWalletImport) {
+                GuiCloseCurrentWorkingView();
+                GuiFrameOpenView(&g_zcashImportMultisigView);
+                return;
+            }
+#endif
+
 #ifdef BTC_ONLY
             if (g_qrcodeViewType == MultisigWalletImport) {
                 GuiCloseCurrentWorkingView();
@@ -256,6 +264,16 @@ void GuiTransactionCheckFailed(PtrT_TransactionCheckResult result)
     case ZcashUnsupportedMnemonic:
     case ZcashBonsaiInsufficientEntropy:
     case ZcashBonsaiPassphraseKeyRequest:
+    // A well-formed PCZT for a wallet this device has not imported. Without this it fell
+    // to the default below and read as a corrupt QR code, which invites rescanning the
+    // one thing that will never help.
+    case ZcashPcztNotMyMultiSigWallet:
+    // Likewise a PCZT the device can read but cannot work with — most often one a
+    // co-signer passed on as the device returned it, without combining it back into the
+    // coordinator's copy, so the redeem scripts the next signer needs are missing. The
+    // reason says which field is absent; "invalid QR code" would send the user back to
+    // the scanner instead of to the coordinator.
+    case ZcashInvalidPczt:
 #endif
         GuiCreateRustErrorWindow(result->error_code, result->error_message, NULL, GuiScanResumeAfterError);
         break;

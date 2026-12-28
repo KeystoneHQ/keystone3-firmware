@@ -65,7 +65,7 @@ void SetLockScreen(bool enable)
     }
     LcdBacklightOn();
     GuiApiEmitSignal(SIG_STATUS_BAR_REFRESH, NULL, 0);
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     GuiApiEmitSignal(SIG_STATUS_BAR_TEST_NET, NULL, 0);
 #endif
 }
@@ -136,7 +136,7 @@ static void LockScreen(void)
         GuiLockScreenUpdatePurpose(LOCK_SCREEN_PURPOSE_UNLOCK);
         GuiEmitSignal(SIG_LOCK_VIEW_SCREEN_ON_VERIFY, &single, sizeof(single));
     }
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     GuiApiEmitSignal(SIG_STATUS_BAR_TEST_NET, NULL, 0);
 #endif
 

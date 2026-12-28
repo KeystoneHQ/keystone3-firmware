@@ -29,7 +29,7 @@ typedef enum {
     SIG_STATUS_BAR_REFRESH,
     SIG_INIT_CONNECT_USB,
     SIG_INIT_PULLOUT_USB,
-#ifdef BTC_ONLY
+#if defined(BTC_ONLY) || defined(CYPHERPUNK_VERSION)
     SIG_STATUS_BAR_TEST_NET,
 #endif
     SIG_INIT_VIEW_BUTT,
@@ -229,6 +229,10 @@ extern GUI_VIEW g_deriveContextHashRequestView;
 extern GUI_VIEW g_zcashBatchView;
 extern GUI_VIEW g_zcashVerifyView;
 extern GUI_VIEW g_zcashVerifyResultView;
+extern GUI_VIEW g_zcashNetworkView;
+extern GUI_VIEW g_zcashImportMultisigView;
+extern GUI_VIEW g_zcashMultisigKeyView;
+extern GUI_VIEW g_zcashManageMultisigView;
 #endif
 #endif
 extern GUI_VIEW g_checkDeleteWalletView;

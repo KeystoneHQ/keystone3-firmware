@@ -7,7 +7,8 @@
 //! followed by 28 bytes of 42.
 
 use app_zcash_bonsai::{
-    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, Vault, REPLY_CAPACITY,
+    derive_regular_key, Error, LegacyKey, LegacyKeys, Network, Request, Reviewed, Vault,
+    REPLY_CAPACITY,
 };
 use bitcoin::{
     bip32::{DerivationPath, Xpriv},
@@ -97,7 +98,7 @@ impl LegacyKeys for SeedKeys {
 /// Sends the request over its wire format, as the wallet does, then reviews and signs it.
 fn sign(request: &Request, capacity: usize) -> Result<Vec<u8>, Error> {
     Request::decode(&request.encode())?
-        .review(&wallet(), None, capacity)?
+        .review(&wallet(), capacity)?
         .sign(&seed(), &mut SeedKeys, &mut rng())
 }
 
@@ -185,7 +186,7 @@ fn spend_op_true(envelope: &[u8], index: usize) -> Vec<u8> {
 /// device doesn't sign that coin again.
 #[test]
 fn signs_the_displayed_payment() {
-    let reviewed = payment().review(&wallet(), None, 16384).unwrap();
+    let reviewed = payment().review(&wallet(), 16384).unwrap();
     let review = reviewed.review();
     assert_eq!(review.network, Network::Test);
     assert_eq!(review.account, 0);
@@ -215,7 +216,7 @@ fn signs_the_displayed_payment() {
         envelope: signed.clone(),
         ..payment()
     };
-    let retried = retry.clone().review(&wallet(), None, signed.len()).unwrap();
+    let retried = retry.clone().review(&wallet(), signed.len()).unwrap();
     assert!(!retried.review().outputs[1].mine && !retried.review().outputs[1].change);
     assert_eq!(retried.review().total_zat, 3_950_000);
     assert_eq!(sign(&retry, signed.len()), Ok(signed));
@@ -238,20 +239,20 @@ fn marks_only_outputs_to_a_coin_the_device_signs() {
     let mut to_another = ONE_COIN.to_vec();
     to_another[at] ^= 1;
     let reviewed = request(&to_another, 1, false)
-        .review(&wallet(), None, REPLY_CAPACITY)
+        .review(&wallet(), REPLY_CAPACITY)
         .unwrap();
     let review = reviewed.review();
     assert_ne!(review.outputs[1].address, review.inputs[0].address);
     assert!(!review.outputs[1].mine && !review.outputs[1].change);
     let finalized = request(TWO_COINS_FINAL, 2, false)
-        .review(&wallet(), None, REPLY_CAPACITY)
+        .review(&wallet(), REPLY_CAPACITY)
         .unwrap();
     assert!(!finalized.review().outputs[0].mine && !finalized.review().outputs[0].change);
     let at_key_3 = Request {
         pq_keys: vec![3],
         ..payment()
     }
-    .review(&wallet(), None, REPLY_CAPACITY)
+    .review(&wallet(), REPLY_CAPACITY)
     .unwrap();
     assert!(at_key_3.review().outputs[1].mine && !at_key_3.review().outputs[1].change);
     assert_eq!(at_key_3.review().total_zat, 3_950_000);
@@ -266,7 +267,7 @@ fn marks_a_deposit_into_the_vault() {
         .unwrap()
         .public_key();
     let mut reviewed = request(include_bytes!("fixtures/ironwood_to_pq.pczt"), 0, false)
-        .review(&wallet(), None, REPLY_CAPACITY)
+        .review(&wallet(), REPLY_CAPACITY)
         .unwrap();
     let total = reviewed.review().total_zat;
     assert!(!reviewed.review().outputs[0].mine);
@@ -275,6 +276,52 @@ fn marks_a_deposit_into_the_vault() {
     reviewed.mark_vault(&Vault::new(Network::Test, &key).unwrap());
     assert!(reviewed.review().outputs[0].mine);
     assert_eq!(reviewed.review().total_zat, total);
+}
+
+/// `own_legacy_outputs.pczt` spends a legacy coin at `m/44'/1'/0'/0/3`. Each of its legacy
+/// outputs carries a derivation for the wallet's seed: to its keys at `m/44'/1'/0'/0/0` and
+/// `m/44'/1'/0'/1/5`, to another key that claims `m/44'/1'/0'/0/1`, and to the spent key.
+/// The account's keys confirm all but the third, which show as the user's. The internal key
+/// and the spent one are change and leave the amount. Nothing is marked when the device has
+/// no key for the network. The derivations don't change what the device signs.
+#[test]
+fn marks_legacy_outputs_to_the_account_keys() {
+    let payment = || Request {
+        legacy_keys: vec![LegacyKey {
+            internal: false,
+            index: 3,
+        }],
+        ..request(include_bytes!("fixtures/own_legacy_outputs.pczt"), 0, false)
+    };
+    let review = || payment().review(&wallet(), REPLY_CAPACITY).unwrap();
+    let marks = |reviewed: &Reviewed| {
+        let outputs = &reviewed.review().outputs;
+        outputs
+            .iter()
+            .map(|o| (o.mine, o.change))
+            .collect::<Vec<_>>()
+    };
+    let mut reviewed = review();
+    let total = reviewed.review().total_zat;
+    reviewed.mark_legacy_outputs(|scope, index| {
+        SeedKeys.public_key(&format!("m/44'/1'/0'/{scope}/{index}"))
+    });
+    assert_eq!(
+        marks(&reviewed),
+        [
+            (true, false),
+            (true, true),
+            (false, false),
+            (true, true),
+            (false, false)
+        ]
+    );
+    assert_eq!(reviewed.review().total_zat, total - 250_000);
+    let mut unconfirmed = review();
+    unconfirmed.mark_legacy_outputs(|_, _| None);
+    assert_eq!(marks(&unconfirmed), [(false, false); 5]);
+    assert_eq!(unconfirmed.review().total_zat, total);
+    sign(&payment(), REPLY_CAPACITY).unwrap();
 }
 
 /// The device signs a legacy coin through the firmware's keys beside a PQ coin, and
@@ -302,14 +349,14 @@ fn refuses_invalid_requests_and_another_seed() {
     let other_seed = [7; 32];
     let other_wallet = SeedFingerprint::from_seed(&other_seed).unwrap().to_bytes();
     assert!(matches!(
-        payment().review(&other_wallet, None, 16384),
+        payment().review(&other_wallet, 16384),
         Err(Error::Wallet)
     ));
     let reviewed = Request {
         seed_fingerprint: other_wallet,
         ..payment()
     }
-    .review(&other_wallet, None, 16384)
+    .review(&other_wallet, 16384)
     .unwrap();
     assert_eq!(
         reviewed.sign(&seed(), &mut SeedKeys, &mut rng()),
@@ -337,7 +384,7 @@ fn refuses_invalid_requests_and_another_seed() {
 fn refuses_a_payment_that_breaks_v7_rules() {
     let payment = request(include_bytes!("fixtures/no_outputs.pczt"), 0, true);
     assert!(matches!(
-        payment.review(&wallet(), None, 1 << 20),
+        payment.review(&wallet(), 1 << 20),
         Err(Error::Envelope)
     ));
 }
@@ -349,22 +396,12 @@ const MIGRATION: &[u8] = include_bytes!("fixtures/orchard_to_ironwood.pczt");
 const LEGACY_IRONWOOD: &[u8] = include_bytes!("fixtures/legacy_ironwood.pczt");
 
 /// Review both halves of the payment, then verify every shielded signature on the reply.
-/// Outputs to the account's viewing key for the payment's network show as the user's own,
-/// and change stays out of the total.
 #[test]
 fn signs_shielded_and_mixed_payments() {
-    use address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
+    use address::unified::{Address, Encoding, Receiver};
     use orchard::keys::{FullViewingKey, Scope, SpendingKey};
     let sk = SpendingKey::from_zip32_seed(&seed(), 1, 0u32.try_into().unwrap()).unwrap();
-    let fvk = FullViewingKey::from(&sk);
-    let own = fvk.address_at(0u32, Scope::External);
-    let ufvk = Ufvk::try_from_items(
-        Revision::R0,
-        vec![Uitem::Data(Fvk::Orchard(fvk.to_bytes()))],
-    )
-    .unwrap();
-    let mainnet = ufvk.encode(&NetworkType::Main);
-    let ufvk = ufvk.encode(&NetworkType::Test);
+    let own = FullViewingKey::from(&sk).address_at(0u32, Scope::External);
     for (payment, spent, fee, shielded, transparent) in [
         (request(IRONWOOD, 0, false), 700_000, 10_000, 690_000, 0),
         (request(MIGRATION, 0, false), 0, 20_000, 580_000, 0),
@@ -390,10 +427,7 @@ fn signs_shielded_and_mixed_payments() {
             0,
         ),
     ] {
-        let reviewed = payment
-            .clone()
-            .review(&wallet(), Some(&ufvk), REPLY_CAPACITY)
-            .unwrap();
+        let reviewed = payment.clone().review(&wallet(), REPLY_CAPACITY).unwrap();
         let review = reviewed.review();
         assert_eq!(review.fee_zat, fee);
         assert_eq!(review.ironwood.inputs.iter().sum::<u64>(), spent);
@@ -410,15 +444,15 @@ fn signs_shielded_and_mixed_payments() {
             if !payment.pq_keys.is_empty() {
                 assert!(address.contains_receiver(&Receiver::Orchard(own.to_raw_address_bytes())));
             }
-            assert_eq!((to.mine, to.change), (!payment.pq_keys.is_empty(), false));
         }
-        if payment.envelope == MIGRATION {
+        let orchard = if payment.envelope == MIGRATION {
             assert_eq!(review.orchard.inputs, [700_000]);
-            let change = &review.orchard.outputs[0];
-            assert_eq!(change.amount_zat, 100_000);
-            assert!(change.mine && change.change);
-        }
-        assert_eq!(review.total_zat, shielded + transparent);
+            assert_eq!(review.orchard.outputs[0].amount_zat, 100_000);
+            100_000
+        } else {
+            0
+        };
+        assert_eq!(review.total_zat, shielded + transparent + orchard);
         let reply = reviewed.sign(&seed(), &mut SeedKeys, &mut rng()).unwrap();
         let signed = parse(&reply);
         assert_eq!(signed.tx_modifiable(), 0);
@@ -453,14 +487,6 @@ fn signs_shielded_and_mixed_payments() {
             );
         }
     }
-    // Raw Orchard addresses don't name a network, so a Mainnet key of the same bytes marks
-    // nothing on a Testnet payment.
-    let reviewed = request(MIGRATION, 0, false)
-        .review(&wallet(), Some(&mainnet), REPLY_CAPACITY)
-        .unwrap();
-    let change = &reviewed.review().orchard.outputs[0];
-    assert!(!change.mine && !change.change);
-    assert_eq!(reviewed.review().total_zat, 680_000);
 }
 
 /// A migration signs the funded spend and a zero spend for Orchard change.
@@ -470,7 +496,7 @@ fn reserves_only_missing_action_signatures_and_checks_retries() {
     let mut payment = request(MIGRATION, 0, false);
     let bound = MIGRATION.len() + 2 * 64;
     assert!(matches!(
-        payment.clone().review(&wallet(), None, bound - 1),
+        payment.clone().review(&wallet(), bound - 1),
         Err(Error::Capacity)
     ));
     let reply = sign(&payment, bound).unwrap();
@@ -478,11 +504,11 @@ fn reserves_only_missing_action_signatures_and_checks_retries() {
     payment.envelope = reply.clone();
     let mut other_rng = ChaCha20Rng::seed_from_u64(1);
     assert_eq!(
-        payment
-            .clone()
-            .review(&wallet(), None, bound)
-            .unwrap()
-            .sign(&seed(), &mut SeedKeys, &mut other_rng),
+        payment.clone().review(&wallet(), bound).unwrap().sign(
+            &seed(),
+            &mut SeedKeys,
+            &mut other_rng
+        ),
         Ok(reply.clone())
     );
     let sig_at = reply
@@ -492,7 +518,7 @@ fn reserves_only_missing_action_signatures_and_checks_retries() {
         .unwrap();
     payment.envelope[sig_at + 1] ^= 1;
     assert!(matches!(
-        payment.review(&wallet(), None, bound),
+        payment.review(&wallet(), bound),
         Err(Error::Envelope)
     ));
 }
@@ -502,7 +528,7 @@ fn reserves_only_missing_action_signatures_and_checks_retries() {
 fn checks_the_shielded_account_without_a_derivation_hint() {
     let mut payment = request(IRONWOOD, 0, false);
     payment.account = 1;
-    let reviewed = payment.review(&wallet(), None, REPLY_CAPACITY).unwrap();
+    let reviewed = payment.review(&wallet(), REPLY_CAPACITY).unwrap();
     assert_eq!(
         reviewed.sign(&seed(), &mut SeedKeys, &mut rng()),
         Err(Error::Key)
@@ -532,7 +558,7 @@ fn refuses_sapling_and_value_removal() {
         .copy_from_slice(&postcard::to_allocvec(&(49_999u64, 1u64)).unwrap());
     for request in [sapling, burn] {
         assert!(matches!(
-            request.review(&wallet(), None, REPLY_CAPACITY),
+            request.review(&wallet(), REPLY_CAPACITY),
             Err(Error::Output)
         ));
     }
@@ -575,9 +601,7 @@ fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
         reply.clone(),
         TWO_COINS_FINAL.to_vec(),
     ] {
-        assert!(request_with(envelope)
-            .review(&wallet(), None, 1 << 20)
-            .is_ok());
+        assert!(request_with(envelope).review(&wallet(), 1 << 20).is_ok());
     }
 
     let first_only = with_signatures(&request.envelope, reply, |index| index == 0);
@@ -600,7 +624,7 @@ fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
     ] {
         assert_eq!(
             request_with(envelope)
-                .review(&wallet(), None, 1 << 20)
+                .review(&wallet(), 1 << 20)
                 .map(|_| ()),
             Err(refusal)
         );
@@ -662,7 +686,7 @@ fn reserves_the_exact_reply_size_for_unsigned_inputs() {
     for (envelope, reply) in &cases {
         let review = |capacity| {
             request_with(envelope.clone())
-                .review(&wallet(), None, capacity)
+                .review(&wallet(), capacity)
                 .map(|_| ())
         };
         assert_eq!(review(reply.len()), Ok(()));
@@ -686,12 +710,7 @@ fn reserves_an_upper_bound_for_legacy_signatures() {
     let bonsai = ParameterSet::Bonsai.public_key_bytes() + ParameterSet::Bonsai.signature_bytes();
     let bound = request.envelope.len() + bonsai + 112;
     assert!(reply.len() <= bound, "{} > {bound}", reply.len());
-    let review = |capacity| {
-        request
-            .clone()
-            .review(&wallet(), None, capacity)
-            .map(|_| ())
-    };
+    let review = |capacity| request.clone().review(&wallet(), capacity).map(|_| ());
     assert_eq!(review(bound), Ok(()));
     assert_eq!(review(bound - 1), Err(Error::Capacity));
 }
@@ -701,7 +720,7 @@ fn reserves_an_upper_bound_for_legacy_signatures() {
 fn reply_capacity_fits_eight_pq_coins() {
     let review = |envelope: &[u8], coins| {
         request(envelope, coins, false)
-            .review(&wallet(), None, REPLY_CAPACITY)
+            .review(&wallet(), REPLY_CAPACITY)
             .map(|_| ())
     };
     assert_eq!(
@@ -738,7 +757,7 @@ fn checks_every_input_before_the_first_signature() {
     for index in 0..2 {
         let request = request(&spend_op_true(TWO_COINS, index), 2, false);
         assert_eq!(
-            request.review(&wallet(), None, 1 << 20).map(|_| ()),
+            request.review(&wallet(), 1 << 20).map(|_| ()),
             Err(Error::Key)
         );
     }
@@ -750,7 +769,7 @@ fn checks_every_input_before_the_first_signature() {
         let mut keys = CountingKeys::default();
         let signed = Request::decode(&request.encode())
             .unwrap()
-            .review(&wallet(), None, 1 << 20)
+            .review(&wallet(), 1 << 20)
             .unwrap()
             .sign(&seed(), &mut keys, &mut rng());
         assert_eq!((signed, keys.signatures), (Err(Error::Key), 0));

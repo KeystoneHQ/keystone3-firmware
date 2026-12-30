@@ -50,6 +50,12 @@ lv_obj_t * lv_qrcode_create(lv_obj_t * parent, lv_coord_t size, lv_color_t dark_
 lv_res_t lv_qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_len);
 
 /**
+ * Like `lv_qrcode_update`, but always uses mask 2. Trying all eight masks takes most of the encode time,
+ * which animated codes can't afford.
+ */
+lv_res_t lv_qrcode_update_fixed_mask(lv_obj_t * qrcode, const void * data, uint32_t data_len);
+
+/**
  * DEPRECATED: Use normal lv_obj_del instead
  * Delete a QR code object
  * @param qrcode pointer to a QR code object

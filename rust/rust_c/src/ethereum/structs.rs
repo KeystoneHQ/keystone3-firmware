@@ -322,11 +322,25 @@ impl TryFrom<TypedData> for DisplayETHTypedData {
             }
         }
 
-        validate_c_char(&message.name)?;
-        validate_c_char(&message.version)?;
-        validate_c_char(&message.chain_id)?;
-        validate_c_char(&message.verifying_contract)?;
-        validate_c_char(&message.salt)?;
+        fn optional_field(value: Option<String>) -> Result<PtrString, RustCError> {
+            Ok(value
+                .map(try_convert_c_char)
+                .transpose()?
+                .unwrap_or(null_mut()))
+        }
+
+        for value in [
+            &message.name,
+            &message.version,
+            &message.chain_id,
+            &message.verifying_contract,
+            &message.salt,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            validate_c_char(value)?;
+        }
         validate_c_char(&message.primary_type)?;
         validate_c_char(&message.message)?;
         if let Some(from) = message.from.as_deref() {
@@ -337,11 +351,11 @@ impl TryFrom<TypedData> for DisplayETHTypedData {
         validate_c_char(&message.safe_tx_hash)?;
 
         Ok(Self {
-            name: to_ptr_string(message.name)?,
-            version: to_ptr_string(message.version)?,
-            chain_id: to_ptr_string(message.chain_id)?,
-            verifying_contract: to_ptr_string(message.verifying_contract)?,
-            salt: to_ptr_string(message.salt)?,
+            name: optional_field(message.name)?,
+            version: optional_field(message.version)?,
+            chain_id: optional_field(message.chain_id)?,
+            verifying_contract: optional_field(message.verifying_contract)?,
+            salt: optional_field(message.salt)?,
             primary_type: to_ptr_string(message.primary_type)?,
             message: to_ptr_string(message.message)?,
             from: match message.from {

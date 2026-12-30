@@ -77,3 +77,8 @@ lv_obj_t* GuiFullscreenModeGetCreatedObjectWhenVisible(void)
     }
     return NULL;
 }
+
+bool GuiFullscreenModeIsOpen(void)
+{
+    return fullscreen_container != NULL && !lv_obj_has_flag(fullscreen_container, LV_OBJ_FLAG_HIDDEN);
+}

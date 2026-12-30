@@ -16,7 +16,7 @@ use crate::common::structs::TransactionParseResult;
 use crate::common::types::{Ptr, PtrString, PtrT};
 use crate::common::utils::convert_c_char;
 use crate::{free_str_ptr, free_vec, impl_c_ptr, impl_c_ptrs, make_free_method};
-use app_sui::Intent;
+use app_sui::IotaIntent as Intent;
 use sui_transaction_types_core::{
     Argument, CallArg, Command, ProgrammableMoveCall, TransactionData, TransactionKind,
 };
@@ -351,6 +351,20 @@ mod tests {
             }
         }
 
+        unsafe fn preflight(&mut self) -> bool {
+            let mut fingerprint = [1, 2, 3, 4];
+            let check = super::super::iota_check_request(
+                &mut self.request as *mut _ as _,
+                fingerprint.as_mut_ptr(),
+                4,
+                self.keys.as_mut_ptr(),
+                self.keys.len() as u32,
+            );
+            let accepted = *check.cast::<u32>() == 0;
+            Box::from_raw(check).free();
+            accepted
+        }
+
         unsafe fn parse(&self) -> Result<DisplayIotaIntentData, app_sui::errors::SuiError> {
             super::super::parse_iota_request(&self.request, &self.keys)
         }
@@ -374,10 +388,178 @@ mod tests {
         .unwrap()
     }
 
+    fn bcs_transaction(sender: SuiAddress, gas_owner: SuiAddress) -> Vec<u8> {
+        use sui_transaction_types_core::{GasData, ProgrammableTransaction, TransactionExpiration};
+
+        let tx = TransactionData::new(
+            TransactionKind::ProgrammableTransaction(ProgrammableTransaction::empty()),
+            sender,
+            GasData {
+                payment: vec![],
+                owner: gas_owner,
+                price: 1,
+                budget: 1000,
+            },
+            TransactionExpiration::None,
+        );
+        bcs::to_bytes(&IntentMessage::new(SuiIntent::sui_transaction(), tx)).unwrap()
+    }
+
+    #[test]
+    fn transaction_preflight_review_and_signing_require_matching_sender_and_ur_address() {
+        let mut fixture = RequestFixture::new(Vec::new());
+        let device_bytes = hex::decode(&fixture.address[2..]).unwrap();
+        let device = SuiAddress::from_bytes(&device_bytes).unwrap();
+        let other = SuiAddress::new([0x42; 32]);
+
+        for (sender, gas_owner, addresses, accepted) in [
+            (device, device, Some(vec![device_bytes.clone()]), true),
+            (device, other, None, true),
+            (other, device, None, false),
+            (other, other, Some(vec![device_bytes]), false),
+            (device, device, Some(vec![other.as_slice().to_vec()]), false),
+        ] {
+            fixture
+                .request
+                .set_intent_message(bcs_transaction(sender, gas_owner));
+            fixture.request.set_addresses(addresses);
+            unsafe {
+                assert_eq!(fixture.preflight(), accepted, "scan preflight");
+                let review = fixture.parse();
+                assert_eq!(review.is_ok(), accepted);
+                if let Ok(display) = review {
+                    assert_eq!(recover_opt(display.sender).unwrap(), fixture.address);
+                    display.free();
+                }
+                let mut seed = [1u8; 32];
+                let result = Box::from_raw(super::super::iota_sign_intent(
+                    &mut fixture.request as *mut _ as _,
+                    seed.as_mut_ptr(),
+                    seed.len() as u32,
+                ));
+                assert_eq!(!result.data.is_null(), accepted);
+                assert_eq!(seed, [0; 32]);
+                result.free();
+            }
+        }
+    }
+
+    #[test]
+    fn preflight_requires_a_supported_iota_signing_path() {
+        use ur_registry::crypto_key_path::CryptoKeyPath;
+        use ur_registry::iota::iota_sign_hash_request::IotaSignHashRequest;
+
+        let mut fixture = RequestFixture::new(bcs_message(b"abc"));
+        fixture.request.set_addresses(None);
+        let path = "m/44'/4218'/9'/0'/0'".to_string();
+        fixture
+            .keys
+            .push(crate::common::structs::ExtendedPublicKey {
+                xpub: convert_c_char(hex::encode(
+                    crate::sui::get_public_key(&[1; 32], &path).unwrap(),
+                )),
+                path: convert_c_char(path),
+            });
+        let mut hash = IotaSignHashRequest::new(None, "ab".repeat(32), vec![], None, None);
+        let mut fingerprint = [1, 2, 3, 4];
+        for (path, accepted) in [
+            ("m/44'/4218'/0'/0'/0'", true),
+            ("m/44'/4218'/9'/0'/0'", true),
+            ("m/44'/784'/0'/0'/0'", false),
+            ("m/44'/4218'/10'/0'/0'", false),
+            ("m/44'/4218'/0'/1'/0'", false),
+            ("m/44'/4218'/0'/0'/1'", false),
+            ("m/44'/4218'/0'/0/0'", false),
+            ("m/44'/4218'/0'", false),
+        ] {
+            let path_item = CryptoKeyPath::from_path(path.to_string(), Some(fingerprint)).unwrap();
+            fixture
+                .request
+                .set_derivation_paths(vec![path_item.clone()]);
+            hash.set_derivation_paths(vec![path_item]);
+            unsafe {
+                for result in [
+                    super::super::iota_check_request(
+                        &mut fixture.request as *mut _ as _,
+                        fingerprint.as_mut_ptr(),
+                        4,
+                        fixture.keys.as_mut_ptr(),
+                        fixture.keys.len() as u32,
+                    ),
+                    super::super::iota_check_sign_hash_request(
+                        &mut hash as *mut _ as _,
+                        fingerprint.as_mut_ptr(),
+                        4,
+                        fixture.keys.as_mut_ptr(),
+                        fixture.keys.len() as u32,
+                    ),
+                ] {
+                    let ok = *result.cast::<u32>() == 0;
+                    Box::from_raw(result).free();
+                    assert_eq!(ok, accepted, "{path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hash_signing_checks_declared_address_against_seed_and_path() {
+        use ur_registry::crypto_key_path::CryptoKeyPath;
+        use ur_registry::iota::iota_sign_hash_request::IotaSignHashRequest;
+        let mut fixture = RequestFixture::new(Vec::new());
+        let mut request = IotaSignHashRequest::new(
+            None,
+            "ab".repeat(32),
+            fixture.request.get_derivation_paths(),
+            Some(vec![hex::decode(&fixture.address[2..]).unwrap()]),
+            None,
+        );
+        let review = unsafe {
+            Box::from_raw(super::super::iota_parse_sign_message_hash(
+                &mut request as *mut _ as _,
+                fixture.keys.as_mut_ptr(),
+                fixture.keys.len() as u32,
+            ))
+        };
+        let display = unsafe {
+            (&*(&*review as *const _ as *const ParseResponse<DisplayIotaSignMessageHash>)).data
+        };
+        assert!(!display.is_null());
+        for (path, seed_byte, declare_address, accepted) in [
+            ("m/44'/4218'/0'/0'/0'", 1, true, true),
+            ("m/44'/4218'/1'/0'/0'", 1, true, false),
+            ("m/44'/4218'/0'/0'/0'", 2, true, false),
+            ("m/44'/4218'/1'/0'/0'", 1, false, false),
+            ("m/44'/4218'/0'/0'/0'", 2, false, false),
+            ("m/44'/4218'/0'/0'/0'", 1, false, true),
+        ] {
+            request.set_addresses(
+                declare_address.then(|| vec![hex::decode(&fixture.address[2..]).unwrap()]),
+            );
+            request.set_derivation_paths(vec![
+                CryptoKeyPath::from_path(path.to_string(), None).unwrap()
+            ]);
+            let mut seed = [seed_byte; 32];
+            unsafe {
+                let result = Box::from_raw(super::super::iota_sign_hash(
+                    &mut request as *mut _ as _,
+                    seed.as_mut_ptr(),
+                    seed.len() as u32,
+                    display,
+                ));
+                assert_eq!(!result.data.is_null(), accepted);
+                assert_eq!(seed, [0; 32]);
+                result.free();
+            }
+        }
+        unsafe { review.free() };
+    }
+
     #[test]
     fn request_parser_rejects_raw_message_fallback() {
-        let fixture = RequestFixture::new(hex::decode("030000616263").unwrap());
+        let mut fixture = RequestFixture::new(hex::decode("030000616263").unwrap());
         unsafe {
+            assert!(!fixture.preflight(), "raw message reached review");
             let result = fixture.parse();
             if let Ok(display) = &result {
                 display.free();
@@ -389,16 +571,135 @@ mod tests {
         }
     }
 
+    #[repr(C)]
+    struct ParseResponse<T> {
+        data: *mut T,
+        error_code: u32,
+        error_message: PtrString,
+    }
+
+    #[test]
+    fn hash_check_review_and_signing_require_a_full_digest() {
+        use ur_registry::iota::iota_sign_hash_request::IotaSignHashRequest;
+
+        let mut fixture = RequestFixture::new(Vec::new());
+        let path_only =
+            hex::decode("a10381d90130a2018a182cf519107af500f500f500f5021a78230804").unwrap();
+        for (hash, accepted) in [
+            (None, false),
+            (Some(String::new()), false),
+            (Some(" ".repeat(64)), false),
+            (Some("ab".repeat(31)), false),
+            (Some("ab".repeat(33)), false),
+            (Some("zz".repeat(32)), false),
+            (Some("AB".repeat(32)), true),
+        ] {
+            let mut request = IotaSignHashRequest::try_from(path_only.clone()).unwrap();
+            if let Some(value) = &hash {
+                request.set_message_hash(value.clone());
+            }
+            let ptr = &mut request as *mut _ as _;
+            let mut fingerprint = [0x78, 0x23, 0x08, 0x04];
+            let mut seed = [1; 32];
+            unsafe {
+                let check = super::super::iota_check_sign_hash_request(
+                    ptr,
+                    fingerprint.as_mut_ptr(),
+                    4,
+                    fixture.keys.as_mut_ptr(),
+                    fixture.keys.len() as u32,
+                );
+                let check_passed = *check.cast::<u32>() == 0;
+                Box::from_raw(check).free();
+                assert_eq!(check_passed, accepted, "request check for {hash:?}");
+
+                let review = super::super::iota_parse_sign_message_hash(
+                    ptr,
+                    fixture.keys.as_mut_ptr(),
+                    fixture.keys.len() as u32,
+                );
+                let response = &*review.cast::<ParseResponse<DisplayIotaSignMessageHash>>();
+                assert_eq!(response.error_code == 0, accepted, "review for {hash:?}");
+                assert_eq!(!response.data.is_null(), accepted);
+                let signature = Box::from_raw(super::super::iota_sign_hash(
+                    ptr,
+                    seed.as_mut_ptr(),
+                    seed.len() as u32,
+                    response.data,
+                ));
+                assert_eq!(!signature.data.is_null(), accepted, "signing for {hash:?}");
+                assert_eq!(seed, [0; 32]);
+                signature.free();
+                Box::from_raw(review).free();
+            }
+        }
+    }
+
+    #[test]
+    fn hash_preflight_and_review_verify_the_address_of_the_requested_device_key() {
+        use ur_registry::iota::iota_sign_hash_request::IotaSignHashRequest;
+
+        let mut fixture = RequestFixture::new(Vec::new());
+        fixture.keys.insert(
+            0,
+            crate::common::structs::ExtendedPublicKey {
+                path: convert_c_char("M/44'/4218'/1'/0'/0'".to_string()),
+                xpub: convert_c_char("42".repeat(32)),
+            },
+        );
+        let mut request = IotaSignHashRequest::new(
+            None,
+            "ab".repeat(32),
+            fixture.request.get_derivation_paths(),
+            None,
+            None,
+        );
+        let matching_address = hex::decode(&fixture.address[2..]).unwrap();
+        for (addresses, key_count, success) in [
+            (None, 2, true),
+            (Some(vec![]), 2, true),
+            (Some(vec![matching_address]), 2, true),
+            (Some(vec![vec![0x11; 32]]), 2, false),
+            (None, 1, false),
+        ] {
+            request.set_addresses(addresses);
+            unsafe {
+                let mut fingerprint = [1, 2, 3, 4];
+                let check = super::super::iota_check_sign_hash_request(
+                    &mut request as *mut _ as _,
+                    fingerprint.as_mut_ptr(),
+                    4,
+                    fixture.keys.as_mut_ptr(),
+                    key_count,
+                );
+                assert_eq!(*check.cast::<u32>() == 0, success);
+                Box::from_raw(check).free();
+                let ptr = super::super::iota_parse_sign_message_hash(
+                    &mut request as *mut _ as _,
+                    fixture.keys.as_mut_ptr(),
+                    key_count,
+                );
+                let response = &*(ptr as *const ParseResponse<DisplayIotaSignMessageHash>);
+                if success {
+                    assert_eq!(response.error_code, 0);
+                    assert_eq!(
+                        recover_opt((*response.data).from_address).unwrap(),
+                        fixture.address
+                    );
+                } else {
+                    assert_ne!(response.error_code, 0);
+                    assert!(response.data.is_null());
+                }
+                Box::from_raw(ptr).free();
+            }
+        }
+    }
+
     #[test]
     fn parse_entry_passes_device_keys_and_returns_display_or_error() {
-        #[repr(C)]
-        struct ParseResponse {
-            data: *mut DisplayIotaIntentData,
-            error_code: u32,
-            error_message: PtrString,
-        }
         let mut fixture = RequestFixture::new(bcs_message(b"abc\0def"));
         unsafe {
+            assert!(fixture.preflight());
             for with_keys in [true, false] {
                 let (keys, len) = if with_keys {
                     (fixture.keys.as_mut_ptr(), fixture.keys.len() as u32)
@@ -407,7 +708,7 @@ mod tests {
                 };
                 let ptr =
                     super::super::iota_parse_intent(&mut fixture.request as *mut _ as _, keys, len);
-                let response = &*(ptr as *const ParseResponse);
+                let response = &*(ptr as *const ParseResponse<DisplayIotaIntentData>);
                 if with_keys {
                     assert_eq!(response.error_code, 0);
                     let display = &*response.data;
@@ -496,8 +797,12 @@ mod tests {
             "03000080",
             "030000610062",
         ] {
-            let fixture = RequestFixture::new(hex::decode(bytes).unwrap());
+            let mut fixture = RequestFixture::new(hex::decode(bytes).unwrap());
             unsafe {
+                assert!(
+                    !fixture.preflight(),
+                    "malformed intent reached review: {bytes}"
+                );
                 assert!(fixture.parse().is_err(), "accepted {bytes}");
             }
         }

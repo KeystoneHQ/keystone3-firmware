@@ -184,9 +184,12 @@ impl DashPsbt {
 
 pub(crate) fn parse(bytes: &[u8], context: &ParseContext) -> Result<ParsedTx> {
     let decoded = DashPsbt::decode(bytes)?;
-    let mut parsed = decoded
-        .wrapper
-        .parse_in_network(Some(context), Network::Dash, false)?;
+    let mut parsed = decoded.wrapper.parse_in_network(
+        Some(context),
+        Network::Dash,
+        false,
+        super::signatures::SignatureScheme::Bitcoin,
+    )?;
     parsed.overview.has_witness_only_inputs = false;
     Ok(parsed)
 }
@@ -205,10 +208,9 @@ pub(crate) fn sign_status(bytes: &[u8]) -> Result<PsbtSignStatus> {
     {
         return Err(invalid("missing DASH key origins"));
     }
-    Ok(PsbtSignStatus {
-        sign_status: decoded.wrapper.get_overall_sign_status(),
-        is_completed: decoded.wrapper.is_sign_completed(),
-    })
+    Ok(decoded
+        .wrapper
+        .verified_sign_status(super::signatures::SignatureScheme::Bitcoin))
 }
 pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Result<Vec<u8>> {
     let mut decoded = DashPsbt::decode(bytes)?;

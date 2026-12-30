@@ -94,6 +94,9 @@ typedef enum {
     ERR_AR_AUTH_REQUIRED,
     ERR_AR_DATA_INVALID,
     ERR_AR_STORAGE,
+    ERR_GD25_BUSY_TIMEOUT,
+    ERR_GD25_LOCK,
+    ERR_INVALID_PSBT_FILE,
     ERR_END,
 } Error_Code;
 

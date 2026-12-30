@@ -2782,6 +2782,80 @@ mod tests {
     }
 
     #[test]
+    fn transparent_recipient_without_key_path_stays_untagged() {
+        let sample = pczt::legacy_test_support::legacy_transparent_sample();
+        for seed in [sample.seed, [8u8; 32].into()] {
+            let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
+            let parsed =
+                parse_pczt_cypherpunk(&MainNetwork, &sample.bytes, &ufvk, &sample.seed_fingerprint)
+                    .unwrap();
+            let rows = parsed.get_transparent().unwrap();
+            let output = &rows.get_to()[0];
+            assert!(!output.get_is_mine());
+            assert!(!output.get_is_change());
+            assert_eq!(parsed.get_total_transfer_value(), "0.0099 ZEC");
+        }
+    }
+
+    #[test]
+    fn verified_external_recipient_is_mine_but_not_change() {
+        use zcash_vendor::{
+            pczt::roles::updater::Updater,
+            transparent::{
+                keys::{NonHardenedChildIndex, TransparentKeyScope},
+                pczt::Bip32Derivation,
+            },
+        };
+
+        let sample = pczt::legacy_test_support::legacy_transparent_sample();
+        let seed = [8u8; 32];
+        let fingerprint = calculate_seed_fingerprint(&seed).unwrap();
+        let text = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
+        let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, &text).unwrap();
+        let account = ufvk.p2pkh().unwrap();
+        let public_key = account
+            .derive_address_pubkey(
+                TransparentKeyScope::EXTERNAL,
+                NonHardenedChildIndex::from_index(0).unwrap(),
+            )
+            .unwrap()
+            .serialize();
+        for index in [0, 1] {
+            let mut path = pczt::legacy_test_support::legacy_transparent_path_for_account(0);
+            path[4] = index;
+            let origin = Bip32Derivation::parse(fingerprint, path).unwrap();
+            let tx = Updater::new(Pczt::parse(&sample.bytes).unwrap())
+                .update_transparent_with(|mut bundle| {
+                    bundle.update_output_with(0, |mut output| {
+                        output.set_bip32_derivation(public_key, origin);
+                        Ok(())
+                    })
+                })
+                .unwrap()
+                .finish();
+            let checked = pczt::check::check_pczt_transparent(
+                &MainNetwork,
+                &fingerprint,
+                zip32::AccountId::ZERO,
+                account,
+                &tx,
+                false,
+            );
+            if index != 0 {
+                assert!(checked.is_err());
+                continue;
+            }
+            checked.unwrap();
+            let parsed =
+                pczt::parse::parse_pczt_cypherpunk(&MainNetwork, &fingerprint, &ufvk, &tx).unwrap();
+            let output = &parsed.get_transparent().unwrap().get_to()[0];
+            assert!(output.get_is_mine());
+            assert!(!output.get_is_change());
+            assert_eq!(parsed.get_total_transfer_value(), "0.0099 ZEC");
+        }
+    }
+
+    #[test]
     fn test_check_pczt_accepts_owned_transparent_input() {
         let sample = pczt::legacy_test_support::legacy_transparent_sample();
         let ufvk = derive_ufvk(&MainNetwork, &sample.seed, "m/32'/133'/0'").unwrap();
@@ -3271,6 +3345,36 @@ mod tests {
             summary.get_ironwood().unwrap().get_to()[29].get_address(),
             "Migration #30 wallet Ironwood output"
         );
+    }
+
+    #[test]
+    fn reject_embedded_nul_memo_before_single_and_batch_review() {
+        use zcash_vendor::zcash_protocol::memo::MemoBytes;
+
+        let sample = pczt::test_support::sample_migration_pczt_with_output_memo(
+            MemoBytes::from_bytes(b"A\0B").unwrap(),
+        );
+        let params = &pczt::test_support::Nu6_3Network;
+        let single = check_pczt_cypherpunk(
+            params,
+            &sample.bytes,
+            &sample.ufvk_text,
+            &sample.seed_fingerprint,
+            0,
+        );
+        let batch = check_batch_pczt_with_display(
+            params,
+            &sample.bytes,
+            &BatchCheckContext::new(&sample.ufvk_text),
+            &sample.seed_fingerprint,
+            0,
+        );
+        for error in [single.err(), batch.err()] {
+            assert!(matches!(
+                error,
+                Some(ZcashError::InvalidPczt(msg)) if msg == "text memo contains a NUL byte"
+            ));
+        }
     }
 
     // A memo on the funded output forces fallback to the review that displays it.

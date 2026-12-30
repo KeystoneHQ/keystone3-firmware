@@ -59,7 +59,7 @@ impl TransferMessage {
         builder.store_u32(32, 0)?; // created_at
         builder.store_bit(self.state_init.is_some())?; // state_init?
         if let Some(state_init) = self.state_init.as_ref() {
-            builder.store_reference(state_init)?;
+            builder.store_bit(true)?.store_reference(state_init)?;
         }
         builder.store_bit(self.data.is_some())?; // data?
         if let Some(data) = self.data.as_ref() {

@@ -91,8 +91,6 @@ mod fixture_tests {
             "m/44'/501'/50'",
             "m/44'/501'/1000'/1'",
             "m/44'/501'/0'/0'/7'",
-            "m/44'/60'/0'",
-            "m/0'",
         ] {
             let signer = app_solana::get_public_key(&seed, &path.to_string()).unwrap();
             let mut raw = alloc::vec![1, 0, 1, 3];
@@ -139,6 +137,14 @@ mod fixture_tests {
                 request.set_sign_type(SignType::Message);
                 request.set_sign_data(b"custom path message".to_vec());
                 assert!(build_sign_result(ptr, &seed).is_ok(), "message {path}");
+                request.set_derivation_path(
+                    ur_registry::crypto_key_path::CryptoKeyPath::from_path(
+                        "m/44'/148'/0'".to_string(),
+                        Some(mfp),
+                    )
+                    .unwrap(),
+                );
+                assert!(build_sign_result(ptr, &seed).is_err());
                 request.set_sign_type(SignType::Transaction);
                 request.set_sign_data(transaction);
                 request.set_derivation_path(

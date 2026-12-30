@@ -66,8 +66,8 @@ void PrintSdCardInfo(void)
     printf("  ProductSN: %08X\n", (unsigned int)SDCardInfo.ProductSN);
     printf("  ManufacturingDate: %06X\n", SDCardInfo.ManufacturingDate);
     printf("  Class: %d\n", SDCardInfo.Class);
-    printf("  BlockSize: %u\n", SDCardInfo.BlockSize);
-    printf("  DeviceSize: %u MB\n", (unsigned int)SDCardInfo.DeviceSize);
+    printf("  BlockSize: %u\n", (unsigned int)BLOCK_SIZE);
+    printf("  DeviceSize: %u MiB\n", (unsigned int)(SDCardInfo.SectorCount / 2048));
     printf("  TransferRate: %d Kbps\n", (int)SDCardInfo.TransferRate);
 }
 
@@ -88,6 +88,7 @@ void GPIO_RemapConfiguration(void)
 
 bool SDCardSetup(void)
 {
+    SDCardInfo.SectorCount = 0;
     SYSCTRL_APBPeriphClockCmd(SYSCTRL_APBPeriph_SDIOM, ENABLE);
     SYSCTRL_APBPeriphResetCmd(SYSCTRL_APBPeriph_SDIOM, ENABLE);
     GPIO_RemapConfiguration();
@@ -95,7 +96,8 @@ bool SDCardSetup(void)
     SDIO_GlobalITCmd(ENABLE);
     SDIO_SetPowerState(SDIO_PowerState_ON);
 
-    SDIOClockConfig(400, false, true);
+    if (!SDIOClockConfig(400, false, true))
+        return false;
 
     SDIO->INTMASK = 0;
 
@@ -121,16 +123,31 @@ bool SDCardSetup(void)
     if (!SDIOExecuteCommand(SD_CMD_SEND_CSD, SDCardInfo.RCA << 16, SDIOResponseR2, SDCardInfo.CSD))
         return false;
 
-    static uint8_t  rateValues[] = {0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80};
-    static uint16_t rateUnits[]  = {10, 100, 1000, 10000};
+    static const uint8_t rateValues[] = {0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80};
+    static const uint16_t rateUnits[] = {10, 100, 1000, 10000};
+    uint8_t unit = SDCardInfo.MaxDataRate & 7U;
+    uint8_t value = rateValues[(SDCardInfo.MaxDataRate >> 3) & 15U];
+    if (unit >= sizeof(rateUnits) / sizeof(rateUnits[0]) || value == 0 || !SDCardInfo.CardCommandClasses) {
+        printf("SDCard invalid CSD speed or command classes\n");
+        return false;
+    }
+    SDCardInfo.Class = 31 - __CLZ(SDCardInfo.CardCommandClasses);
+    SDCardInfo.TransferRate = value * rateUnits[unit];
 
-    SDCardInfo.Class     = 31 - __CLZ(SDCardInfo.CardCommandClasses);
-    SDCardInfo.BlockSize = BIT(SDCardInfo.MaxReadLength);
-
-    SDCardInfo.TransferRate = rateValues[(SDCardInfo.MaxDataRate >> 3) & 0xF] * rateUnits[SDCardInfo.MaxDataRate & 0x7];
-
-    SDCardInfo.DeviceSize = SDCardInfo.CSDStruct ? ((SDCardInfo.V2.DeviceSize + 1) >> 1)
-                            : ((SDCardInfo.V1.DeviceSize + 1) << (SDCardInfo.V1.DeviceSizeMultiplier + SDCardInfo.MaxReadLength - 8));
+    uint64_t sectorCount;
+    if (SDCardInfo.CSDStruct == 1 && SDCardInfo.Capacity == SDCardCapacityHigh) {
+        sectorCount = ((uint64_t)SDCardInfo.V2.DeviceSize + 1) * 1024;
+    } else if (SDCardInfo.CSDStruct == 0 && SDCardInfo.Capacity == SDCardCapacityStandard &&
+               SDCardInfo.MaxReadLength >= 9 && SDCardInfo.MaxReadLength <= 11) {
+        uint64_t blocks = (uint64_t)(SDCardInfo.V1.DeviceSize + 1) << (SDCardInfo.V1.DeviceSizeMultiplier + 2);
+        sectorCount = blocks << (SDCardInfo.MaxReadLength - 9);
+        if (sectorCount > (uint64_t)UINT32_MAX / BLOCK_SIZE + 1) {
+            return false;
+        }
+    } else {
+        printf("SDCard unsupported CSD geometry\n");
+        return false;
+    }
 
     // CMD7: Select Card
     if (!SDIOExecuteCommand(SD_CMD_SEL_DESEL_CARD, SDCardInfo.RCA << 16, SDIOResponseR1b, NULL))
@@ -139,8 +156,10 @@ bool SDCardSetup(void)
     if (!SDCardSetBusWidth(4))
         return false;
 
-    SDIOClockConfig(SDCardInfo.TransferRate, true, true);
+    if (!SDIOClockConfig(SDCardInfo.TransferRate, true, true))
+        return false;
 
+    SDCardInfo.SectorCount = sectorCount;
     printf("%s SDCard Setup Done!\n\n", SDCardInfo.Capacity < SDCardCapacityHigh ? "SDSC" : "SDHC");
     PrintSdCardInfo();
 
@@ -176,25 +195,27 @@ bool SDCardSetBlockCount(uint32_t blockCount)
     return SDIOExecuteCommand(SD_CMD_SET_BLOCK_COUNT, blockCount, SDIOResponseR1, NULL);
 }
 
-bool SDCardTransferBlock(bool isWrite, uint32_t address, uint8_t* buffer, uint32_t blockCount)
+bool SDCardTransferBlock(bool isWrite, uint32_t sector, uint8_t* buffer, uint32_t blockCount)
 {
-    uint32_t addressUnit = 512;
-    if (SDCardInfo.Capacity > SDCardCapacityStandard) {
-        address /= 512;
-        addressUnit = 1;
-        osDelay(1);
-    }
-
-    if (SDCardInfo.Capacity <= SDCardCapacityStandard && !SDCardSetBlockLength(512))
+    if (blockCount == 0 || (uint64_t)sector + blockCount > SDCardInfo.SectorCount) {
         return false;
+    }
+    uint32_t addressUnit = 1;
+    if (SDCardInfo.Capacity > SDCardCapacityStandard) {
+        osDelay(1);
+    } else {
+        if (!SDCardSetBlockLength(BLOCK_SIZE))
+            return false;
+        addressUnit = BLOCK_SIZE;
+    }
 
     //    if (!SDCardSetBlockCount(blockCount))
     //        return false;
 
     uint8_t commandIndex = (isWrite ? SD_CMD_WRITE_SINGLE_BLOCK : SD_CMD_READ_SINGLE_BLOCK);
 
-    for (int i = 0; i < blockCount; i++) {
-        if (!SDIOTransferBlock(commandIndex, address + i * addressUnit, isWrite, buffer + i * 512, 512, 1))
+    for (uint32_t i = 0; i < blockCount; i++) {
+        if (!SDIOTransferBlock(commandIndex, (sector + i) * addressUnit, isWrite, buffer + i * BLOCK_SIZE, BLOCK_SIZE, 1))
             return false;
     }
 
@@ -211,10 +232,10 @@ SD_Error SD_Init(void)
     return 0;
 }
 
-SD_Error SD_ReadBlock(uint8_t* readbuff, uint32_t ReadAddr, uint16_t BlockSize)
+SD_Error SD_ReadBlock(uint8_t* readbuff, uint32_t sector, uint16_t BlockSize)
 {
-    if (!SDCardTransferBlock(false, ReadAddr, readbuff, 1)) {
-        printf("SDCard read failed!\n");
+    if (!SDCardTransferBlock(false, sector, readbuff, 1)) {
+        printf("SDCard read failed: sector=%u\n", (unsigned int)sector);
         return 1;
     }
     return 0;
@@ -233,10 +254,10 @@ SD_Error SD_WaitWriteOperation(void)
     return errorstatus;
 }
 
-SD_Error SD_WriteBlock(uint8_t* writebuff, uint32_t WriteAddr, uint16_t BlockSize)
+SD_Error SD_WriteBlock(uint8_t* writebuff, uint32_t sector, uint16_t BlockSize)
 {
-    if (!SDCardTransferBlock(true, WriteAddr, writebuff, 1)) {
-        printf("SDCard write failed!\n");
+    if (!SDCardTransferBlock(true, sector, writebuff, 1)) {
+        printf("SDCard write failed: sector=%u\n", (unsigned int)sector);
         return 1;
     }
     return 0;
@@ -258,10 +279,10 @@ void SdCardIntHandler(void)
 
 uint32_t SdCardGetSectorSize(void)
 {
-    return SDCardInfo.BlockSize;
+    return BLOCK_SIZE;
 }
 
-uint32_t SdCardGetSectorCount(void)
+uint64_t SdCardGetSectorCount(void)
 {
-    return (uint64_t)SDCardInfo.DeviceSize * 1024 * 1024 / SDCardInfo.BlockSize;
+    return SDCardInfo.SectorCount;
 }

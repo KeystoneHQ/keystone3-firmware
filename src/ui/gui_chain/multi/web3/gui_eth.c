@@ -11,6 +11,7 @@
 #include "assert.h"
 #include "math.h"
 #include "stdio.h"
+#include <stdlib.h>
 #include "string.h"
 #include "drv_mpu.h"
 #include "device_setting.h"
@@ -24,16 +25,16 @@
 
 static void decodeEthContractData(void *parseResult);
 static bool GetEthErc20ContractData(void *parseResult);
-static lv_obj_t *CreateEthOverviewValueView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView);
-static uint16_t CreateEthOverviewValueRow(lv_obj_t *container, const char *title, const char *value, uint16_t y);
+static lv_obj_t *CreateEthTransferCard(lv_obj_t *parent, lv_obj_t *lastView, const char *title,
+                                       const char *amount, const char *recipient);
+static void AddEthAddressAnnotation(lv_obj_t *card, const lv_img_dsc_t *image, const char *text, lv_color_t color);
 static lv_obj_t *CreateEthOverviewNetworkView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView);
 static lv_obj_t *CreateEthReplayProtectionWarning(lv_obj_t *parent, lv_obj_t *lastView);
-static lv_obj_t *CreateEthAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView, bool details);
+static lv_obj_t *CreateEthDetailsAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView);
 static lv_obj_t *CreateEthDetailsFeeView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView);
 static lv_obj_t *CreateEthDetailsContractViews(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView);
 static lv_obj_t *CreateEthDetailsRawDataButton(lv_obj_t *parent, lv_obj_t *lastView);
 static void GetEthValue(void *indata, void *param, uint32_t maxLen);
-static void GetEthValueTitle(void *indata, void *param, uint32_t maxLen);
 static void GetEthTxFee(void *indata, void *param, uint32_t maxLen);
 static void GetEthNetWork(void *indata, void *param, uint32_t maxLen);
 static void GetEthMaxFee(void *indata, void *param, uint32_t maxLen);
@@ -41,7 +42,6 @@ static void GetEthMaxPriority(void *indata, void *param, uint32_t maxLen);
 static void GetEthMaxFeePrice(void *indata, void *param, uint32_t maxLen);
 static void GetEthMaxPriorityFeePrice(void *indata, void *param, uint32_t maxLen);
 static void GetEthGetFromAddress(void *indata, void *param, uint32_t maxLen);
-static void GetEthGetToAddress(void *indata, void *param, uint32_t maxLen);
 static void GetEthGetDetailPageToAddress(void *indata, void *param, uint32_t maxLen);
 static void GetEthToFromSize(uint16_t *width, uint16_t *height, void *param);
 static void GetEthTransactionData(void *indata, void *param, uint32_t maxLen);
@@ -311,8 +311,7 @@ const static EvmNetwork_t NETWORKS[] = {
     {196, "X Layer", "OKB"},
 };
 
-const static Erc20Contract_t ERC20_CONTRACTS[] = {
-    // ETH
+static const Erc20Contract_t ETH_TOKENS[] = {
     {"USDC", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 6},
     {"USDT", "0xdac17f958d2ee523a2206206994597c13d831ec7", 6},
     {"DAI", "0x6b175474e89094c44da98b954eedeac495271d0f", 18},
@@ -415,7 +414,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"GLM", "0x7DD9c5Cba05E151C895FDe1CF355C9A1D5DA6429", 18},
     {"BAND", "0xba11d00c5f74255f56a5e366f4f77f5a186d7f55", 18},
     {"TGT", "0x108a850856Db3f85d0269a2693D896B394C80325", 18},
-    // BSC
+};
+
+static const Erc20Contract_t BSC_TOKENS[] = {
     {"CAKE", "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82", 18},
     {"BUSD", "0xe9e7CEA3DedcA5984780Bafc599bD69ADd087D56", 18},
     {"SAFEMOON", "0x42981d0bfbAf196529376EE702F2a9Eb9092fcB5", 9},
@@ -473,7 +474,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"TURBO", "0xA35923162C49cF95e6BF26623385eb431ad920D3", 18},
     {"USD1", "0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d", 18},
     {"ASTER", "0x000Ae314E2A2172a039B26378814C252734f556A", 18},
-    // Polygon
+};
+
+static const Erc20Contract_t POLYGON_TOKENS[] = {
     {"USDT", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f", 6},
     {"USDC", "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6},
     {"BUSD", "0xdab529f40e671a1d4bf91361c21bf9f0c9712ab7", 18},
@@ -575,7 +578,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     // {"ZEND", "0x00585c32b625999e6e5e78645ff8df7a9001cf5cf3eb6b80ccdd16cb64bd3a34", 18},
     // {"SPEPE", "0x01e0eee22c684fdf32babdd65e6bcca62a8ce2c23c8d5e68f3989595d26e1b4a", 18},
     // {"SPEPE", "0x06f15ec4b6ff0b7f7a216c4b2ccdefc96cbf114d6242292ca82971592f62273b", 18}
-    // Arb
+};
+
+static const Erc20Contract_t ARBITRUM_TOKENS[] = {
     {"USDT", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", 6},
     {"USDC.e", "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8", 6},
     {"USDC", "0xaf88d065e77c8cc2239327c5edb3a432268e5831", 6},
@@ -627,7 +632,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"LON", "0x55678cd083fcdc2947a0df635c93c838c89454a3", 18},
     {"GNS", "0x18c11FD286C5EC11c3b683Caa813B77f5163A122", 18},
     {"TGT", "0x429fEd88f10285E61b12BDF00848315fbDfCC341", 18},
-    //Optimism
+};
+
+static const Erc20Contract_t OPTIMISM_TOKENS[] = {
     {"USDT", "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58", 6},
     {"USDC", "0x0b2c639c533813f4aa9d7837caf62653d097ff85", 6},
     {"USDC.e", "0x7f5c764cbc14f9669b88837ca1490cca17c31607", 6},
@@ -640,7 +647,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"WLD", "0xdc6ff44d5d932cbd77b52e5612ba0529dc6226f1", 18},
     {"W", "0xb0ffa8000886e57f86dd5264b9582b2ad87b2b91", 18},
     {"PENDLE", "0xbc7b1ff1c6989f006a1185318ed4e7b5796e66e1", 18},
-    //zkSync Era
+};
+
+static const Erc20Contract_t ZKSYNC_TOKENS[] = {
     {"USDC", "0x1d17CBcF0D6D143135aE902365D2E5e2A16538D4", 6},
     {"USDC.e", "0x3355df6D4c9C3035724Fd0e3914dE96A5a83aaf4", 6},
     {"USDT", "0x493257fD37EDB34451f62EDf8D2a0C418852bA4C", 6},
@@ -648,7 +657,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"BNB", "0x96e4069B746bD88Db76eE126acfDA537DdcEe6FF", 18},
     {"TON", "0x4E14EC08875c88f9B0Cf2A075F481EDa0143d1f0", 9},
     {"DAI", "0x4B9eb6c0b6ea15176BBF62841C6B2A8a398cb656", 18},
-    //AVAX C-chain
+};
+
+static const Erc20Contract_t AVALANCHE_TOKENS[] = {
     {"USDT", "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", 6},
     {"USDT.e", "0xc7198437980c041c805A1EDcbA50c1Ce5db95118", 6},
     {"USDC", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6},
@@ -659,7 +670,9 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"JOE", "0x6e84a6216eA6dACC71eE8E6b0a5B7322EEbC0fDd", 18},
     {"WETH.e", "0x49D5c2BdFfac6CE2BFdB6640F4F80f226bc10bAB", 18},
 
-    // X Layer
+};
+
+static const Erc20Contract_t X_LAYER_TOKENS[] = {
     {"WOKB", "0xe538905cf8410324e03A5A23C1c177a474D59b2b", 18},
     {"WETH", "0x5A77f1443D16ee5761d310e38b62f77f726bC71c", 18},
     {"USDT", "0x1E4a5963aBFD975d8c9021ce480b42188849D41d", 6},
@@ -671,6 +684,22 @@ const static Erc20Contract_t ERC20_CONTRACTS[] = {
     {"xBTC", "0xb7C00000bcDEeF966b20B3D884B98E64d2b06b4f", 8},
     {"USDG", "0x4ae46a509F6b1D9056937BA4500cb143933D2dc8", 6}
 };
+
+static const struct {
+    uint64_t chainId;
+    const Erc20Contract_t *tokens;
+    size_t count;
+} ERC20_REGISTRIES[] = {
+    {1, ETH_TOKENS, NUMBER_OF_ARRAYS(ETH_TOKENS)},
+    {56, BSC_TOKENS, NUMBER_OF_ARRAYS(BSC_TOKENS)},
+    {137, POLYGON_TOKENS, NUMBER_OF_ARRAYS(POLYGON_TOKENS)},
+    {42161, ARBITRUM_TOKENS, NUMBER_OF_ARRAYS(ARBITRUM_TOKENS)},
+    {10, OPTIMISM_TOKENS, NUMBER_OF_ARRAYS(OPTIMISM_TOKENS)},
+    {324, ZKSYNC_TOKENS, NUMBER_OF_ARRAYS(ZKSYNC_TOKENS)},
+    {43114, AVALANCHE_TOKENS, NUMBER_OF_ARRAYS(AVALANCHE_TOKENS)},
+    {196, X_LAYER_TOKENS, NUMBER_OF_ARRAYS(X_LAYER_TOKENS)},
+};
+
 #include "abi_ethereum.h"
 #include "gui_constants.h"
 extern const ABIItem_t ethereum_abi_map[];
@@ -761,23 +790,33 @@ static bool isErc20Transfer(void *param)
     return contract != NULL && contract->error_code == 0 && contract->data != NULL;
 }
 
-static const char *GetErc20TransferSymbol(DisplayETH *eth)
+static const Erc20Contract_t *FindTokenInRegistry(size_t index, const char *address)
 {
-    if (eth->detail->to != NULL) {
-        for (size_t i = 0; i < NUMBER_OF_ARRAYS(ERC20_CONTRACTS); i++) {
-            if (strcasecmp(ERC20_CONTRACTS[i].contract_address, eth->detail->to) == 0) {
-                return ERC20_CONTRACTS[i].symbol;
+    for (size_t i = 0; i < ERC20_REGISTRIES[index].count; i++) {
+        const Erc20Contract_t *token = &ERC20_REGISTRIES[index].tokens[i];
+        if (strcasecmp(token->contract_address, address) == 0) {
+            return token;
+        }
+    }
+    return NULL;
+}
+
+static const Erc20Contract_t *FindTransactionToken(const DisplayETH *eth)
+{
+    if (eth->replay_protected && eth->detail->to != NULL) {
+        for (size_t i = 0; i < NUMBER_OF_ARRAYS(ERC20_REGISTRIES); i++) {
+            if (ERC20_REGISTRIES[i].chainId == eth->chain_id) {
+                return FindTokenInRegistry(i, eth->detail->to);
             }
         }
     }
-    return "Token";
+    return NULL;
 }
 
-static void GetErc20TransferValue(DisplayETH *eth, char *value, size_t valueSize)
+static void GetErc20TransferValue(const Erc20Contract_t *token, char *value, size_t valueSize)
 {
-    TransactionParseResult_EthParsedErc20Transaction *contract =
-        (TransactionParseResult_EthParsedErc20Transaction *)g_erc20ContractData;
-    snprintf_s(value, valueSize, "%s %s", contract->data->value, GetErc20TransferSymbol(eth));
+    TransactionParseResult_EthParsedErc20Transaction *contract = g_erc20ContractData;
+    snprintf_s(value, valueSize, "%s %s", contract->data->value, token ? token->symbol : "Token");
 }
 
 UREncodeResult *GuiGetEthSignQrCodeData(void)
@@ -903,16 +942,6 @@ void *GuiGetEthTypeData(void)
     return g_parseResult;
 }
 
-void GetEthTypedDataDomianName(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->name != NULL) {
-        strcpy_s((char *)indata, maxLen, message->name);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
 void _colorfulHash(char *hash, char *indata, uint32_t maxLen)
 {
     size_t len = strlen(hash);
@@ -929,6 +958,46 @@ void _colorfulHash(char *hash, char *indata, uint32_t maxLen)
         strcpy_s((char *)indata, maxLen, hash);
     }
 
+}
+
+static void AddEthDomainField(lv_obj_t *card, const char *title, const char *value)
+{
+    if (value == NULL) {
+        return;
+    }
+    lv_obj_t *label = GuiCreateIllustrateLabel(card, title);
+    lv_obj_set_style_text_opa(label, LV_OPA_64, LV_PART_MAIN);
+    label = GuiCreateIllustrateLabel(card, value);
+    lv_obj_set_width(label, 360);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+}
+
+void GuiEthTypedDataDomain(lv_obj_t *card, void *param)
+{
+    DisplayETHTypedData *data = param;
+    lv_obj_set_size(card, 408, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, 8, LV_PART_MAIN);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    AddEthDomainField(card, _("DomainName"), data->name);
+    if (GetEthTypeDataHashExist(NULL, param)) {
+        AddEthDomainField(card, _("Signer"), data->from);
+    }
+    AddEthDomainField(card, _("Version"), data->version);
+    if (data->chain_id != NULL) {
+        EvmNetwork_t network = FindEvmNetwork(strtoull(data->chain_id, NULL, 10));
+        if (network.chainId != 0) {
+            char chain[128];
+            snprintf_s(chain, sizeof(chain), "%s (%s)", data->chain_id, network.name);
+            AddEthDomainField(card, _("chainId"), chain);
+        } else {
+            AddEthDomainField(card, _("chainId"), data->chain_id);
+        }
+    }
+    AddEthDomainField(card, _("VerifyingContract"), data->verifying_contract);
+    AddEthDomainField(card, "Salt", data->salt);
+    AddEthDomainField(card, _("PrimaryType"), data->primary_type);
 }
 
 void GetEthTypedDataDomainHash(void *indata, void *param, uint32_t maxLen)
@@ -959,18 +1028,6 @@ bool GetEthTypeDataHashExist(void *indata, void *param)
     return false;
 }
 
-bool GetEthTypeDataChainExist(void *indata, void *param)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    return message->chain_id != NULL;
-}
-
-bool GetEthTypeDataVersionExist(void *indata, void *param)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    return message->version != NULL;
-}
-
 void GetEthTypedDataMessageHash(void *indata, void *param, uint32_t maxLen)
 {
     DisplayETHTypedData *message = (DisplayETHTypedData *)param;
@@ -996,56 +1053,6 @@ void GetEthTypedDataSafeTxHash(void *indata, void *param, uint32_t maxLen)
     if (message->safe_tx_hash != NULL) {
         char *hash = message->safe_tx_hash;
         _colorfulHash(hash, (char *)indata, maxLen);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
-void GetEthTypedDataDomianVersion(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->version != NULL) {
-        snprintf_s((char *)indata, maxLen, "v%s", message->version);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
-void GetEthTypedDataDomianChainId(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->chain_id != NULL) {
-        snprintf_s((char *)indata, maxLen, "%s (%s)", message->chain_id, FindEvmNetwork(atoi(message->chain_id)).name);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
-void GetEthTypedDataDomianVerifyContract(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->verifying_contract != NULL) {
-        strcpy_s((char *)indata, maxLen, message->verifying_contract);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
-void GetEthTypedDataDomianSalt(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->salt != NULL) {
-        strcpy_s((char *)indata, maxLen, message->salt);
-    } else {
-        strcpy_s((char *)indata, maxLen, "");
-    }
-}
-
-void GetEthTypedDataPrimayType(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    if (message->primary_type != NULL) {
-        strcpy_s((char *)indata, maxLen, message->primary_type);
     } else {
         strcpy_s((char *)indata, maxLen, "");
     }
@@ -1245,6 +1252,26 @@ PtrT_TransactionCheckResult GuiGetEthCheckResult(void)
     return eth_check(data, mfp, sizeof(mfp));
 }
 
+PtrT_TransactionCheckResult GuiGetEthTypedDataCheckResult(void)
+{
+    TransactionCheckResult *check = GuiGetEthCheckResult();
+    if (check == NULL || check->error_code != 0) {
+        return check;
+    }
+
+    void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
+    PtrT_TransactionParseResult_DisplayETHTypedData parsed = eth_parse_typed_data(data, "");
+    if (parsed == NULL) {
+        free_TransactionCheckResult(check);
+        return NULL;
+    }
+    check->error_code = parsed->error_code;
+    check->error_message = parsed->error_message;
+    parsed->error_message = NULL;
+    free_TransactionParseResult_DisplayETHTypedData(parsed);
+    return check;
+}
+
 void GuiEthTxOverview(lv_obj_t *parent, void *totalData)
 {
     DisplayETH *eth = (DisplayETH *)totalData;
@@ -1264,9 +1291,37 @@ void GuiEthTxOverview(lv_obj_t *parent, void *totalData)
         }
         lastView = notice;
     }
-    lastView = CreateEthOverviewValueView(parent, eth, lastView);
+    char value[96] = {0};
+    bool tokenTransfer = isErc20Transfer(eth);
+    const Erc20Contract_t *knownToken = tokenTransfer ? FindTransactionToken(eth) : NULL;
+    if (tokenTransfer) {
+        TransactionParseResult_EthParsedErc20Transaction *token = g_erc20ContractData;
+        GetErc20TransferValue(knownToken, value, sizeof(value));
+        lastView = CreateEthTransferCard(parent, lastView, _("Token Transfer"), value, token->data->to);
+    }
+    if (!tokenTransfer || strcmp(eth->overview->value, "0") != 0) {
+        const char *title = eth->detail->input[0] ? _("Native Transfer") : _("Value");
+        GetEthValue(value, eth, sizeof(value));
+        lastView = CreateEthTransferCard(parent, lastView, title, value, eth->overview->to);
+        if (g_toEnsExist) {
+            AddEthAddressAnnotation(lastView, &imgEns, g_toEthEnsName, lv_color_hex(0x1BE0C6));
+        }
+        if (tokenTransfer) {
+            char contractName[96] = {0};
+            GetEthContractName(contractName, eth, sizeof(contractName));
+            AddEthAddressAnnotation(lastView, &imgContract, contractName, lv_color_hex(0xA485FF));
+        }
+    }
     lastView = CreateEthOverviewNetworkView(parent, eth, lastView);
-    lastView = CreateEthAddressView(parent, eth, lastView, false);
+    if (eth->overview->from != NULL) {
+        lastView = CreateTransactionItemViewWithWidth(parent, _("From"), eth->overview->from,
+                                                      lastView, ETH_COMPONENT_WIDTH);
+        if (g_fromEnsExist) {
+            AddEthAddressAnnotation(lastView, &imgEns, g_fromEthEnsName, lv_color_hex(0x1BE0C6));
+        }
+    }
+    GetEthTxFee(value, eth, sizeof(value));
+    CreateTransactionItemViewWithWidth(parent, _("Max Txn Fee"), value, lastView, ETH_COMPONENT_WIDTH);
     lv_obj_update_layout(parent);
 }
 
@@ -1301,72 +1356,36 @@ void GuiEthTxDetails(lv_obj_t *parent, void *totalData)
 
     lastView = CreateTransactionItemViewWithWidth(
                    parent, _("nonce"), eth->detail->nonce, lastView, ETH_COMPONENT_WIDTH);
-    lastView = CreateEthAddressView(parent, eth, lastView, true);
+    lastView = CreateEthDetailsAddressView(parent, eth, lastView);
     lastView = CreateEthDetailsContractViews(parent, eth, lastView);
     lv_obj_update_layout(parent);
 }
 
-static lv_obj_t *CreateEthOverviewValueView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView)
+static lv_obj_t *CreateEthTransferCard(lv_obj_t *parent, lv_obj_t *lastView, const char *title,
+                                       const char *amount, const char *recipient)
 {
-    bool erc20Transfer = isErc20Transfer(eth);
-    char title[32] = {0};
-    char value[96] = {0};
-    if (erc20Transfer) {
-        strcpy_s(title, sizeof(title), _("Value"));
-        GetErc20TransferValue(eth, value, sizeof(value));
-    } else {
-        GetEthValueTitle(title, eth, sizeof(title));
-        GetEthValue(value, eth, sizeof(value));
+    lv_obj_t *card = CreateTransactionOverviewCardWithValueColor(parent, title, amount, _("To"),
+                                                                recipient, ETH_COMPONENT_WIDTH, WHITE_COLOR);
+    if (lastView != NULL) {
+        lv_obj_align_to(card, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 16);
     }
-
-    lv_obj_t *container = CreateRelativeTransactionContentContainer(
-                              parent, ETH_COMPONENT_WIDTH, 144, lastView);
-    lv_obj_t *label = GuiCreateIllustrateLabel(container, title);
-    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, 16);
-    lv_obj_set_style_text_opa(label, LV_OPA_64, LV_PART_MAIN);
-
-    label = GuiCreateLabelWithFont(container, value, GetOverviewAmountFont(value));
-    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, 50);
-    lv_obj_set_width(label, ETH_COMPONENT_CONTENT_WIDTH);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_color(label, ORANGE_COLOR, LV_PART_MAIN);
-    lv_obj_update_layout(label);
-
-    uint16_t nextY = 50 + lv_obj_get_height(label) + 18;
-    if (erc20Transfer) {
-        GetEthValue(value, eth, sizeof(value));
-        nextY = CreateEthOverviewValueRow(container, _("Native Transfer"), value, nextY);
-    }
-
-    GetEthTxFee(value, eth, sizeof(value));
-    nextY = CreateEthOverviewValueRow(container, _("Max Txn Fee"), value, nextY);
-    lv_obj_set_height(container, nextY + 8);
-    lv_obj_update_layout(container);
-    return container;
+    return card;
 }
 
-static uint16_t CreateEthOverviewValueRow(lv_obj_t *container, const char *title, const char *value, uint16_t y)
+static void AddEthAddressAnnotation(lv_obj_t *card, const lv_img_dsc_t *image, const char *text, lv_color_t color)
 {
-    lv_obj_t *titleLabel = GuiCreateIllustrateLabel(container, title);
-    lv_obj_align(titleLabel, LV_ALIGN_TOP_LEFT, 24, y);
-    lv_obj_set_style_text_opa(titleLabel, LV_OPA_64, LV_PART_MAIN);
-    lv_obj_update_layout(titleLabel);
-
-    lv_obj_t *valueLabel = GuiCreateIllustrateLabel(container, value);
-    lv_obj_update_layout(valueLabel);
-
-    uint16_t titleWidth = lv_obj_get_width(titleLabel);
-    uint16_t valueWidth = lv_obj_get_width(valueLabel);
-    if (24 + titleWidth + 16 + valueWidth + 24 <= ETH_COMPONENT_WIDTH) {
-        lv_obj_align_to(valueLabel, titleLabel, LV_ALIGN_OUT_RIGHT_MID, 16, 0);
-        return y + 38;
-    }
-
-    lv_obj_align_to(valueLabel, titleLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_width(valueLabel, ETH_COMPONENT_CONTENT_WIDTH);
-    lv_label_set_long_mode(valueLabel, LV_LABEL_LONG_WRAP);
-    lv_obj_update_layout(valueLabel);
-    return y + lv_obj_get_height(titleLabel) + lv_obj_get_height(valueLabel) + 8;
+    lv_obj_update_layout(card);
+    lv_coord_t height = lv_obj_get_height(card);
+    lv_obj_t *icon = GuiCreateImg(card, image);
+    lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 24, height - 8);
+    lv_obj_update_layout(icon);
+    lv_obj_t *label = GuiCreateIllustrateLabel(card, text);
+    lv_obj_set_width(label, lv_obj_get_width(card) - 48 - lv_obj_get_width(icon) - 8);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(label, color, LV_PART_MAIN);
+    lv_obj_align_to(label, icon, LV_ALIGN_OUT_RIGHT_TOP, 8, 0);
+    lv_obj_update_layout(label);
+    lv_obj_set_height(card, height + LV_MAX(lv_obj_get_height(icon), lv_obj_get_height(label)) + 8);
 }
 
 static lv_obj_t *CreateEthOverviewNetworkView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView)
@@ -1400,7 +1419,7 @@ static lv_obj_t *CreateEthReplayProtectionWarning(lv_obj_t *parent, lv_obj_t *la
     return card;
 }
 
-static lv_obj_t *CreateEthAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView, bool details)
+static lv_obj_t *CreateEthDetailsAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_t *lastView)
 {
     uint16_t width = 0;
     uint16_t height = 0;
@@ -1435,11 +1454,7 @@ static lv_obj_t *CreateEthAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, y);
     lv_obj_set_style_text_opa(label, LV_OPA_64, LV_PART_MAIN);
 
-    if (details) {
-        GetEthGetDetailPageToAddress(address, eth, sizeof(address));
-    } else {
-        GetEthGetToAddress(address, eth, sizeof(address));
-    }
+    GetEthGetDetailPageToAddress(address, eth, sizeof(address));
     label = GuiCreateIllustrateLabel(container, address);
     lv_obj_set_width(label, ETH_COMPONENT_CONTENT_WIDTH);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, y + 38);
@@ -1455,7 +1470,7 @@ static lv_obj_t *CreateEthAddressView(lv_obj_t *parent, DisplayETH *eth, lv_obj_
     } else {
         y += 114;
     }
-    if (details && g_contractDataExist) {
+    if (g_contractDataExist) {
         char contractName[96] = {0};
         GetEthContractName(contractName, eth, sizeof(contractName));
         lv_obj_t *icon = GuiCreateImg(container, &imgContract);
@@ -1523,7 +1538,7 @@ static lv_obj_t *CreateEthDetailsFeeView(lv_obj_t *parent, DisplayETH *eth, lv_o
     char value[96] = {0};
 
     if (erc20Transfer) {
-        GetErc20TransferValue(eth, value, sizeof(value));
+        GetErc20TransferValue(FindTransactionToken(eth), value, sizeof(value));
         y = CreateEthDetailsPair(container, _("Value"), value, y, true);
         GetEthValue(value, eth, sizeof(value));
         y = CreateEthDetailsPair(container, _("Native Transfer"), value, y, true);
@@ -1744,13 +1759,13 @@ EvmNetwork_t FindEvmNetwork(uint64_t chainId)
 
 void *FindErc20Contract(char *contract_address)
 {
-    for (size_t i = 0; i < NUMBER_OF_ARRAYS(ERC20_CONTRACTS); i++) {
-        Erc20Contract_t contract = ERC20_CONTRACTS[i];
-        if (strcasecmp(contract.contract_address, contract_address) == 0) {
-            Erc20Contract_t *result = malloc(sizeof(Erc20Contract_t));
-            result->contract_address = contract.contract_address;
-            result->decimals = contract.decimals;
-            result->symbol = contract.symbol;
+    for (size_t i = 0; i < NUMBER_OF_ARRAYS(ERC20_REGISTRIES); i++) {
+        const Erc20Contract_t *token = FindTokenInRegistry(i, contract_address);
+        if (token != NULL) {
+            Erc20Contract_t *result = malloc(sizeof(*result));
+            if (result != NULL) {
+                *result = *token;
+            }
             return result;
         }
     }
@@ -1762,13 +1777,6 @@ static void GetEthValue(void *indata, void *param, uint32_t maxLen)
     DisplayETH *eth = (DisplayETH *)param;
     EvmNetwork_t network = FindEvmNetwork(eth->chain_id);
     snprintf_s((char *)indata, maxLen, "%s %s", eth->overview->value, network.symbol);
-}
-
-static void GetEthValueTitle(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETH *eth = (DisplayETH *)param;
-    const char *title = strlen(eth->detail->input) > 0 ? _("Native Transfer") : _("Value");
-    strcpy_s((char *)indata, maxLen, title);
 }
 
 static void GetEthNetWork(void *indata, void *param, uint32_t maxLen)
@@ -1824,23 +1832,6 @@ static void GetEthGetFromAddress(void *indata, void *param, uint32_t maxLen)
     }
 }
 
-void GetEthGetSignerAddress(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETHTypedData *message = (DisplayETHTypedData *)param;
-    strcpy_s((char *)indata, maxLen, message->from);
-}
-
-static void GetEthGetToAddress(void *indata, void *param, uint32_t maxLen)
-{
-    DisplayETH *eth = (DisplayETH *)param;
-    if (isErc20Transfer(eth)) {
-        TransactionParseResult_EthParsedErc20Transaction *contract = (TransactionParseResult_EthParsedErc20Transaction *)g_erc20ContractData;
-        strcpy_s((char *)indata, maxLen, contract->data->to);
-    } else {
-        strcpy_s((char *)indata, maxLen, eth->overview->to);
-    }
-}
-
 static void GetEthGetDetailPageToAddress(void *indata, void *param, uint32_t maxLen)
 {
     DisplayETH *eth = (DisplayETH *)param;
@@ -1870,14 +1861,6 @@ static void GetEthToFromSize(uint16_t *width, uint16_t *height, void *param)
     *height = (244 - 114) + (eth->overview->from != NULL) * 114 +
               (g_fromEnsExist + g_toEnsExist) * (GAP + TEXT_LINE_HEIGHT) +
               g_contractDataExist * (GAP + TEXT_LINE_HEIGHT);
-}
-
-void GetEthTypeDomainSize(uint16_t *width, uint16_t *height, void *param)
-{
-    *width = 408;
-    *height = 298 + (98 + 16) * GetEthTypeDataHashExist(NULL, param) +
-              GetEthTypeDataChainExist(NULL, param) * 90 +
-              GetEthTypeDataVersionExist(NULL, param) * 90;
 }
 
 void GetEthMessagePos(uint16_t *x, uint16_t *y, void *param)
@@ -1992,17 +1975,9 @@ static bool GetEthErc20ContractData(void *parseResult)
         free_Response_DisplayContractData(contractData);
         return false;
     }
-    char *to = result->data->detail->to;
-    for (size_t i = 0; i < NUMBER_OF_ARRAYS(ERC20_CONTRACTS); i++) {
-        Erc20Contract_t contract = ERC20_CONTRACTS[i];
-        if (strcasecmp(contract.contract_address, to) == 0) {
-            g_erc20Name = contract.symbol;
-            FixRecipientAndValueWhenErc20Contract(result->data->detail->input, contract.decimals);
-            return true;
-        }
-    }
-    g_erc20Name = "Erc20 Contract Address";
-    FixRecipientAndValueWhenErc20Contract(result->data->detail->input, 0);
+    const Erc20Contract_t *token = FindTransactionToken(result->data);
+    g_erc20Name = token ? token->symbol : "Erc20 Contract Address";
+    FixRecipientAndValueWhenErc20Contract(result->data->detail->input, token ? token->decimals : 0);
     return true;
 }
 
@@ -2145,7 +2120,6 @@ void EthContractCheckRawDataCallback(void)
     lv_obj_t *rightBtn = GuiGetHintBoxRightBtn(g_contractRawDataHintbox);
     lv_obj_add_event_cb(rightBtn, CloseHintBoxHandler, LV_EVENT_CLICKED, &g_contractRawDataHintbox);
     GuiModelTransactionParseRawDataDelay();
-    ClearLockScreenTime();
     SetLockScreen(true);
 }
 

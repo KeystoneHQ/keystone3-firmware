@@ -162,11 +162,11 @@ impl PersonalMessage {
 
 #[derive(Clone, Debug)]
 pub struct TypedData {
-    pub name: String,
-    pub version: String,
-    pub chain_id: String,
-    pub verifying_contract: String,
-    pub salt: String,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub chain_id: Option<String>,
+    pub verifying_contract: Option<String>,
+    pub salt: Option<String>,
     pub primary_type: String,
     pub message: String,
     pub from: Option<String>,
@@ -257,10 +257,13 @@ impl TypedData {
         let data = parse_bytes(&message, "data")?;
         let data_hash = keccak256(&data);
         let to_token = Token::Address(parse_address(&message, "to")?);
-        let operation = parse_u256(&message, "operation")?;
-        if operation > U256::from(1u8) {
-            return Err(error("operation"));
-        }
+        let operation = match message.get("operation") {
+            Some(Value::String(s)) if s == "0" => U256::zero(),
+            Some(Value::String(s)) if s == "1" => U256::one(),
+            Some(Value::Number(n)) if n.as_u64() == Some(0) => U256::zero(),
+            Some(Value::Number(n)) if n.as_u64() == Some(1) => U256::one(),
+            _ => return Err(error("operation")),
+        };
         let safe_tx_gas = parse_u256(&message, "safeTxGas")?;
         let base_gas = parse_u256(&message, "baseGas")?;
         let gas_price = parse_u256(&message, "gasPrice")?;
@@ -361,11 +364,11 @@ pub mod tests {
         let chain_id = "1";
         let verifying_contract = "0x28bb1ba844129cc339a47ad84d41edb0f475b2c6";
         let typed_data = TypedData {
-            name: "".to_string(),
-            version: "".to_string(),
-            chain_id: chain_id.to_string(),
-            verifying_contract: verifying_contract.to_string(),
-            salt: "".to_string(),
+            name: None,
+            version: None,
+            chain_id: Some(chain_id.to_string()),
+            verifying_contract: Some(verifying_contract.to_string()),
+            salt: None,
             primary_type: "SafeTx".to_string(),
             message: message.to_string(),
             from: Some("".to_string()),

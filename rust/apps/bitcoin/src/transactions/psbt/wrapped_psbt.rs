@@ -1,3 +1,5 @@
+use super::review::InputOwnership;
+use super::signatures::InputSignatures;
 use crate::errors::{BitcoinError, Result};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -7,14 +9,14 @@ use itertools::Itertools;
 
 use crate::addresses::address::Address;
 use crate::network::{self, CustomNewNetwork};
-use crate::transactions::parsed_tx::{ParseContext, ParsedInput, ParsedOutput, TxParser};
+use crate::transactions::parsed_tx::{
+    add_amount, ParseContext, ParsedInput, ParsedOutput, TxParser,
+};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::ops::Index;
 use core::str::{Chars, FromStr};
 use keystore::algorithms::secp256k1::derive_public_key;
 
-use crate::multi_sig::address::calculate_multi_address;
 use crate::multi_sig::wallet::calculate_multi_sig_verify_code;
 use crate::multi_sig::MultiSigFormat;
 use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpub};
@@ -134,7 +136,24 @@ impl WrappedPsbt {
         )
     }
 
+    pub(super) fn check_amounts(&self) -> Result<()> {
+        self.psbt
+            .inputs
+            .iter()
+            .enumerate()
+            .try_fold(0, |sum, (index, input)| {
+                add_amount(sum, self.get_input_prevout(input, index)?.value.to_sat())
+            })?;
+        self.psbt
+            .unsigned_tx
+            .output
+            .iter()
+            .try_fold(0, |sum, output| add_amount(sum, output.value.to_sat()))?;
+        Ok(())
+    }
+
     pub fn sign(&mut self, seed: &[u8], mfp: Fingerprint) -> Result<Psbt> {
+        self.check_amounts()?;
         let k = Keystore {
             mfp,
             seed: seed.to_vec(),
@@ -145,43 +164,55 @@ impl WrappedPsbt {
         Ok(self.psbt.clone())
     }
 
-    pub fn parse_input(
+    pub(super) fn parse_input(
         &self,
         input: &Input,
         index: usize,
         context: &ParseContext,
         network: &network::Network,
+        signatures: &mut InputSignatures,
     ) -> Result<ParsedInput> {
-        let address = if self.is_taproot_input(input) {
-            self.calculate_address_for_taproot_input(input, network)?
-        } else {
-            self.calculate_address_for_input(input, network)?
-        };
+        let prevout = self.get_input_prevout(input, index)?;
+        let value = prevout.value.to_sat();
+        let address = Address::from_script(&prevout.script_pubkey, network.clone())
+            .ok()
+            .map(|address| address.to_string());
         let unsigned_tx = &self.psbt.unsigned_tx;
         let tx_in = unsigned_tx
             .input
             .get(index)
             .ok_or(BitcoinError::InvalidInput)?;
-        let mut value = 0u64;
-        if let Some(prev_tx) = &input.non_witness_utxo {
-            if !tx_in.previous_output.txid.eq(&prev_tx.compute_txid()) {
-                return Err(BitcoinError::InvalidInput);
-            }
-            let prevout = prev_tx.output.get(tx_in.previous_output.vout as usize);
-            if let Some(out) = prevout {
-                value = out.value.to_sat();
-            }
-        }
-        if let Some(utxo) = &input.witness_utxo {
-            value = utxo.value.to_sat();
-        }
-        let path = self.get_my_input_path(input, index, context)?;
-        let sign_status = self.get_input_sign_status(input);
+        let ownership = self.input_ownership(input, index, context, &prevout.script_pubkey)?;
+        let need_sign = self.need_sign_input(index, context, &ownership, signatures);
+        let path = ownership.path;
+        let sign_status = self.get_input_sign_status(input, index);
+        let verified_wallet_input = need_sign.is_some() && path.is_some();
+        let verified_ecdsa = verified_wallet_input
+            && !prevout.script_pubkey.is_p2tr()
+            && !input.partial_sigs.is_empty()
+            && self.verify_input_wallet(input, index, context).is_ok();
+        let wallet_signed = if prevout.script_pubkey.is_p2tr() {
+            verified_wallet_input && ownership.taproot_signers.is_empty()
+        } else {
+            verified_ecdsa
+                && self
+                    .ecdsa_wallet_origins(context, index)
+                    .is_ok_and(|origins| {
+                        origins
+                            .iter()
+                            .all(|(_, key)| input.partial_sigs.contains_key(&PublicKey::new(*key)))
+                    })
+        };
+        let (signed, required) = sign_status;
+        let has_required_signatures = need_sign == Some(true)
+            && verified_ecdsa
+            && input.bip32_derivation.len() > 1
+            && required > 0
+            && signed >= required
+            && self
+                .get_multi_sig_script_and_format(input)
+                .is_ok_and(|(script, _)| script.is_multisig());
         let is_multisig = sign_status.1 > 1;
-        let mut need_sign = false;
-        if path.is_some() {
-            need_sign = self.need_sign_input(input, context)?;
-        }
         Ok(ParsedInput {
             address,
             amount: Self::format_amount(value, network),
@@ -189,10 +220,12 @@ impl WrappedPsbt {
             input_txid: tx_in.previous_output.txid.to_string(),
             input_vout: tx_in.previous_output.vout,
             path: path.clone().map(|v| v.0),
-            sign_status,
+            sign_status: need_sign.map(|_| sign_status),
             is_multisig,
             is_external: path.is_some_and(|(_, external)| external),
-            need_sign,
+            need_sign: need_sign.unwrap_or(false),
+            wallet_signed,
+            has_required_signatures,
             ecdsa_sighash_type: input
                 .sighash_type
                 .map(|v| v.ecdsa_hash_ty().unwrap_or(bitcoin::EcdsaSighashType::All))
@@ -205,6 +238,7 @@ impl WrappedPsbt {
         if self.psbt.inputs.is_empty() {
             return Err(BitcoinError::NoInputs);
         }
+        self.check_amounts()?;
         let has_my_input = self
             .psbt
             .inputs
@@ -227,11 +261,25 @@ impl WrappedPsbt {
         index: usize,
         context: &ParseContext,
     ) -> Result<bool> {
-        let path = self.get_my_input_path(input, index, context)?;
-        if path.is_none() {
-            // not my input
+        let prevout = self.get_input_prevout(input, index)?;
+        if self
+            .input_ownership(input, index, context, &prevout.script_pubkey)?
+            .path
+            .is_none()
+        {
             return Ok(false);
         }
+        self.verify_input_wallet(input, index, context)?;
+        self.check_my_input_signature(input, index, context)?;
+        Ok(true)
+    }
+
+    pub(super) fn verify_input_wallet(
+        &self,
+        input: &Input,
+        index: usize,
+        context: &ParseContext,
+    ) -> Result<()> {
         if context.multisig_wallet_config.is_some() {
             self.check_my_multisig_input_key_and_script(input, index, context)?;
         } else if context.verify_code.is_some() {
@@ -240,18 +288,7 @@ impl WrappedPsbt {
             self.check_my_input_derivation(input, index)?;
             self.check_my_input_script(input, index)?;
         }
-        self.check_my_input_signature(input, index, context)?;
-        self.check_my_input_value_tampered(input, index)?;
-        self.check_my_wallet_type(input, context)?;
-        Ok(true)
-    }
-
-    fn get_my_input_verify_code(&self, input: &Input) -> Option<String> {
-        if input.bip32_derivation.len() > 1 {
-            self.get_multi_sig_input_verify_code(input).ok()
-        } else {
-            None
-        }
+        self.check_my_wallet_type(input, context)
     }
 
     fn check_my_wallet_type(&self, input: &Input, context: &ParseContext) -> Result<()> {
@@ -265,7 +302,11 @@ impl WrappedPsbt {
             }
             return Ok(());
         }
-        let input_verify_code = self.get_my_input_verify_code(input);
+        let input_verify_code = if input.bip32_derivation.len() > 1 {
+            Some(self.get_multi_sig_input_verify_code(input)?)
+        } else {
+            None
+        };
         match &context.verify_code {
             //single sig
             None => {
@@ -315,7 +356,7 @@ impl WrappedPsbt {
             .multisig_wallet_config
             .as_ref()
             .ok_or(BitcoinError::InvalidInput)?;
-        if self.is_taproot_input(input) {
+        if self.is_taproot_input(input, index) {
             return Err(BitcoinError::InvalidPsbt(
                 "multisig with taproot is not supported".to_string(),
             ));
@@ -396,6 +437,13 @@ impl WrappedPsbt {
             })?;
             let child_path = parent_path.extend(suffix.as_ref());
             let key = derive_public_key_by_path(&xpub, &parent_path, &child_path)?;
+            let fingerprint =
+                Fingerprint::from_str(&xpub_item.xfp).map_err(|_| BitcoinError::InvalidInput)?;
+            if input.bip32_derivation.get(&key) != Some(&(fingerprint, child_path)) {
+                return Err(BitcoinError::InvalidTransaction(format!(
+                    "input #{index}, cosigner key origin does not match registered wallet"
+                )));
+            }
             derived_keys.push(bitcoin::PublicKey::new(key));
         }
 
@@ -459,6 +507,20 @@ impl WrappedPsbt {
                 "invalid input #{index}, legacy multisig script is not multisig"
             )));
         }
+        let script_keys = multisig_script
+            .instructions()
+            .filter_map(|ins| match ins {
+                Ok(Instruction::PushBytes(bytes)) => {
+                    secp256k1::PublicKey::from_slice(bytes.as_bytes()).ok()
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        if !script_keys.iter().eq(input.bip32_derivation.keys()) {
+            return Err(BitcoinError::InvalidTransaction(format!(
+                "input #{index}, multisig key origins do not match spending script"
+            )));
+        }
         let expected_script_pubkey = match format {
             MultiSigFormat::P2sh => ScriptBuf::new_p2sh(&multisig_script.script_hash()),
             MultiSigFormat::P2wsh => ScriptBuf::new_p2wsh(&multisig_script.wscript_hash()),
@@ -492,7 +554,11 @@ impl WrappedPsbt {
         ))
     }
 
-    fn get_input_prevout<'a>(&'a self, input: &'a Input, index: usize) -> Result<&'a TxOut> {
+    pub(super) fn get_input_prevout<'a>(
+        &'a self,
+        input: &'a Input,
+        index: usize,
+    ) -> Result<&'a TxOut> {
         let tx_in = self
             .psbt
             .unsigned_tx
@@ -558,7 +624,7 @@ impl WrappedPsbt {
             // }
             return Ok(());
         }
-        if self.is_taproot_input(input) {
+        if self.is_taproot_input(input, index) {
             if let Some((x_only_pubkey, leasfhashes)) =
                 self.get_my_key_and_leafhashes_pair_for_taproot(input, context)
             {
@@ -586,24 +652,6 @@ impl WrappedPsbt {
         Ok(())
     }
 
-    // https://blog.trezor.io/details-of-firmware-updates-for-trezor-one-version-1-9-1-and-trezor-model-t-version-2-3-1-1eba8f60f2dd
-    pub fn check_my_input_value_tampered(&self, input: &Input, index: usize) -> Result<()> {
-        if let (Some(prev_tx), Some(utxo)) = (&input.non_witness_utxo, &input.witness_utxo) {
-            let tx = &self.psbt.unsigned_tx;
-            let this_tx_in = tx.input.get(index).ok_or(BitcoinError::InvalidInput)?;
-            let prev_tx_out_value = prev_tx
-                .output
-                .get(this_tx_in.previous_output.vout as usize)
-                .ok_or(BitcoinError::InvalidInput)?;
-            if !prev_tx_out_value.eq(utxo) {
-                return Err(BitcoinError::InputValueTampered(format!(
-                    "input #{index}'s value does not match the value in previous transaction"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     pub fn check_outputs(&self, context: &ParseContext) -> Result<()> {
         self.psbt
             .outputs
@@ -621,19 +669,6 @@ impl WrappedPsbt {
     ) -> Result<()> {
         let _ = self.get_my_output_path(output, index, context)?;
         Ok(())
-    }
-
-    pub fn calculate_address_for_taproot_input(
-        &self,
-        input: &Input,
-        network: &network::Network,
-    ) -> Result<Option<String>> {
-        if let Some(internal_key) = input.tap_internal_key {
-            return Ok(Some(
-                Address::p2tr(&internal_key, input.tap_merkle_root, network.clone())?.to_string(),
-            ));
-        }
-        Ok(None)
     }
 
     fn get_multi_sig_script_and_format<'a>(
@@ -675,7 +710,7 @@ impl WrappedPsbt {
     // }
 
     //return: (sigs, required_sigs)
-    fn get_input_sign_status(&self, input: &Input) -> (u32, u32) {
+    fn get_input_sign_status(&self, input: &Input, index: usize) -> (u32, u32) {
         //this might be a multisig input;
         if input.bip32_derivation.len() > 1 {
             let result = self.get_multi_sig_script_and_format(input);
@@ -692,7 +727,7 @@ impl WrappedPsbt {
                 }
             }
         }
-        if self.is_taproot_input(input) {
+        if self.is_taproot_input(input, index) {
             return self.get_taproot_sign_status(input);
         }
         //there might be a (x, 0) forms of sign status which we don't care;
@@ -702,32 +737,43 @@ impl WrappedPsbt {
         )
     }
 
-    // assume this is my input because we checked it before;
-    fn need_sign_input(&self, input: &Input, context: &ParseContext) -> Result<bool> {
-        if input.bip32_derivation.len() > 1 {
-            let (cur, req) = self.get_input_sign_status(input);
-            //already collected needed signatures
-            if cur >= req {
-                return Ok(false);
-            }
-            // or I have signed this input
-            for key in input.bip32_derivation.keys() {
-                let (fingerprint, _) = input
-                    .bip32_derivation
-                    .get(key)
-                    .ok_or(BitcoinError::InvalidInput)?;
+    pub(super) fn need_sign_input(
+        &self,
+        index: usize,
+        context: &ParseContext,
+        ownership: &InputOwnership,
+        signatures: &mut InputSignatures,
+    ) -> Option<bool> {
+        let input = &self.psbt.inputs[index];
+        let candidate = ownership.path.is_some()
+            && input.final_script_sig.is_none()
+            && input.final_script_witness.is_none();
+        if !signatures.verify_for_review(index, candidate) {
+            return None;
+        }
+        if !candidate {
+            return Some(false);
+        }
+        if self.is_taproot_input(input, index) {
+            return Some(!ownership.taproot_signers.is_empty());
+        }
+        Some(input.bip32_derivation.iter().any(|(key, (fp, _))| {
+            *fp == context.master_fingerprint
+                && !input.partial_sigs.contains_key(&PublicKey::new(*key))
+        }))
+    }
 
-                if fingerprint.eq(&context.master_fingerprint)
-                    && input.partial_sigs.contains_key(&PublicKey::new(*key))
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        } else if self.is_taproot_input(input) {
-            Ok(!self.has_signed_taproot_input(input, context)?)
+    pub(super) fn missing_taproot_signature(
+        input: &Input,
+        key: XOnlyPublicKey,
+        leaves: &[TapLeafHash],
+    ) -> bool {
+        if leaves.is_empty() {
+            input.tap_key_sig.is_none()
         } else {
-            Ok(input.partial_sigs.is_empty())
+            leaves
+                .iter()
+                .any(|leaf| !input.tap_script_sigs.contains_key(&(key, *leaf)))
         }
     }
 
@@ -826,12 +872,13 @@ impl WrappedPsbt {
         if self.psbt.inputs.is_empty() {
             return None;
         }
-        let (first_sigs, first_requires) = self.get_input_sign_status(&self.psbt.inputs[0]);
+        let (first_sigs, first_requires) = self.get_input_sign_status(&self.psbt.inputs[0], 0);
         let all_inputs_status: Vec<(u32, u32)> = self
             .psbt
             .inputs
             .iter()
-            .map(|v| self.get_input_sign_status(v))
+            .enumerate()
+            .map(|(index, input)| self.get_input_sign_status(input, index))
             .collect();
         //none of inputs is signed
         if all_inputs_status.iter().all(|(sigs, _)| sigs.eq(&0)) {
@@ -852,71 +899,6 @@ impl WrappedPsbt {
             return Some(format!("{first_sigs}/{first_requires} Signed"));
         } else {
             return Some(String::from("Partly Signed"));
-        }
-    }
-
-    pub fn is_sign_completed(&self) -> bool {
-        if let Some(res) = self.get_overall_sign_status() {
-            return res.eq("Completed");
-        }
-        false
-    }
-
-    fn calculate_address_by_pubkey_and_path(
-        &self,
-        pubkey: &secp256k1::PublicKey,
-        path: &DerivationPath,
-        network: &network::Network,
-    ) -> Result<Option<String>> {
-        match path.index(0) {
-            ChildNumber::Hardened { index: _i } => match _i {
-                44 => match path.index(1) {
-                    ChildNumber::Hardened { index: _i } => match _i {
-                        0 | 3 | 5 | 145 => Ok(Some(
-                            Address::p2pkh(&bitcoin::PublicKey::new(*pubkey), network.clone())?
-                                .to_string(),
-                        )),
-                        60 => Ok(Some(
-                            Address::p2wpkh(&bitcoin::PublicKey::new(*pubkey), network.clone())?
-                                .to_string(),
-                        )),
-                        _ => Ok(None),
-                    },
-                    _ => Ok(None),
-                },
-                49 => Ok(Some(
-                    Address::p2shp2wpkh(&bitcoin::PublicKey::new(*pubkey), network.clone())?
-                        .to_string(),
-                )),
-                84 => Ok(Some(
-                    Address::p2wpkh(&bitcoin::PublicKey::new(*pubkey), network.clone())?
-                        .to_string(),
-                )),
-                _ => Ok(None),
-            },
-            _ => Ok(None),
-        }
-    }
-
-    pub fn calculate_address_for_input(
-        &self,
-        input: &Input,
-        network: &network::Network,
-    ) -> Result<Option<String>> {
-        if input.bip32_derivation.len() > 1 {
-            let (script, foramt) = self.get_multi_sig_script_and_format(input)?;
-            return Ok(Some(calculate_multi_address(
-                script,
-                foramt,
-                &crate::multi_sig::Network::try_from(network)?,
-            )?));
-        }
-
-        match input.bip32_derivation.first_key_value() {
-            Some((pubkey, (_, derivation_path))) => {
-                self.calculate_address_by_pubkey_and_path(pubkey, derivation_path, network)
-            }
-            _ => Ok(None),
         }
     }
 
@@ -952,24 +934,6 @@ impl WrappedPsbt {
             Ok(address) => Ok(address.to_string()),
             Err(_) if tx_out.script_pubkey.is_empty() => Ok("(empty script)".to_string()),
             Err(_) => Ok(tx_out.script_pubkey.to_string()),
-        }
-    }
-
-    pub fn get_my_input_path(
-        &self,
-        input: &Input,
-        index: usize,
-        context: &ParseContext,
-    ) -> Result<Option<(String, bool)>> {
-        if context.multisig_wallet_config.is_some() && self.is_taproot_input(input) {
-            return Err(BitcoinError::InvalidPsbt(
-                "multisig with taproot is not supported".to_string(),
-            ));
-        }
-        if self.is_taproot_input(input) {
-            self.get_my_key_path_for_taproot(&input.tap_key_origins, index, "input", context)
-        } else {
-            self.get_my_key_path(&input.bip32_derivation, index, "input", context)
         }
     }
 
@@ -1284,61 +1248,22 @@ impl WrappedPsbt {
         None
     }
 
-    fn has_signed_taproot_input(&self, input: &Input, context: &ParseContext) -> Result<bool> {
-        for (pk, (leaf_hashes, (fingerprint, _))) in input.tap_key_origins.iter() {
-            if *fingerprint != context.master_fingerprint {
-                continue;
-            }
-            if leaf_hashes.is_empty() {
-                if input.tap_key_sig.is_some() {
-                    return Ok(true);
-                }
-            } else {
-                for leaf_hash in leaf_hashes {
-                    if input.tap_script_sigs.contains_key(&(*pk, *leaf_hash)) {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        Ok(false)
-    }
-
     fn get_taproot_sign_status(&self, input: &Input) -> (u32, u32) {
-        let mut signed = 0u32;
-        // for key path spend, it requires only 1 signature.
-        let mut required = 1u32;
-
-        if input.tap_key_sig.is_some() {
-            signed += 1;
-        }
-
-        if !input.tap_script_sigs.is_empty() {
-            // every key generates a signature for each leaf script, see https://github.com/rust-bitcoin/rust-bitcoin/blob/master/bitcoin/src/psbt/mod.rs#L461
-            // but the actual requirements depends on the script content.
-            // we don't parse the taproot script content for now, so we use a max required value here.
-            let max_required = input
-                .tap_key_origins
-                .iter()
-                .fold(0, |acc, (_, (leaf_hashes, _))| {
-                    acc + leaf_hashes.len() as u32
-                });
-            let mut unique_signers: BTreeSet<[u8; 32]> = BTreeSet::new();
-            for &(pk, _) in input.tap_script_sigs.keys() {
-                unique_signers.insert(pk.serialize());
-            }
-            signed += unique_signers.len() as u32;
-            // for script path spend, we don't know the required number, so we set it to 0xff.
-            required = max_required;
-        }
-        (signed, required)
+        let signed = input.tap_script_sigs.len() as u32 + u32::from(input.tap_key_sig.is_some());
+        let requested = input
+            .tap_key_origins
+            .values()
+            .map(|(leaves, _)| leaves.len().max(1) as u32)
+            .sum::<u32>();
+        (signed, requested.max(1))
     }
 
-    fn is_taproot_input(&self, input: &Input) -> bool {
-        if let Some(witness_utxo) = &input.witness_utxo {
-            return witness_utxo.script_pubkey.is_p2tr();
-        }
-        false
+    fn is_taproot_input(&self, input: &Input, index: usize) -> bool {
+        let output = input.witness_utxo.as_ref().or_else(|| {
+            let vout = self.psbt.unsigned_tx.input.get(index)?.previous_output.vout;
+            input.non_witness_utxo.as_ref()?.output.get(vout as usize)
+        });
+        output.is_some_and(|out| out.script_pubkey.is_p2tr())
     }
 
     // use global unknown for some custom usage
@@ -1578,14 +1503,516 @@ mod tests {
         );
     }
 
+    fn testnet_witness_psbt() -> Psbt {
+        Psbt::deserialize(&Vec::from_hex("70736274ff01005202000000016d41e6873468f85aff76d7709a93b47180ea0784edaac748228d2c474396ca550000000000fdffffff01a00f0000000000001600146623828c1f87be7841a9b1cc360d38ae0a8b6ed0000000000001011f6817000000000000160014d0c4a3ef09e997b6e99e397e518fe3e41a118ca1220602e7ab2537b5d49e970309aae06e9e49f36ce1c9febbd44ec8e0d1cca0b4f9c3191873c5da0a54000080010000800000008000000000000000000000").unwrap()).unwrap()
+    }
+
+    fn abandon_seed() -> Vec<u8> {
+        hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap()
+    }
+
+    fn testnet_context() -> ParseContext {
+        account_context("m/84'/1'/0'")
+    }
+
+    fn account_context(path: &str) -> ParseContext {
+        let xpub = keystore::algorithms::secp256k1::get_extended_public_key_by_seed(
+            &abandon_seed(),
+            &path.to_string(),
+        )
+        .unwrap();
+        ParseContext::new(
+            Fingerprint::from_str("73c5da0a").unwrap(),
+            BTreeMap::from([(DerivationPath::from_str(path).unwrap(), xpub)]),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn standard_psbt_checks_firmware_network_before_authorizing_signing() {
+        use crate::PsbtNetworkPolicy::{AllowTestnet, MainnetOnly};
+
+        let mut psbt = testnet_witness_psbt();
+        let bytes = psbt.serialize();
+        assert!(MainnetOnly.check(&bytes, testnet_context()).is_err());
+        assert!(MainnetOnly.review(&bytes, testnet_context()).is_err());
+        assert!(AllowTestnet.check(&bytes, testnet_context()).is_ok());
+        assert_eq!(
+            AllowTestnet
+                .review(&bytes, testnet_context())
+                .unwrap()
+                .0
+                .overview
+                .network,
+            "Bitcoin Testnet"
+        );
+
+        let mainnet = || account_context("m/84'/0'/0'");
+        let ctx = mainnet();
+        let (account, xpub) = ctx.extended_public_keys.first_key_value().unwrap();
+        let child = DerivationPath::from_str("0/0").unwrap();
+        let key = xpub
+            .derive_pub(&Secp256k1::new(), &child)
+            .unwrap()
+            .public_key;
+        let input = &mut psbt.inputs[0];
+        input.bip32_derivation =
+            BTreeMap::from([(key, (ctx.master_fingerprint, account.extend(&child)))]);
+        input.witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::new_p2wpkh(&bitcoin::CompressedPublicKey(key).wpubkey_hash());
+
+        let chain_key = bitcoin::psbt::raw::Key {
+            type_value: 0xff,
+            key: b"chain".to_vec(),
+        };
+        for (marker, name) in [(None, "Bitcoin Mainnet"), (Some(b"fb"), "Fractal Bitcoin")] {
+            if let Some(value) = marker {
+                psbt.unknown.insert(chain_key.clone(), value.to_vec());
+            }
+            let bytes = psbt.serialize();
+            MainnetOnly.check(&bytes, mainnet()).unwrap();
+            let (tx, review) = MainnetOnly.review(&bytes, mainnet()).unwrap();
+            assert_eq!(tx.overview.network, name);
+            let signed = review
+                .sign(&bytes, &abandon_seed(), ctx.master_fingerprint)
+                .unwrap();
+            assert_eq!(signed.inputs[0].partial_sigs.len(), 1);
+        }
+
+        psbt.unknown.insert(chain_key, b"tfb".to_vec());
+        let bytes = psbt.serialize();
+        assert!(matches!(
+            MainnetOnly.check(&bytes, mainnet()),
+            Err(BitcoinError::InvalidPsbt(_))
+        ));
+        assert!(matches!(
+            MainnetOnly.review(&bytes, mainnet()),
+            Err(BitcoinError::InvalidPsbt(_))
+        ));
+    }
+
+    fn mixed_input_psbt() -> Psbt {
+        let mut psbt = testnet_witness_psbt();
+        let mut previous = psbt.unsigned_tx.clone();
+        previous.input[0].previous_output.vout += 1;
+        let mut external = psbt.unsigned_tx.input[0].clone();
+        external.previous_output = bitcoin::OutPoint::new(previous.compute_txid(), 0);
+        psbt.unsigned_tx.input.push(external);
+        psbt.inputs.push(Input {
+            witness_utxo: Some(previous.output[0].clone()),
+            non_witness_utxo: Some(previous),
+            ..Default::default()
+        });
+        psbt
+    }
+
+    #[test]
+    fn mixed_inputs_contribute_to_fee_and_allow_partial_signing() {
+        for include_witness_copy in [true, false] {
+            let mut psbt = mixed_input_psbt();
+            if !include_witness_copy {
+                psbt.inputs[1].witness_utxo = None;
+            }
+            let bytes = psbt.serialize();
+            crate::check_psbt(bytes.clone(), testnet_context()).unwrap();
+            let (parsed, review) = crate::review_psbt(&bytes, testnet_context()).unwrap();
+            assert!(parsed.overview.has_witness_only_inputs);
+            let external = &psbt.inputs[1].non_witness_utxo.as_ref().unwrap().output[0];
+            let address =
+                Address::from_script(&external.script_pubkey, network::Network::BitcoinTestnet)
+                    .unwrap()
+                    .to_string();
+            assert_eq!(parsed.detail.from[1].address.as_ref(), Some(&address));
+            assert!(parsed.overview.from.contains(&address));
+            assert!(!parsed.detail.from[1].need_sign);
+            assert!(parsed.detail.from[1].path.is_none());
+            assert!(!parsed.detail.from[1].wallet_signed);
+            assert_eq!(parsed.overview.fee_sat, "5992 sats");
+            let signed = review
+                .sign(
+                    &bytes,
+                    &abandon_seed(),
+                    testnet_context().master_fingerprint,
+                )
+                .unwrap();
+            assert_eq!(signed.inputs[0].partial_sigs.len(), 1);
+            assert!(signed.inputs[1].partial_sigs.is_empty());
+        }
+    }
+
+    #[test]
+    fn external_signature_missing_its_witness_script_allows_wallet_signing_and_export() {
+        use bitcoin::sighash::SighashCache;
+        use bitcoin::{ecdsa, EcdsaSighashType, ScriptBuf};
+
+        let mut psbt = mixed_input_psbt();
+        let key = keystore::algorithms::secp256k1::get_private_key_by_seed(
+            &abandon_seed(),
+            &"m/84'/1'/1'/0/0".to_string(),
+        )
+        .unwrap();
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let pubkey = bitcoin::PublicKey::new(key.public_key(&secp));
+        let script = ScriptBuf::new_p2pk(&pubkey);
+        let external = &mut psbt.inputs[1];
+        let previous = external.non_witness_utxo.as_mut().unwrap();
+        previous.output[0].script_pubkey = script.to_p2wsh();
+        psbt.unsigned_tx.input[1].previous_output.txid = previous.compute_txid();
+        external.witness_utxo = Some(previous.output[0].clone());
+        let hash = SighashCache::new(&psbt.unsigned_tx)
+            .p2wsh_signature_hash(1, &script, previous.output[0].value, EcdsaSighashType::All)
+            .unwrap();
+        external.partial_sigs.insert(
+            pubkey,
+            ecdsa::Signature::sighash_all(secp.sign_ecdsa(&hash.into(), &key)),
+        );
+        let bytes = psbt.serialize();
+        crate::check_psbt(bytes.clone(), testnet_context()).unwrap();
+        let (display, review) = crate::review_psbt(&bytes, testnet_context()).unwrap();
+        assert!(display.detail.from[0].need_sign);
+        assert!(!display.detail.from[1].need_sign);
+        assert_eq!(display.detail.from[1].sign_status, None);
+        assert_eq!(display.overview.sign_status.as_deref(), Some("Unknown"));
+        let signed = review
+            .sign(
+                &bytes,
+                &abandon_seed(),
+                testnet_context().master_fingerprint,
+            )
+            .unwrap();
+        assert_eq!(signed.inputs[0].partial_sigs.len(), 1);
+        assert_eq!(signed.inputs[1], psbt.inputs[1]);
+        let progress = crate::parse_psbt_hex_sign_status(&signed.serialize()).unwrap();
+        assert_eq!(progress.sign_status.as_deref(), Some("Unknown"));
+        assert!(!progress.is_completed);
+    }
+
+    #[test]
+    fn native_signer_re_signs_an_ecdsa_input_when_another_input_needs_signing() {
+        let mut psbt = testnet_witness_psbt();
+        let mut second = psbt.unsigned_tx.input[0].clone();
+        second.previous_output.vout += 1;
+        psbt.unsigned_tx.input.push(second);
+        psbt.inputs.push(psbt.inputs[0].clone());
+        let bytes = psbt.serialize();
+        let fp = testnet_context().master_fingerprint;
+        let (_, review) = crate::review_psbt(&bytes, testnet_context()).unwrap();
+        let complete = review.sign(&bytes, &abandon_seed(), fp).unwrap();
+        let mut partial = complete.clone();
+        partial.inputs[1].partial_sigs.clear();
+        let (pubkey, (_, path)) = partial.inputs[0]
+            .bip32_derivation
+            .first_key_value()
+            .unwrap();
+        let sk = keystore::algorithms::secp256k1::get_private_key_by_seed(
+            &abandon_seed(),
+            &path.to_string(),
+        )
+        .unwrap();
+        let mut cache = bitcoin::sighash::SighashCache::new(&partial.unsigned_tx);
+        let (message, sighash_type) = partial.sighash_ecdsa(0, &mut cache).unwrap();
+        let alternate = Signature {
+            signature: Secp256k1::new().sign_ecdsa_with_noncedata(&message, &sk, &[1; 32]),
+            sighash_type,
+        };
+        let pubkey = PublicKey::new(*pubkey);
+        assert_ne!(complete.inputs[0].partial_sigs[&pubkey], alternate);
+        partial.inputs[0].partial_sigs.insert(pubkey, alternate);
+        let bytes = partial.serialize();
+        crate::check_psbt(bytes.clone(), testnet_context()).unwrap();
+        let (display, review) = crate::review_psbt(&bytes, testnet_context()).unwrap();
+        assert!(display.detail.from[0].need_sign);
+        assert!(display.detail.from[1].need_sign);
+        assert!(display.detail.from[0].wallet_signed);
+        assert!(!display.detail.from[1].wallet_signed);
+        assert_eq!(review.sign(&bytes, &abandon_seed(), fp).unwrap(), complete);
+
+        partial.unsigned_tx.output[0].value = bitcoin::Amount::from_sat(3500);
+        let bytes = partial.serialize();
+        assert!(crate::check_psbt(bytes.clone(), testnet_context()).is_err());
+        assert!(crate::review_psbt(&bytes, testnet_context()).is_err());
+        assert!(review.sign(&bytes, &abandon_seed(), fp).is_err());
+    }
+
+    #[test]
+    fn need_sign_rejects_a_signature_for_another_transaction() {
+        use super::super::signatures::SignatureScheme;
+        let bytes = testnet_witness_psbt().serialize();
+        let fp = testnet_context().master_fingerprint;
+        let (_, review) = crate::review_psbt(&bytes, testnet_context()).unwrap();
+        let mut signed = review.sign(&bytes, &abandon_seed(), fp).unwrap();
+        signed.unsigned_tx.output[0].value = bitcoin::Amount::from_sat(1);
+        let wrapper = WrappedPsbt { psbt: signed };
+        let mut verifier = InputSignatures::new(&wrapper, SignatureScheme::Bitcoin);
+        let input = &wrapper.psbt.inputs[0];
+        let script = &wrapper.get_input_prevout(input, 0).unwrap().script_pubkey;
+        let ownership = wrapper
+            .input_ownership(input, 0, &testnet_context(), script)
+            .unwrap();
+        assert!(wrapper
+            .need_sign_input(0, &testnet_context(), &ownership, &mut verifier)
+            .is_none());
+        let bytes = wrapper.psbt.serialize();
+        assert!(crate::review_psbt(&bytes, testnet_context()).is_err());
+        assert!(crate::check_psbt(bytes.clone(), testnet_context()).is_err());
+        let progress = crate::parse_psbt_hex_sign_status(&bytes).unwrap();
+        assert_eq!(progress.sign_status.as_deref(), Some("Unknown"));
+        assert!(!progress.is_completed);
+    }
+
+    #[test]
+    fn multisig_reviews_an_additional_signature_after_threshold() {
+        use bitcoin::bip32::Xpriv;
+        use cryptoxide::{hmac::Hmac, pbkdf2::pbkdf2, sha2::Sha512};
+
+        let secp = Secp256k1::new();
+        let mnemonic = "abandon ".repeat(11) + "about";
+        let account = DerivationPath::from_str("m/48'/0'/0'/1'").unwrap();
+        let path = account.extend(&DerivationPath::from_str("0/0").unwrap());
+        let (mut psbt, _) = testnet_multisig();
+        psbt.xpub.clear();
+        psbt.outputs[0] = Output::default();
+        let input = &mut psbt.inputs[0];
+        input.bip32_derivation.clear();
+        input.partial_sigs.clear();
+        let mut signers = Vec::new();
+        for passphrase in ["A", "B", ""] {
+            let mut seed = [0u8; 64];
+            pbkdf2(
+                &mut Hmac::new(Sha512::new(), mnemonic.as_bytes()),
+                format!("mnemonic{passphrase}").as_bytes(),
+                2048,
+                &mut seed,
+            );
+            let root = Xpriv::new_master(Network::Bitcoin, &seed).unwrap();
+            let fp = root.fingerprint(&secp);
+            let xpub = Xpub::from_priv(&secp, &root.derive_priv(&secp, &account).unwrap());
+            let key = Xpub::from_priv(&secp, &root.derive_priv(&secp, &path).unwrap()).public_key;
+            psbt.xpub.insert(xpub, (fp, account.clone()));
+            input.bip32_derivation.insert(key, (fp, path.clone()));
+            signers.push((seed, fp, PublicKey::new(key)));
+        }
+        let mut script = bitcoin::script::Builder::new().push_int(2);
+        for key in input.bip32_derivation.keys() {
+            script = script.push_key(&PublicKey::new(*key));
+        }
+        let witness = script
+            .push_int(3)
+            .push_opcode(bitcoin::opcodes::all::OP_CHECKMULTISIG)
+            .into_script();
+        let redeem = witness.to_p2wsh();
+        input.witness_utxo.as_mut().unwrap().script_pubkey = redeem.to_p2sh();
+        input.non_witness_utxo = None;
+        input.witness_script = Some(witness);
+        input.redeem_script = Some(redeem);
+
+        for (count, (seed, fp, key)) in signers.into_iter().enumerate() {
+            let (_, mut ctx) = testnet_multisig();
+            let config = ctx.multisig_wallet_config.as_mut().unwrap();
+            config.total = 3;
+            config.network = MultiSigNetwork::MainNet;
+            config.derivations = vec![account.to_string(); 3];
+            config.xpub_items = psbt
+                .xpub
+                .iter()
+                .map(|(xpub, (fp, _))| MultiSigXPubItem {
+                    xfp: fp.to_string(),
+                    xpub: xpub.to_string(),
+                })
+                .collect();
+            ctx.master_fingerprint = fp;
+            let bytes = psbt.serialize();
+            let (display, review) = crate::PsbtNetworkPolicy::MainnetOnly
+                .review(&bytes, ctx)
+                .unwrap();
+            let row = &display.detail.from[0];
+            assert!(display.overview.need_sign && row.need_sign && !row.wallet_signed);
+            assert_eq!(row.sign_status, Some((count as u32, 2)));
+            assert_eq!(row.has_required_signatures, count == 2);
+            let signed = review.sign(&bytes, &seed, fp).unwrap();
+            let mut original = signed.clone();
+            assert!(original.inputs[0].partial_sigs.remove(&key).is_some());
+            assert_eq!(original, psbt);
+            psbt = signed;
+        }
+        assert!(crate::parse_psbt_sign_status(psbt).unwrap().is_completed);
+    }
+
+    #[test]
+    fn multisig_progress_only_counts_signatures_valid_for_the_input() {
+        let (psbt, context) = testnet_multisig();
+        let bytes = psbt.serialize();
+        let fp = context.master_fingerprint;
+        let (display, review) = crate::review_psbt(&bytes, context).unwrap();
+        assert_eq!(display.detail.from[0].sign_status, Some((1, 2)));
+        assert!(display.detail.from[0].need_sign);
+        let mut signed = review.sign(&bytes, &abandon_seed(), fp).unwrap();
+        let (display, _) = crate::review_psbt(&signed.serialize(), testnet_multisig().1).unwrap();
+        assert_eq!(display.detail.from[0].sign_status, Some((2, 2)));
+        assert!(!display.detail.from[0].has_required_signatures);
+        assert!(display.detail.from[0].wallet_signed);
+        assert!(!display.detail.from[0].need_sign);
+        signed.inputs[0].sighash_type = Some(bitcoin::EcdsaSighashType::None.into());
+        assert!(crate::check_psbt(signed.serialize(), testnet_multisig().1).is_err());
+    }
+
+    #[test]
+    fn review_binds_taproot_script_signatures_to_verified_leaves() {
+        use bitcoin::opcodes::all::OP_CHECKSIG;
+        use bitcoin::taproot::{LeafVersion, TaprootBuilder};
+        let context = || account_context("m/86'/1'/0'");
+        let fp = context().master_fingerprint;
+        let path = DerivationPath::from_str("m/86'/1'/0'/0/0").unwrap();
+        let key = keystore::algorithms::secp256k1::get_private_key_by_seed(
+            &abandon_seed(),
+            &path.to_string(),
+        )
+        .unwrap()
+        .public_key(&Secp256k1::new())
+        .x_only_public_key()
+        .0;
+        let leaf = ScriptBuf::builder()
+            .push_x_only_key(&key)
+            .push_opcode(OP_CHECKSIG)
+            .into_script();
+        let other_leaf = ScriptBuf::builder()
+            .push_int(1)
+            .push_opcode(bitcoin::opcodes::all::OP_DROP)
+            .push_x_only_key(&key)
+            .push_opcode(OP_CHECKSIG)
+            .into_script();
+        let tree = TaprootBuilder::new()
+            .add_leaf(1, leaf.clone())
+            .unwrap()
+            .add_leaf(1, other_leaf.clone())
+            .unwrap()
+            .finalize(&Secp256k1::new(), key)
+            .unwrap();
+        let hash = TapLeafHash::from_script(&leaf, LeafVersion::TapScript);
+        let other_hash = TapLeafHash::from_script(&other_leaf, LeafVersion::TapScript);
+        let mut psbt = testnet_witness_psbt();
+        let input = &mut psbt.inputs[0];
+        input.bip32_derivation.clear();
+        input.witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::new_p2tr_tweaked(tree.output_key());
+        input.tap_internal_key = Some(key);
+        input.tap_merkle_root = tree.merkle_root();
+        for script in [leaf, other_leaf] {
+            let control = tree
+                .control_block(&(script.clone(), LeafVersion::TapScript))
+                .unwrap();
+            input
+                .tap_scripts
+                .insert(control, (script, LeafVersion::TapScript));
+        }
+        input
+            .tap_key_origins
+            .insert(key, (vec![hash, other_hash], (fp, path)));
+        let bytes = psbt.serialize();
+        let (_, review) = crate::review_psbt(&bytes, context()).unwrap();
+        let complete = review.sign(&bytes, &abandon_seed(), fp).unwrap();
+        let (display, _) = crate::review_psbt(&complete.serialize(), context()).unwrap();
+        assert!(display.detail.from[0].path.is_some());
+        assert!(!display.detail.from[0].need_sign);
+        assert_eq!(display.detail.from[0].sign_status, Some((2, 2)));
+
+        let mut partial = complete.clone();
+        let other_signature = partial.inputs[0]
+            .tap_script_sigs
+            .remove(&(key, other_hash))
+            .unwrap();
+        let bytes = partial.serialize();
+        let (display, review) = crate::review_psbt(&bytes, context()).unwrap();
+        assert!(display.detail.from[0].need_sign);
+        assert_eq!(display.detail.from[0].sign_status, Some((1, 2)));
+        assert_eq!(review.sign(&bytes, &abandon_seed(), fp).unwrap(), complete);
+
+        partial.inputs[0]
+            .tap_script_sigs
+            .insert((key, hash), other_signature);
+        assert!(crate::check_psbt(partial.serialize(), context()).is_err());
+        assert!(crate::review_psbt(&partial.serialize(), context()).is_err());
+        let progress = crate::parse_psbt_hex_sign_status(&partial.serialize()).unwrap();
+        assert_eq!(progress.sign_status.as_deref(), Some("Unknown"));
+        assert!(!progress.is_completed);
+        psbt.inputs[0].tap_scripts.clear();
+        let bytes = psbt.serialize();
+        assert_eq!(
+            crate::check_psbt(bytes.clone(), context()),
+            Err(BitcoinError::NoMyInputs)
+        );
+        let (display, review) = crate::review_psbt(&bytes, context()).unwrap();
+        assert!(display.detail.from[0].path.is_none());
+        assert!(!display.detail.from[0].need_sign);
+        assert_eq!(
+            review.sign(&bytes, &abandon_seed(), fp),
+            Err(BitcoinError::NoMyInputs)
+        );
+    }
+
+    fn assert_amount_rejected(psbt: &Psbt, expected: fn(&BitcoinError) -> bool) {
+        let bytes = psbt.serialize();
+        let errors = [
+            crate::check_psbt(bytes.clone(), testnet_context()).unwrap_err(),
+            crate::parse_psbt(bytes.clone(), testnet_context()).unwrap_err(),
+            crate::sign_psbt(bytes, &abandon_seed(), testnet_context().master_fingerprint)
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(expected(&error), "unexpected error: {error:?}");
+        }
+    }
+
+    #[test]
+    fn external_input_requires_consistent_prevout() {
+        let mut wrong_amount = mixed_input_psbt();
+        wrong_amount.inputs[1].witness_utxo.as_mut().unwrap().value = bitcoin::Amount::from_sat(1);
+        assert_amount_rejected(&wrong_amount, |e| {
+            matches!(e, BitcoinError::InputValueTampered(_))
+        });
+
+        let mut psbt = mixed_input_psbt();
+        psbt.inputs[1].witness_utxo.as_mut().unwrap().script_pubkey = ScriptBuf::new();
+        assert_amount_rejected(&psbt, |e| matches!(e, BitcoinError::InputValueTampered(_)));
+        psbt.inputs[1].witness_utxo = None;
+        psbt.unsigned_tx.input[1].previous_output.vout = 1;
+        assert_amount_rejected(&psbt, |e| matches!(e, BitcoinError::InvalidInput));
+        psbt.unsigned_tx.input[1].previous_output = psbt.unsigned_tx.input[0].previous_output;
+        assert_amount_rejected(
+            &psbt,
+            |e| matches!(e, BitcoinError::InvalidTransaction(msg) if msg.contains("txid")),
+        );
+        psbt.inputs[1].non_witness_utxo = None;
+        assert_amount_rejected(
+            &psbt,
+            |e| matches!(e, BitcoinError::InvalidTransaction(msg) if msg.contains("missing previous output")),
+        );
+    }
+
+    #[test]
+    fn reject_input_and_output_total_overflow() {
+        let overflow = |e: &BitcoinError| matches!(e, BitcoinError::InvalidTransaction(msg) if msg.contains("overflows"));
+        let mut inputs = mixed_input_psbt();
+        inputs.inputs[0].witness_utxo.as_mut().unwrap().value = bitcoin::Amount::from_sat(u64::MAX);
+        assert_amount_rejected(&inputs, overflow);
+
+        let mut outputs = testnet_witness_psbt();
+        let mut output = outputs.unsigned_tx.output[0].clone();
+        output.value = bitcoin::Amount::from_sat(u64::MAX);
+        outputs.unsigned_tx.output.push(output);
+        outputs.outputs.push(Output::default());
+        assert_amount_rejected(&outputs, overflow);
+    }
+
     #[test]
     fn test_new_sign() {
         {
-            let psbt_hex = "70736274ff01005202000000016d41e6873468f85aff76d7709a93b47180ea0784edaac748228d2c474396ca550000000000fdffffff01a00f0000000000001600146623828c1f87be7841a9b1cc360d38ae0a8b6ed0000000000001011f6817000000000000160014d0c4a3ef09e997b6e99e397e518fe3e41a118ca1220602e7ab2537b5d49e970309aae06e9e49f36ce1c9febbd44ec8e0d1cca0b4f9c3191873c5da0a54000080010000800000008000000000000000000000";
-            let psbt = Psbt::deserialize(&Vec::from_hex(psbt_hex).unwrap()).unwrap();
-            let mut wrapper = WrappedPsbt { psbt };
-            let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
-            let master_fingerprint = bitcoin::bip32::Fingerprint::from_str("73c5da0a").unwrap();
+            let mut wrapper = WrappedPsbt {
+                psbt: testnet_witness_psbt(),
+            };
+            let seed = abandon_seed();
+            let master_fingerprint = Fingerprint::from_str("73c5da0a").unwrap();
             let result = wrapper.sign(&seed, master_fingerprint).unwrap();
             let psbt_result = result.serialize().encode_hex::<String>();
             assert_eq!("70736274ff01005202000000016d41e6873468f85aff76d7709a93b47180ea0784edaac748228d2c474396ca550000000000fdffffff01a00f0000000000001600146623828c1f87be7841a9b1cc360d38ae0a8b6ed0000000000001011f6817000000000000160014d0c4a3ef09e997b6e99e397e518fe3e41a118ca1220202e7ab2537b5d49e970309aae06e9e49f36ce1c9febbd44ec8e0d1cca0b4f9c319483045022100e2b9a7963bed429203bbd73e5ea000bfe58e3fc46ef8c1939e8cf8d1cf8460810220587ba791fc2a42445db70e2b3373493a19e6d5c47a2af0447d811ff479721b0001220602e7ab2537b5d49e970309aae06e9e49f36ce1c9febbd44ec8e0d1cca0b4f9c3191873c5da0a54000080010000800000008000000000000000000000", psbt_result);
@@ -1618,15 +2045,80 @@ mod tests {
         }
     }
 
+    fn testnet_taproot_psbt() -> Psbt {
+        let psbt_hex = "70736274ff01005e02000000013aee4d6b51da574900e56d173041115bd1e1d01d4697a845784cf716a10c98060000000000ffffffff0100190000000000002251202258f2d4637b2ca3fd27614868b33dee1a242b42582d5474f51730005fa99ce8000000000001012bbc1900000000000022512022f3956cc27a6a9b0e0003a0afc113b04f31b95d5cad222a65476e8440371bd1010304000000002116b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d190073c5da0a5600008001000080000000800000000002000000011720b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d011820c913dc9a8009a074e7bbc493b9d8b7e741ba137f725f99d44fbce99300b2bb0a0000";
+        Psbt::deserialize(&Vec::from_hex(psbt_hex).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn taproot_labels_and_signs_only_the_verified_wallet_input() {
+        let context = || account_context("m/86'/1'/0'");
+        let fp = context().master_fingerprint;
+        let psbt = testnet_taproot_psbt();
+        let mine = &psbt.inputs[0];
+        let actual_address = Address::from_script(
+            &mine.witness_utxo.as_ref().unwrap().script_pubkey,
+            network::Network::BitcoinTestnet,
+        )
+        .unwrap()
+        .to_string();
+        let (_, (_, path)) = mine.tap_key_origins.values().next().unwrap();
+        let expected_path = path.to_string().to_uppercase();
+        let mut different_path = mine.clone();
+        let (_, (_, path)) = different_path.tap_key_origins.values_mut().next().unwrap();
+        *path = DerivationPath::from_str("m/86'/1'/0'/0/3").unwrap();
+        let mut different_commitment = mine.clone();
+        assert!(different_commitment.tap_merkle_root.take().is_some());
+        let mut missing_metadata = mine.clone();
+        missing_metadata.tap_internal_key = None;
+        for unverified in [different_path, different_commitment, missing_metadata] {
+            let mut mixed = psbt.clone();
+            let mut second = mixed.unsigned_tx.input[0].clone();
+            second.previous_output.vout += 1;
+            mixed.unsigned_tx.input.push(second);
+            mixed.inputs.push(unverified.clone());
+            let bytes = mixed.serialize();
+            if unverified.tap_internal_key.is_some() {
+                assert!(crate::check_psbt(bytes.clone(), context()).is_err());
+                assert!(crate::review_psbt(&bytes, context()).is_err());
+                continue;
+            }
+            crate::check_psbt(bytes.clone(), context()).unwrap();
+            let (display, review) = crate::review_psbt(&bytes, context()).unwrap();
+            assert!(display.detail.from[0].need_sign);
+            assert_eq!(display.detail.from[0].path.as_ref(), Some(&expected_path));
+            let skipped = &display.detail.from[1];
+            assert!(skipped.path.is_none());
+            assert!(!skipped.is_external);
+            assert!(!skipped.need_sign);
+            assert_eq!(skipped.address.as_ref(), Some(&actual_address));
+            let signed = review.sign(&bytes, &abandon_seed(), fp).unwrap();
+            assert!(signed.inputs[0].tap_key_sig.is_some());
+            assert_eq!(signed.inputs[1], unverified);
+            let (display, _) = crate::review_psbt(&signed.serialize(), context()).unwrap();
+            assert_eq!(display.detail.from[0].path.as_ref(), Some(&expected_path));
+            assert!(!display.detail.from[0].need_sign);
+        }
+    }
+
     #[test]
     fn test_taproot_sign() {
         {
-            let psbt_hex = "70736274ff01005e02000000013aee4d6b51da574900e56d173041115bd1e1d01d4697a845784cf716a10c98060000000000ffffffff0100190000000000002251202258f2d4637b2ca3fd27614868b33dee1a242b42582d5474f51730005fa99ce8000000000001012bbc1900000000000022512022f3956cc27a6a9b0e0003a0afc113b04f31b95d5cad222a65476e8440371bd1010304000000002116b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d190073c5da0a5600008001000080000000800000000002000000011720b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d011820c913dc9a8009a074e7bbc493b9d8b7e741ba137f725f99d44fbce99300b2bb0a0000";
-            let psbt = Psbt::deserialize(&Vec::from_hex(psbt_hex).unwrap()).unwrap();
-            let mut wrapper = WrappedPsbt { psbt };
-            let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
-            let master_fingerprint = bitcoin::bip32::Fingerprint::from_str("73c5da0a").unwrap();
-            let result = wrapper.sign(&seed, master_fingerprint).unwrap();
+            let psbt = testnet_taproot_psbt();
+            let bytes = psbt.serialize();
+            let seed = abandon_seed();
+            let context = account_context("m/86'/1'/0'");
+            let fp = context.master_fingerprint;
+            let (_, review) = crate::review_psbt(&bytes, context).unwrap();
+            let result = review.sign(&bytes, &seed, fp).unwrap();
+            let (display, _) =
+                crate::review_psbt(&result.serialize(), account_context("m/86'/1'/0'")).unwrap();
+            assert!(!display.detail.from[0].need_sign);
+            let mut changed = result.clone();
+            changed.unsigned_tx.output[0].value = bitcoin::Amount::from_sat(1);
+            assert!(
+                crate::review_psbt(&changed.serialize(), account_context("m/86'/1'/0'")).is_err()
+            );
             let psbt_result = result.serialize().encode_hex::<String>();
             assert_eq!("70736274ff01005e02000000013aee4d6b51da574900e56d173041115bd1e1d01d4697a845784cf716a10c98060000000000ffffffff0100190000000000002251202258f2d4637b2ca3fd27614868b33dee1a242b42582d5474f51730005fa99ce8000000000001012bbc1900000000000022512022f3956cc27a6a9b0e0003a0afc113b04f31b95d5cad222a65476e8440371bd10103040000000001134092864dc9e56b6260ecbd54ec16b94bb597a2e6be7cca0de89d75e17921e0e1528cba32dd04217175c237e1835b5db1c8b384401718514f9443dce933c6ba9c872116b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d190073c5da0a5600008001000080000000800000000002000000011720b68df382cad577d8304d5a8e640c3cb42d77c10016ab754caa4d6e68b6cb296d011820c913dc9a8009a074e7bbc493b9d8b7e741ba137f725f99d44fbce99300b2bb0a0000", psbt_result);
         }
@@ -1739,8 +2231,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_multisig_wallet_config_validates_input_script() {
+    fn testnet_multisig() -> (Psbt, ParseContext) {
         let psbt_hex = "70736274ff01005e0200000001d8d89245a905abe9e2ab7bb834ebbc50a75947c82f96eeec7b38e0b399a62c490000000000fdffffff0158070000000000002200202b9710701f5c944606bb6bab82d2ef969677d8b9d04174f59e2a631812ae739bf76c27004f01043587cf0473f7e9418000000147f2d1b4bef083e346eb1949bcd8e2b59f95d8391a9eb4e1ea9005df926585480365fd7b1eca553df2c4e17bc5b88384ceda3d0d98fa3145cff5e61e471671a0b214c45358fa300000800100008000000080010000804f01043587cf04bac1483980000001a73adbe2878487634dcbfc3f7ebde8b1fc994f1ec06860cf01c3fe2ea791ddb602e62a2a9973ee6b3a7af47c229a5bde70bca59bd04bbb297f5693d7aa256b976d1473c5da0a3000008001000080000000800100008000010120110800000000000017a914980ec372495334ee232575505208c0b2e142dbb5872202032ed737f53936afb128247fc71a0b0b5be4d9348e9a48bfda9ef31efe3e45fa2e47304402203109d97095c61395881d6f75093943b16a91e1a4fff73bf193fcfe6e7689a35c02203bd187fed5bba45ee2c322911b8abb07f1d091520f5598259047d0dee058a75e01010304010000000104220020ffac81e598dd9856d08bd6c55b712fd23ea8522bd075fcf48ed467ced2ee015601054752210267ea4562439356307e786faf40503730d8d95a203a0e345cb355a5dfa03fce0321032ed737f53936afb128247fc71a0b0b5be4d9348e9a48bfda9ef31efe3e45fa2e52ae2206032ed737f53936afb128247fc71a0b0b5be4d9348e9a48bfda9ef31efe3e45fa2e1cc45358fa30000080010000800000008001000080000000000000000022060267ea4562439356307e786faf40503730d8d95a203a0e345cb355a5dfa03fce031c73c5da0a3000008001000080000000800100008000000000000000000000";
         let psbt = Psbt::deserialize(&Vec::from_hex(psbt_hex).unwrap()).unwrap();
         let mut derivations = Vec::new();
@@ -1765,12 +2256,50 @@ mod tests {
             config_text: String::new(),
             network: MultiSigNetwork::TestNet,
         };
-        let mut context = ParseContext {
+        let context = ParseContext {
             master_fingerprint: Fingerprint::from_str("73c5da0a").unwrap(),
             extended_public_keys: BTreeMap::new(),
             verify_code: Some("test".to_string()),
             multisig_wallet_config: Some(config),
         };
+        (psbt, context)
+    }
+
+    #[test]
+    fn single_wallet_rejects_unverified_multisig_input() {
+        let (mut psbt, _) = testnet_multisig();
+        psbt.xpub.clear();
+        psbt.inputs[0].partial_sigs.clear();
+        let key_path = psbt.inputs[0]
+            .bip32_derivation
+            .values()
+            .find(|(fp, _)| *fp == testnet_context().master_fingerprint)
+            .unwrap()
+            .1
+            .clone();
+        let parent = DerivationPath::from(&key_path.as_ref()[..key_path.len() - 2]);
+        let context = account_context(&parent.to_string());
+        assert!(matches!(
+            crate::review_psbt(&psbt.serialize(), context),
+            Err(BitcoinError::MultiSigInputError(_))
+        ));
+    }
+
+    #[test]
+    fn multisig_review_rejects_native_signing_outside_the_selected_wallet() {
+        let (mut psbt, context) = testnet_multisig();
+        psbt.inputs[0].partial_sigs.clear();
+        let single = testnet_witness_psbt();
+        psbt.unsigned_tx.input.extend(single.unsigned_tx.input);
+        psbt.inputs.extend(single.inputs);
+        let bytes = psbt.serialize();
+        assert!(crate::review_psbt(&bytes, context).is_err());
+        assert!(crate::check_psbt(bytes, testnet_multisig().1).is_err());
+    }
+
+    #[test]
+    fn test_multisig_wallet_config_validates_input_script() {
+        let (psbt, mut context) = testnet_multisig();
         let wrapper = WrappedPsbt { psbt };
         let input = wrapper.psbt.inputs[0].clone();
         assert!(wrapper.check_my_wallet_type(&input, &context).is_ok());

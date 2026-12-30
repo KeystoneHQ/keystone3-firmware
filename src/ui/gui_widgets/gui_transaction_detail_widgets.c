@@ -28,6 +28,8 @@
 #include "general/eapdu_services/service_resolve_ur.h"
 #ifdef WEB3_VERSION
 #include "gui_eth.h"
+#include "gui_sui.h"
+#include "gui_ton.h"
 #include "gui_ar.h"
 #endif
 #ifndef COMPILE_SIMULATOR
@@ -190,6 +192,7 @@ void GuiTransactionDetailDeInit()
     GUI_DEL_OBJ(g_fingerSingContainer)
     GuiDeleteKeyboardWidget(g_keyboardWidget);
     if (g_pageWidget != NULL) {
+        g_signSlider = NULL;
         DestroyPageWidget(g_pageWidget);
         g_pageWidget = NULL;
     }
@@ -249,13 +252,40 @@ void GuiTransactionDetailParseSuccess(void *param)
             SetCoinWallet(g_pageWidget->navBarWidget, g_chainType,
                           _("transaction_parse_confirm_message"));
         }
+    } else if (g_viewType == AptosTx) {
+        PtrT_TransactionParseResult_DisplayAptosTx result =
+            (PtrT_TransactionParseResult_DisplayAptosTx)param;
+        if (result->data == NULL || result->data->detail == NULL || result->data->detail[0] == '\0') {
+            GuiTransactionParseFailed();
+            return;
+        }
+        if (result->data->is_msg) {
+            SetCoinWallet(g_pageWidget->navBarWidget, g_chainType,
+                          _("transaction_parse_confirm_message"));
+        }
     }
 #endif
-    GuiTemplateReload(g_pageWidget->contentZone, g_viewType);
-    if (!g_needSign) {
-        GuiCreateErrorCodeWindow(ERR_MULTISIG_TRANSACTION_ALREADY_SIGNED, NULL, (ErrorWindowCallback)GuiCloseCurrentWorkingView);
+    void *detailPage = GuiTemplateReload(g_pageWidget->contentZone, g_viewType);
+#ifdef WEB3_VERSION
+    if ((g_viewType == AptosTx || g_viewType == SuiSignMessageHash || g_viewType == IotaSignMessageHash ||
+         g_viewType == TonTx || g_viewType == TonSignProof) && detailPage == NULL) {
+        GuiTransactionParseFailed();
+        return;
     }
-    bool isCanSign = g_needSign && GuiCheckIsTransactionSign();
+#else
+    (void)detailPage;
+#endif
+    if (g_signSlider == NULL) {
+        return;
+    }
+    if (!g_needSign) {
+        lv_obj_add_state(g_signSlider, LV_STATE_DISABLED);
+        lv_obj_add_flag(lv_obj_get_parent(g_signSlider), LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *notice = GuiCreateIllustrateLabel(g_pageWidget->contentZone, "Nothing to sign");
+        lv_obj_align(notice, LV_ALIGN_BOTTOM_MID, 0, -42);
+        return;
+    }
+    bool isCanSign = GuiCheckIsTransactionSign();
     if (!isCanSign) {
         lv_obj_add_state(g_signSlider, LV_STATE_DISABLED);
         lv_obj_set_style_bg_img_src(g_signSlider, &imgDenySign, LV_PART_KNOB);
@@ -267,6 +297,13 @@ void GuiTransactionDetailParseSuccess(void *param)
 
 void GuiTransactionDetailVerifyPasswordSuccess(void)
 {
+#ifdef WEB3_VERSION
+    if ((g_viewType == SuiSignMessageHash && !GuiSuiHashReviewReady()) ||
+            (g_viewType == IotaSignMessageHash && !GuiIotaHashReviewReady()) ||
+            ((g_viewType == TonTx || g_viewType == TonSignProof) && !GuiTonReviewCanSign())) {
+        return;
+    }
+#endif
     if (!g_needSign) {
         return;
     }
@@ -366,7 +403,7 @@ static void GuiTransactionDetailNavBarInit()
         SetCoinWallet(g_pageWidget->navBarWidget, g_chainType, _("ton_sign_proof_title"));
     } else if (isCatalystVotingRegistration(g_viewType)) {
         SetCoinWallet(g_pageWidget->navBarWidget, g_chainType, _("catalyst_voting_registration"));
-    } else if (g_viewType == SuiSignMessageHash) {
+    } else if (g_viewType == SuiSignMessageHash || g_viewType == IotaSignMessageHash) {
         SetCoinWallet(g_pageWidget->navBarWidget, g_chainType, _("confirm_transaction_hash"));
     } else if (g_viewType == CardanoSignTxHash) {
         SetCoinWallet(g_pageWidget->navBarWidget, g_chainType, _("confirm_transaction_hash"));
@@ -468,6 +505,15 @@ static void RecognizeFailHandler(lv_timer_t *timer)
 static bool GuiCheckIsTransactionSign(void)
 {
 #ifdef WEB3_VERSION
+    if (g_viewType == SuiSignMessageHash) {
+        return GuiSuiHashReviewReady();
+    }
+    if (g_viewType == IotaSignMessageHash) {
+        return GuiIotaHashReviewReady();
+    }
+    if (g_viewType == TonTx || g_viewType == TonSignProof) {
+        return GuiTonReviewCanSign();
+    }
     if (GetEthPermitCantSign(NULL, NULL)) {
         return false;
     }
@@ -477,9 +523,8 @@ static bool GuiCheckIsTransactionSign(void)
 
 bool supportBlindSigning(uint8_t viewType)
 {
-    // now we only support blind signing for Sui and Cardano
 #ifdef WEB3_VERSION
-    return viewType == SuiSignMessageHash || viewType == CardanoSignTxHash;
+    return viewType == SuiSignMessageHash || viewType == IotaSignMessageHash || viewType == CardanoSignTxHash;
 #else
     return false;
 #endif

@@ -27,15 +27,11 @@ static GetListItemKeyFunc GetCosmosListItemKey(char *type);
 static GetListLenFunc GetCosmosListLen(char *type);
 static GetContSizeFunc GetAdaContainerSize(char *type);
 static GetContSizeFunc GetCosmosContainerSize(char *type);
-static GetContSizeFunc GetEthContainerSize(char *type);
 static GetContSizeFunc GetSolObjPos(char *type);
 
 GetContSizeFunc GetOtherChainContainerSize(char *type, GuiRemapViewType remapIndex)
 {
     switch (remapIndex) {
-    case REMAPVIEW_ETH:
-    case REMAPVIEW_ETH_TYPEDDATA:
-        return GetEthContainerSize(type);
     case REMAPVIEW_COSMOS:
         return GetCosmosContainerSize(type);
     case REMAPVIEW_ADA:
@@ -97,6 +93,8 @@ GetCustomContainerFunc GetOtherChainCustomFunc(char *funcName)
         return GuiTonProofOverview;
     } else if (!strcmp(funcName, "GuiTonProofRawData")) {
         return GuiTonProofRawData;
+    } else if (!strcmp(funcName, "GuiEthTypedDataDomain")) {
+        return GuiEthTypedDataDomain;
     } else if (!strcmp(funcName, "GuiEthTxOverview")) {
         return GuiEthTxOverview;
     } else if (!strcmp(funcName, "GuiEthTxDetails")) {
@@ -109,10 +107,10 @@ GetCustomContainerFunc GetOtherChainCustomFunc(char *funcName)
         return GuiArDataItemOverview;
     } else if (!strcmp(funcName, "GuiArDataItemDetail")) {
         return GuiArDataItemDetail;
-    } else if (!strcmp(funcName, "GuiShowSuiSignMessageHashOverview")) {
-        return GuiShowSuiSignMessageHashOverview;
-    } else if (!strcmp(funcName, "GuiShowSuiSignMessageHashDetails")) {
-        return GuiShowSuiSignMessageHashDetails;
+    } else if (!strcmp(funcName, "GuiShowIotaSignMessageHash")) {
+        return GuiShowIotaSignMessageHash;
+    } else if (!strcmp(funcName, "GuiShowSuiSignMessageHash")) {
+        return GuiShowSuiSignMessageHash;
     } else if (!strcmp(funcName, "GuiShowAdaSignTxHashOverview")) {
         return GuiShowAdaSignTxHashOverview;
     } else if (!strcmp(funcName, "GuiShowAdaSignTxHashDetails")) {
@@ -159,10 +157,6 @@ GetObjStateFunc GuiOtherChainStateFuncGet(char *type)
 {
     if (!strcmp(type, "GetEthTypeDataHashExist")) {
         return GetEthTypeDataHashExist;
-    } else if (!strcmp(type, "GetEthTypeDataChainExist")) {
-        return GetEthTypeDataChainExist;
-    } else if (!strcmp(type, "GetEthTypeDataVersionExist")) {
-        return GetEthTypeDataVersionExist;
     } else if (!strcmp(type, "GetEthMessageFromExist")) {
         return GetEthMessageFromExist;
     } else if (!strcmp(type, "GetEthMessageFromNotExist")) {
@@ -607,24 +601,10 @@ static GetLabelDataFunc GuiEthPersonalMessageTextFuncGet(char *type)
 
 static GetLabelDataFunc GuiEthTypedDataTextFuncGet(char *type)
 {
-    if (!strcmp(type, "GetEthTypedDataDomianName")) {
-        return GetEthTypedDataDomianName;
-    } else if (!strcmp(type, "GetEthTypedDataDomianVersion")) {
-        return GetEthTypedDataDomianVersion;
-    } else if (!strcmp(type, "GetEthTypedDataDomianChainId")) {
-        return GetEthTypedDataDomianChainId;
-    } else if (!strcmp(type, "GetEthTypedDataDomianVerifyContract")) {
-        return GetEthTypedDataDomianVerifyContract;
-    } else if (!strcmp(type, "GetEthTypedDataDomianSalt")) {
-        return GetEthTypedDataDomianSalt;
-    } else if (!strcmp(type, "GetEthTypedDataMessage")) {
+    if (!strcmp(type, "GetEthTypedDataMessage")) {
         return GetEthTypedDataMessage;
     } else if (!strcmp(type, "GetEthTypedDataFrom")) {
         return GetEthTypedDataFrom;
-    } else if (!strcmp(type, "GetEthTypedDataPrimayType")) {
-        return GetEthTypedDataPrimayType;
-    } else if (!strcmp(type, "GetEthGetSignerAddress")) {
-        return GetEthGetSignerAddress;
     } else if (!strcmp(type, "GetEthTypedDataMessageHash")) {
         return GetEthTypedDataMessageHash;
     } else if (!strcmp(type, "GetEthTypedDataSafeTxHash")) {
@@ -691,14 +671,6 @@ static GetListLenFunc GetCosmosListLen(char *type)
 {
     if (!strcmp(type, "GetCosmosMsgLen")) {
         return GetCosmosMsgLen;
-    }
-    return NULL;
-}
-
-static GetContSizeFunc GetEthContainerSize(char *type)
-{
-    if (!strcmp(type, "GetEthTypeDomainSize")) {
-        return GetEthTypeDomainSize;
     }
     return NULL;
 }

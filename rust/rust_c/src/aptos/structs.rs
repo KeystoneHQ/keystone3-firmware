@@ -19,7 +19,7 @@ impl From<AptosTx> for DisplayAptosTx {
             .get_formatted_json()
             .unwrap_or(Value::String("".to_string()))
         {
-            Value::String(s) => s,
+            Value::String(s) => app_utils::compact_byte_arrays(&s),
             _ => "".to_string(),
         };
         Self {

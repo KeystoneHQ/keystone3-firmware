@@ -9,12 +9,25 @@ permissions:
 
 jobs:
   manifest:
-    name: Read release manifest
+    name: Approve release run and read manifest
+    environment: firmware-release
+    permissions:
+      contents: read
+      actions: read
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.read.outputs.matrix }}
     steps:
+      - name: Require a member's release approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          approvals=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")
+          if ! jq -e 'any(.[]; .state == "approved" and .user.type == "User" and any(.environments[]; .name == "firmware-release"))' <<< "$approvals"; then
+            echo "::error::Missing release approval. Configure Required reviewers on the firmware-release environment."
+            exit 1
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false

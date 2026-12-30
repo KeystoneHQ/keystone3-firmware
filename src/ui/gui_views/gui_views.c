@@ -369,6 +369,10 @@ void *GuiCreateErrorCodeWindow(int32_t errCode, lv_obj_t **param, ErrorWindowCal
         titleText = _("scan_qr_code_error_invalid_qrcode");
         descText = _("scan_qr_code_error_invalid_qrcode_desc");
         break;
+    case ERR_INVALID_PSBT_FILE:
+        titleText = _("multisig_import_xpub_error_title");
+        descText = _("mutlisig_transaction_already_signed_desc");
+        break;
     case ERR_INVALID_FILE:
         titleText = _("scan_qr_code_error_invalid_wallet_file");
         descText = _("scan_qr_code_error_invalid_wallet_file_desc");
@@ -408,6 +412,20 @@ void *GuiCreateRustErrorWindow(int32_t errCode, const char* errMessage, lv_obj_t
     const char *descText = _("Oops, Something happened");
 
     switch (errCode) {
+#ifdef CYPHERPUNK_VERSION
+    case ZcashUnsupportedMnemonic:
+        descText = _("zcash_shamir_warning_desc");
+        break;
+    case ZcashBonsaiPassphraseKeyRequest:
+        descText = _("zcash_bonsai_passphrase_key_error");
+        break;
+    case ZcashBonsaiInsufficientEntropy:
+        descText = _("zcash_bonsai_seed_error");
+        break;
+#endif
+    case NotSupportURTypeError:
+        descText = _("scan_qr_code_unsupported_type");
+        break;
     case BitcoinNoMyInputs:
     case BitcoinWalletTypeError:
     case MasterFingerprintMismatch:

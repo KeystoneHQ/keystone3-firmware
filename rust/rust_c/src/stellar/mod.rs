@@ -11,7 +11,7 @@ use crate::common::ur::{UREncodeResult, FRAGMENT_MAX_LENGTH_DEFAULT};
 use crate::common::utils::{convert_c_char, recover_c_char};
 use crate::extract_array;
 use crate::extract_ptr_with_type;
-use app_stellar::strkeys::{sign_hash, sign_signature_base};
+use app_stellar::strkeys::{sign_hash, sign_signature_base, valid_signing_path};
 use app_stellar::{address::get_address, base_to_xdr};
 
 use structs::DisplayStellarTx;
@@ -79,6 +79,13 @@ pub unsafe extern "C" fn stellar_check_tx(
     if let Ok(mfp) = (mfp.try_into() as Result<[u8; 4], _>) {
         let derivation_path: ur_registry::crypto_key_path::CryptoKeyPath =
             sign_request.get_derivation_path();
+        if !derivation_path
+            .get_path()
+            .as_deref()
+            .is_some_and(valid_signing_path)
+        {
+            return TransactionCheckResult::from(RustCError::InvalidHDPath).c_ptr();
+        }
         if let Some(ur_mfp) = derivation_path.get_source_fingerprint() {
             return if mfp == ur_mfp {
                 TransactionCheckResult::new().c_ptr()

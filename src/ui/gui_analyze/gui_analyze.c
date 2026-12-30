@@ -536,7 +536,12 @@ static void GuiPagedTextDelete(lv_event_t *event)
 static lv_obj_t *GuiWidgetPagedText(lv_obj_t *parent, cJSON *json)
 {
     lv_obj_t *obj = lv_obj_create(parent);
-    lv_obj_set_size(obj, lv_pct(100), 360);
+    cJSON *size = cJSON_GetObjectItem(json, "size");
+    if (size != NULL) {
+        lv_obj_set_size(obj, cJSON_GetArrayItem(size, 0)->valueint, cJSON_GetArrayItem(size, 1)->valueint);
+    } else {
+        lv_obj_set_size(obj, lv_pct(100), 360);
+    }
     lv_obj_set_style_pad_all(obj, 0, LV_PART_MAIN);
     lv_obj_set_style_border_width(obj, 0, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -1280,6 +1285,10 @@ void *GuiTemplateReload(lv_obj_t *parent, uint8_t index)
 #ifdef COMPILE_SIMULATOR
     if (g_reMapIndex != REMAPVIEW_BTC && g_reMapIndex != REMAPVIEW_BTC_MESSAGE
 #ifdef WEB3_VERSION
+            && g_reMapIndex != REMAPVIEW_ETH && g_reMapIndex != REMAPVIEW_ETH_TYPEDDATA
+            && g_reMapIndex != REMAPVIEW_ETH_PERSONAL_MESSAGE
+            && g_reMapIndex != REMAPVIEW_TON && g_reMapIndex != REMAPVIEW_TON_SIGNPROOF
+            && g_reMapIndex != REMAPVIEW_IOTA
             && g_reMapIndex != REMAPVIEW_SOL && g_reMapIndex != REMAPVIEW_SOL_MESSAGE
 #endif
        ) {
@@ -1289,7 +1298,7 @@ void *GuiTemplateReload(lv_obj_t *parent, uint8_t index)
 
     if (g_tableView == NULL || g_analyzeTabview.obj[0] == NULL) {
 #ifdef WEB3_VERSION
-        if (g_analyzeTabview.obj[0] == NULL && (g_reMapIndex == REMAPVIEW_IOTA || g_reMapIndex == REMAPVIEW_IOTA_SIGN_MESSAGE_HASH)) {
+        if (g_analyzeTabview.obj[0] == NULL && g_reMapIndex == REMAPVIEW_IOTA) {
             GuiRefreshOnePage();
         }
 #endif

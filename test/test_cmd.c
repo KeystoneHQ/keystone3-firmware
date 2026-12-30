@@ -1000,7 +1000,8 @@ static void SdCardTestFunc(int argc, char *argv[])
         FormatSdFatfs();
     } else if (strcmp(argv[0], "info") == 0) {
         printf("SdCardGetSectorSize=%d\n", SdCardGetSectorSize());
-        printf("SdCardGetSectorCount=%d\n", SdCardGetSectorCount());
+        uint64_t sectors = SdCardGetSectorCount();
+        printf("SdCardGetSectorCount=0x%X%08X\n", (unsigned int)(sectors >> 32), (unsigned int)sectors);
     }
 }
 
@@ -1763,9 +1764,24 @@ static void RustTestSignPSBT(int argc, char *argv[])
     GetAccountSeed(GetCurrentAccountIndex(), seed, SecretCacheGetPassword());
     uint8_t mfp[4] = {0};
     GetMasterFingerPrint(mfp);
-    UREncodeResult *result = btc_sign_psbt(crypto_psbt, seed, len, mfp, sizeof(mfp));
-    printf("is multi part: %d\r\n", result->is_multi_part);
-    printf("data, %s\r\n", result->data);
+    char *path = "m/84'/1'/0'";
+    SimpleResponse_c_char *xpub = get_extended_pubkey_by_seed(seed, len, path);
+    if (xpub->data != NULL) {
+        ExtendedPublicKey key = {.path = path, .xpub = xpub->data};
+        CSliceFFI_ExtendedPublicKey keys = {.data = &key, .size = 1};
+        TransactionParseResult_DisplayTx *review = btc_parse_psbt(crypto_psbt, mfp, sizeof(mfp), &keys, NULL);
+        if (review->data != NULL) {
+            UREncodeResult *result = btc_sign_psbt(crypto_psbt, seed, len, mfp, sizeof(mfp), review->data);
+            if (result->data != NULL) {
+                printf("data, %s\r\n", result->data);
+            }
+            free_ur_encode_result(result);
+        }
+        free_TransactionParseResult_DisplayTx(review);
+    }
+    memset_s(seed, sizeof(seed), 0, sizeof(seed));
+    free_simple_response_c_char(xpub);
+    free_ur_parse_result(ur);
 }
 
 static void RustTestGetAddressLTCSucceed(int argc, char *argv[])

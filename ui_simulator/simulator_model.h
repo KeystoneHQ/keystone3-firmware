@@ -81,27 +81,7 @@ extern bool g_reboot;
 #include "multi/web3/gui_trx_template.h"
 #include "multi/web3/gui_general_analyze.h"
 #define GUI_ANALYZE_OBJ_SURPLUS           \
-    { \
-        REMAPVIEW_ETH, \
-        PC_SIMULATOR_PATH "/page_eth.json", \
-        GuiGetEthData, \
-        NULL, \
-        FreeEthMemory, \
-    }, \
-    { \
-        REMAPVIEW_ETH_PERSONAL_MESSAGE, \
-        PC_SIMULATOR_PATH "/page_eth_person.json", \
-        GuiGetEthPersonalMessage, \
-        GetEthPersonalMessageType, \
-        FreeEthMemory, \
-    }, \
-    { \
-        REMAPVIEW_ETH_TYPEDDATA, \
-        PC_SIMULATOR_PATH "/page_eth_type.json", \
-        GuiGetEthTypeData, \
-        NULL, \
-        FreeEthMemory, \
-    }, \
+    GUI_ETH_ANALYZE_ENTRIES, \
     { \
         REMAPVIEW_TRX, \
         GUI_TRX_PAGE_TEMPLATE, \
@@ -139,21 +119,21 @@ extern bool g_reboot;
     }, \
     { \
         REMAPVIEW_IOTA, \
-        PC_SIMULATOR_PATH "/page_iota.json", \
+        GUI_IOTA_PAGE_TEMPLATE, \
         GuiGetIotaData, \
         NULL, \
         FreeIotaMemory, \
     }, \
     { \
         REMAPVIEW_IOTA_SIGN_MESSAGE_HASH, \
-        PC_SIMULATOR_PATH "/page_iota_sign_hash.json", \
+        GUI_IOTA_HASH_TEMPLATE, \
         GuiGetIotaSignMessageHashData, \
         NULL, \
         FreeIotaMemory, \
     }, \
     { \
         REMAPVIEW_SUI_SIGN_MESSAGE_HASH, \
-        PC_SIMULATOR_PATH "/page_sui_sign_hash.json", \
+        GUI_SUI_HASH_TEMPLATE, \
         GuiGetSuiSignMessageHashData, \
         NULL, \
         FreeSuiMemory \
@@ -174,7 +154,7 @@ extern bool g_reboot;
     }, \
     { \
         REMAPVIEW_APT, \
-        PC_SIMULATOR_PATH "/page_eth.json", \
+        GUI_APT_PAGE_TEMPLATE, \
         GuiGetAptosData, \
         NULL, \
         FreeAptosMemory, \
@@ -251,17 +231,17 @@ extern bool g_reboot;
     }, \
     { \
         REMAPVIEW_TON, \
-        PC_SIMULATOR_PATH "/page_ton.json", \
+        GUI_TON_TX_TEMPLATE, \
         GuiGetTonGUIData, \
         NULL, \
-        FreeArMemory, \
+        FreeTonMemory, \
     }, \
     { \
         REMAPVIEW_TON_SIGNPROOF, \
-        PC_SIMULATOR_PATH "/page_ton_proof.json", \
+        GUI_TON_PROOF_TEMPLATE, \
         GuiGetTonProofGUIData, \
         NULL, \
-        FreeArMemory, \
+        FreeTonMemory, \
     }, \
     { \
         REMAPVIEW_AVAX, \

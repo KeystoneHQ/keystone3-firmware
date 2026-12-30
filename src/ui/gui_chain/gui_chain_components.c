@@ -175,6 +175,13 @@ lv_obj_t *CreateTransactionOvewviewCard(lv_obj_t *parent, const char* title1, co
 
 lv_obj_t *CreateTransactionOverviewCardWithWidth(lv_obj_t *parent, const char* title1, const char* text1, const char* title2, const char* text2, uint16_t width)
 {
+    return CreateTransactionOverviewCardWithValueColor(parent, title1, text1, title2, text2, width, ORANGE_COLOR);
+}
+
+lv_obj_t *CreateTransactionOverviewCardWithValueColor(lv_obj_t *parent, const char *title1, const char *text1,
+                                                      const char *title2, const char *text2, uint16_t width,
+                                                      lv_color_t secondValueColor)
+{
     uint16_t height = 16;//top padding
     lv_obj_t *container = CreateTransactionContentContainer(parent, width, 0);
     lv_obj_align(container, LV_ALIGN_TOP_LEFT, 0, 4);
@@ -204,7 +211,7 @@ lv_obj_t *CreateTransactionOverviewCardWithWidth(lv_obj_t *parent, const char* t
 
     label = GuiCreateLabelWithFont(container, text2,
                                    GetTransactionValueFont(text2, g_defIllustrateFont, &openSansEnIllustrate));
-    lv_obj_set_style_text_color(label, ORANGE_COLOR, LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, secondValueColor, LV_PART_MAIN);
     lv_obj_update_layout(label);
     lv_obj_t *valueLabel = label;
 

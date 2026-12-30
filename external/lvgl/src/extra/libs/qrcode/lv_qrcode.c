@@ -25,6 +25,7 @@
  **********************/
 static void lv_qrcode_constructor(const lv_obj_class_t * class_p, lv_obj_t * obj);
 static void lv_qrcode_destructor(const lv_obj_class_t * class_p, lv_obj_t * obj);
+static lv_res_t qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_len, enum qrcodegen_Mask mask);
 
 /**********************
  *  STATIC VARIABLES
@@ -78,6 +79,17 @@ lv_obj_t * lv_qrcode_create(lv_obj_t * parent, lv_coord_t size, lv_color_t dark_
  */
 lv_res_t lv_qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_len)
 {
+    return qrcode_update(qrcode, data, data_len, qrcodegen_Mask_AUTO);
+}
+
+lv_res_t lv_qrcode_update_fixed_mask(lv_obj_t * qrcode, const void * data, uint32_t data_len)
+{
+    return qrcode_update(qrcode, data, data_len, qrcodegen_Mask_2);
+}
+
+/** Encode `data` with the given mask pattern and draw it on the canvas. */
+static lv_res_t qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_len, enum qrcodegen_Mask mask)
+{
     lv_color_t c;
     c.full = 1;
     lv_canvas_fill_bg(qrcode, c, LV_OPA_COVER);
@@ -117,7 +129,7 @@ lv_res_t lv_qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_le
     bool ok = qrcodegen_encodeText(data, data_tmp,
                                    qr0, qrcodegen_Ecc_LOW,
                                    qr_version, qr_version,
-                                   qrcodegen_Mask_AUTO, true);
+                                   mask, true);
 
     if (!ok) {
         lv_mem_free(qr0);

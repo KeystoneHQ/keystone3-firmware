@@ -82,7 +82,7 @@ But needs to generate a certificate for the simulator app first.
 Then build and run the simulator app, it will ask for the certificate you just created. Click "Always allow" or it will be annoying. :D
 
 How to use:
-1. Open the simulator app.
+1. Launch the simulator with `KEYSTONE_SIMULATOR_QR_FILE=0` to scan the screen.
 2. Click the `Scan` button on the home page.
 3. Place your QR code to the top layer of the screen.
 
@@ -91,9 +91,7 @@ Simulating the camera is difficult, but we have a workaround.
 
 A file `ui_simulator/assets/qrcode_data.txt` is created when you run the simulator build.
 
-To read from the text file, set `KEYSTONE_SIMULATOR_QR_FILE=1` in the simulator's environment. Set it to a path to read somewhere other than `qrcode_data.txt`. Leaving the variable unset keeps the default, which searches the host's display.
-
-Reading from the file is also lets the simulator run with no display at all, under `xvfb-run` or equivalent, which is needed for automated tests.
+By default the internal simulator reads `ui_simulator/assets/qrcode_data.txt`. Setting `KEYSTONE_SIMULATOR_QR_FILE=1` selects the same file. To use another file, supply its LVGL path, for example `KEYSTONE_SIMULATOR_QR_FILE=C:/assets/test-qr.txt`. File input also works under a virtual display for automated tests.
 
 You can scan the QR codes with your phone or other scanner tools then paste the text into the `qrcode_data.txt`, then click the scanner button in the home page, it will read the data in this file then continue process the data.
 

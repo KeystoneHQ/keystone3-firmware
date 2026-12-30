@@ -1,15 +1,15 @@
 #include "define.h"
+#include "cmsis_os.h"
 #include "user_fatfs.h"
 #include "drv_sdcard.h"
 #include "drv_sys.h"
-#include "log_print.h"
 #include "user_memory.h"
 #include "diskio.h"
 #include "drv_gd25qxx.h"
 #include "drv_sdcard.h"
-#include "sha256.h"
 #include "gui_setup_widgets.h"
 #include "account_manager.h"
+#include "flash_address.h"
 
 #define MAX_FILE_CONTENT_LEN 1000000
 #define MAX_FILE_SIZE_LIST (1024 * 256)
@@ -129,69 +129,164 @@ int FatfsFileDelete(const TCHAR* path)
 }
 
 #define FATFS_COPY_BUFFER_SIZE              4096
+#define SD_OTA_HEADER_BYTES                16
+
+static osThreadId_t volatile g_otaCopyWriter;
+
+static FRESULT VerifyCopiedHeader(FIL *file, const TCHAR *path, const uint8_t *sourceHead)
+{
+    FRESULT res = f_open(file, path, FA_READ);
+    if (res != FR_OK) {
+        return res;
+    }
+
+    uint8_t destHead[SD_OTA_HEADER_BYTES];
+    UINT bytesRead = 0;
+    res = f_read(file, destHead, sizeof(destHead), &bytesRead);
+    FRESULT closeRes = f_close(file);
+    if (res != FR_OK) {
+        return res;
+    }
+    if (bytesRead != sizeof(destHead) || memcmp(sourceHead, destHead, sizeof(destHead)) != 0) {
+        printf("SD OTA destination header mismatch\n");
+        return FR_DISK_ERR;
+    }
+    return closeRes;
+}
+
 int FatfsFileCopy(const TCHAR* source, const TCHAR* dest)
 {
-    FRESULT res;
+    FRESULT res, closeRes;
     FIL fpSource, fpDest;
-    uint32_t fileSize, actualSize, copyOffset, totalSize;
+    FATFS *destFs;
+    DWORD freeClusters;
+    FSIZE_t fileSize = 0, copyOffset = 0;
+    bool sourceOpen = false, destOpen = false;
     uint8_t *data = NULL;
     uint8_t oldPercent = 0;
+    const bool isSdUpdate = strcmp(source, "0:/keystone3.bin") == 0 && strcmp(dest, "1:/keystone3.bin") == 0;
+    uint8_t sourceHead[SD_OTA_HEADER_BYTES];
 
     printf("file copy from %s to %s\n", source, dest);
-    do {
-        res = f_open(&fpSource, source, FA_OPEN_EXISTING | FA_READ);
-        if (res) {
-            FatfsError(res);
-            if (res != FR_OK) {
-                return res;
-            }
-            break;
-        }
-        res = f_open(&fpDest, dest, FA_CREATE_ALWAYS | FA_WRITE);
-        if (res) {
-            FatfsError(res);
-            if (res != FR_OK) {
-                return res;
-            }
-            break;
-        }
-        fileSize = f_size(&fpSource);
-        data = SRAM_MALLOC(FATFS_COPY_BUFFER_SIZE);
-        totalSize = 0;
-        for (copyOffset = 0; copyOffset <= fileSize; copyOffset += FATFS_COPY_BUFFER_SIZE) {
-            if (strcmp(source, "0:/keystone3.bin") == 0 && !SdCardInsert()) {
-                res = ERR_GENERAL_FAIL;
-                break;
-            }
-
-            uint8_t percent = (fileSize - totalSize) * 100 / fileSize;
-            if (oldPercent != percent) {
-                printf("==========copy %d%%==========\n", percent);
-                oldPercent = percent;
-            }
-
-            res = f_read(&fpSource, data, FATFS_COPY_BUFFER_SIZE, &actualSize);
-            if (res) {
-                FatfsError(res);
-                break;
-            }
-            totalSize += actualSize;
-            // printf("offset=%d,actualRead=%d,totalSize=%d\n", copyOffset, actualSize, totalSize);
-            res = f_write(&fpDest, data, actualSize, &actualSize);
-            if (res) {
-                FatfsError(res);
-                break;
-            }
-        }
-
-    } while (0);
-    SRAM_FREE(data);
-    f_close(&fpSource);
-    f_close(&fpDest);
+    res = f_open(&fpSource, source, FA_OPEN_EXISTING | FA_READ);
     if (res != FR_OK) {
-        FatfsFileDelete(dest);
+        goto cleanup;
     }
-    printf("copy done\n");
+    sourceOpen = true;
+    fileSize = f_size(&fpSource);
+    if (fileSize == 0) {
+        res = FR_INVALID_PARAMETER;
+        goto cleanup;
+    }
+    data = SRAM_MALLOC(FATFS_COPY_BUFFER_SIZE);
+    if (data == NULL) {
+        res = FR_NOT_ENOUGH_CORE;
+        goto cleanup;
+    }
+    res = f_open(&fpDest, dest, FA_CREATE_ALWAYS | FA_WRITE);
+    if (res != FR_OK) {
+        goto cleanup;
+    }
+    destOpen = true;
+
+    res = f_getfree(dest, &freeClusters, &destFs);
+    if (res != FR_OK) {
+        goto cleanup;
+    }
+#if FF_MAX_SS != FF_MIN_SS
+    uint64_t clusterBytes = (uint64_t)destFs->csize * destFs->ssize;
+#else
+    uint64_t clusterBytes = (uint64_t)destFs->csize * FF_MAX_SS;
+#endif
+    uint64_t freeBytes = (uint64_t)freeClusters * clusterBytes;
+    if (freeBytes < fileSize) {
+        printf("copy space insufficient: needKiB=%lu,freeKiB=%lu\n",
+               (unsigned long)(fileSize / 1024), (unsigned long)(freeBytes / 1024));
+        res = FR_DENIED;
+        goto cleanup;
+    }
+
+    if (isSdUpdate) {
+        g_otaCopyWriter = osThreadGetId();
+    }
+    while (copyOffset < fileSize) {
+        if (strcmp(source, "0:/keystone3.bin") == 0 && !SdCardInsert()) {
+            res = FR_NOT_READY;
+            break;
+        }
+        UINT request = fileSize - copyOffset > FATFS_COPY_BUFFER_SIZE ?
+                       FATFS_COPY_BUFFER_SIZE : (UINT)(fileSize - copyOffset);
+        UINT readBytes = 0, writeBytes = 0;
+        res = f_read(&fpSource, data, request, &readBytes);
+        if (res != FR_OK || readBytes != request) {
+            printf("copy read failed: offset=%u,read=%u,expected=%u,err=%d\n",
+                   (unsigned int)copyOffset, (unsigned int)readBytes, (unsigned int)request, res);
+            if (res == FR_OK) {
+                res = FR_DISK_ERR;
+            }
+            break;
+        }
+        if (isSdUpdate && copyOffset == 0) {
+            if (readBytes < sizeof(sourceHead)) {
+                res = FR_INVALID_PARAMETER;
+                break;
+            }
+            memcpy(sourceHead, data, sizeof(sourceHead));
+        }
+        res = f_write(&fpDest, data, readBytes, &writeBytes);
+        if (res != FR_OK || writeBytes != readBytes) {
+            printf("copy write failed: offset=%u,written=%u,expected=%u,err=%d\n",
+                   (unsigned int)copyOffset, (unsigned int)writeBytes, (unsigned int)readBytes, res);
+            if (res == FR_OK) {
+                res = FR_DISK_ERR;
+            }
+            break;
+        }
+        copyOffset += writeBytes;
+        uint8_t percent = (uint64_t)copyOffset * 100 / fileSize;
+        if (oldPercent / 10 != percent / 10) {
+            printf("==========copy %d%%==========\n", percent);
+            oldPercent = percent;
+        }
+    }
+
+cleanup:
+    if (data != NULL) {
+        SRAM_FREE(data);
+    }
+    if (destOpen) {
+        closeRes = f_close(&fpDest);
+        if (isSdUpdate) {
+            g_otaCopyWriter = NULL;
+        }
+        if (closeRes != FR_OK) {
+            printf("copy destination close failed: %d\n", closeRes);
+            if (res == FR_OK) {
+                res = closeRes;
+            }
+        }
+    }
+    if (sourceOpen) {
+        closeRes = f_close(&fpSource);
+        if (res == FR_OK) {
+            res = closeRes;
+        }
+    }
+    if (res == FR_OK && isSdUpdate) {
+        res = VerifyCopiedHeader(&fpDest, dest, sourceHead);
+    }
+    if (res != FR_OK) {
+        FatfsError(res);
+        if (destOpen) {
+            FRESULT deleteRes = f_unlink(dest);
+            if (deleteRes != FR_OK) {
+                printf("copy incomplete file delete failed: %d\n", deleteRes);
+            }
+        }
+        printf("copy failed at offset=%u\n", (unsigned int)copyOffset);
+    } else {
+        printf("copy done\n");
+    }
     return res;
 }
 
@@ -354,33 +449,34 @@ char *FatfsFileRead(const TCHAR* path)
 uint8_t *FatfsFileReadBytes(const TCHAR* path, uint32_t* readBytes)
 {
     FIL fp;
-    uint8_t *fileBuf;
-    uint32_t fileSize = 0;
+    *readBytes = 0;
     FRESULT res = f_open(&fp, path, FA_OPEN_EXISTING | FA_READ);
     if (res) {
         FatfsError(res);
         return NULL;
     }
-    fileSize = f_size(&fp);
-
-    if (fileSize > MAX_FILE_CONTENT_LEN) {
-        printf("File too large: %u > %u\n", (unsigned int)fileSize, MAX_FILE_CONTENT_LEN);
+    FSIZE_t fileSize = f_size(&fp);
+    if (fileSize == 0 || fileSize > MAX_FILE_CONTENT_LEN) {
         f_close(&fp);
         return NULL;
     }
 
-    fileBuf = EXT_MALLOC(fileSize);
-    res = f_read(&fp, (void*)fileBuf, fileSize, readBytes);
-    printf("%s filesize = %u  readSize = %u\n", path, (unsigned int)fileSize, (unsigned int)*readBytes);
-    if (res) {
-        FatfsError(res);
+    uint8_t *fileBuf = EXT_MALLOC(fileSize);
+    if (fileBuf == NULL) {
         f_close(&fp);
+        return NULL;
+    }
+    UINT bytesRead = 0;
+    res = f_read(&fp, fileBuf, fileSize, &bytesRead);
+    f_close(&fp);
+    if (res != FR_OK || bytesRead != fileSize) {
+        if (res != FR_OK) {
+            FatfsError(res);
+        }
         EXT_FREE(fileBuf);
         return NULL;
     }
-
-    printf("\n");
-    f_close(&fp);
+    *readBytes = bytesRead;
     return fileBuf;
 }
 
@@ -415,7 +511,7 @@ bool FatfsFileExist(const char *path)
 int MMC_disk_initialize(void)
 {
     if (SD_OK != SD_Init()) {
-        return RES_NOTRDY;
+        return SdCardInsert() ? STA_NOINIT : (STA_NOINIT | STA_NODISK);
     }
     return RES_OK;
 }
@@ -426,29 +522,37 @@ int MMC_disk_read(
     UINT count      /* Number of sectors to read */
 )
 {
+    if (buff == NULL || count == 0) {
+        return RES_PARERR;
+    }
     if ((GetCurrentAccountIndex() == 0xFF) && !GuiIsSetup()) {
         return RES_NOTRDY;
     }
+    if (!SdCardInsert() || !SdCardGetSectorCount()) {
+        return RES_NOTRDY;
+    }
+    if ((uint64_t)sector + count > SdCardGetSectorCount()) {
+        return RES_PARERR;
+    }
     uint32_t i;
-    DRESULT status = RES_PARERR;
     SD_Error SD_state = SD_OK;
 
-    if ((DWORD)buff & 3) {
+    if ((uintptr_t)buff & 3) {
         DWORD scratch[BLOCK_SIZE / 4];
 
         i = 0;
         while (i < count) {
-            SD_state = SD_ReadBlock((void *)scratch, (sector + i) * BLOCK_SIZE, BLOCK_SIZE);
-            if (SD_state != SD_OK)
-                return RES_PARERR;
+            SD_state = SD_ReadBlock((void *)scratch, sector + i, BLOCK_SIZE);
+            if (SD_state != SD_OK) {
+                return RES_ERROR;
+            }
 
             SD_state = SD_WaitReadOperation();
             //while(SD_GetStatus() != SD_TRANSFER_OK);
 
-            if (SD_state != SD_OK)
-                status = RES_PARERR;
-            else
-                status = RES_OK;
+            if (SD_state != SD_OK) {
+                return RES_ERROR;
+            }
             memcpy(buff, scratch, BLOCK_SIZE);
             buff += BLOCK_SIZE;
             i++;
@@ -456,22 +560,22 @@ int MMC_disk_read(
     } else {
         for (i = 0; i < count; i++) {
             SD_state = SD_ReadBlock(buff + i * BLOCK_SIZE,
-                                    (sector + i) * BLOCK_SIZE, BLOCK_SIZE);
-            if (SD_state != SD_OK)
-                return RES_PARERR;
+                                    sector + i, BLOCK_SIZE);
+            if (SD_state != SD_OK) {
+                return RES_ERROR;
+            }
 
             // printf("disk readblock SDCARD state %d\r\n", SD_state);
             SD_state = SD_WaitReadOperation();
             //while(SD_GetStatus() != SD_TRANSFER_OK);
 
-            if (SD_state != SD_OK)
-                status = RES_PARERR;
-            else
-                status = RES_OK;
+            if (SD_state != SD_OK) {
+                return RES_ERROR;
+            }
         }
     }
 
-    return status;
+    return RES_OK;
 }
 
 int MMC_disk_write(
@@ -480,49 +584,33 @@ int MMC_disk_write(
     UINT count          /* Number of sectors to write */
 )
 {
-    uint32_t i;
-    DRESULT status = RES_PARERR;
-    SD_Error SD_state = SD_OK;
-
-    if ((DWORD)buff & 3) {
+    if (buff == NULL || count == 0) {
+        return RES_PARERR;
+    }
+    if (!SdCardInsert() || !SdCardGetSectorCount()) {
+        return RES_NOTRDY;
+    }
+    if ((uint64_t)sector + count > SdCardGetSectorCount()) {
+        return RES_PARERR;
+    }
+    if ((uintptr_t)buff & 3) {
         DWORD scratch[BLOCK_SIZE / 4];
-
-        i = 0;
-        while (i < count) {
+        for (UINT i = 0; i < count; i++) {
             memcpy(scratch, buff, BLOCK_SIZE);
-            SD_state = SD_WriteBlock((void *)scratch, (sector + i) * BLOCK_SIZE, BLOCK_SIZE);
-            if (SD_state != SD_OK)
-                return RES_PARERR;
-
-            SD_state = SD_WaitWriteOperation();
-            //while(SD_GetStatus() != SD_TRANSFER_OK);
-
-            if (SD_state != SD_OK)
-                status = RES_PARERR;
-            else
-                status = RES_OK;
-
+            if (SD_WriteBlock((void *)scratch, sector + i, BLOCK_SIZE) != SD_OK) {
+                return RES_ERROR;
+            }
             buff += BLOCK_SIZE;
-            i++;
         }
     } else {
-        for (i = 0; i < count; i++) {
-            SD_state = SD_WriteBlock((void *)(buff + i * BLOCK_SIZE),
-                                     (sector + i) * BLOCK_SIZE, BLOCK_SIZE);
-            if (SD_state != SD_OK)
-                return RES_PARERR;
-
-            printf("disk writeblock SDCARD state %d\r\n", SD_state);
-            SD_state = SD_WaitWriteOperation();
-            //while(SD_GetStatus() != SD_TRANSFER_OK);
-
-            if (SD_state != SD_OK)
-                status = RES_PARERR;
-            else
-                status = RES_OK;
+        for (UINT i = 0; i < count; i++) {
+            if (SD_WriteBlock((void *)buff, sector + i, BLOCK_SIZE) != SD_OK) {
+                return RES_ERROR;
+            }
+            buff += BLOCK_SIZE;
         }
     }
-    return status;
+    return RES_OK;
 }
 
 int USB_disk_initialize(void)
@@ -536,11 +624,35 @@ int USB_disk_read(
     UINT count      /* Number of sectors to read */
 )
 {
-    for (uint16_t i = 0; i < count; i++) {
-        Gd25FlashReadBuffer((sector + i) * GD25QXX_SECTOR_SIZE, buff + i * GD25QXX_SECTOR_SIZE, GD25QXX_SECTOR_SIZE);
+    const uint32_t sectorCount = SPI_FLASH_SIZE_USB_FATFS / GD25QXX_SECTOR_SIZE;
+    if (buff == NULL || count == 0 || sector >= sectorCount || count > sectorCount - sector) {
+        return RES_PARERR;
+    }
+    for (UINT i = 0; i < count; i++) {
+        if (Gd25FlashReadBuffer((sector + i) * GD25QXX_SECTOR_SIZE, buff + i * GD25QXX_SECTOR_SIZE,
+                              GD25QXX_SECTOR_SIZE) != GD25QXX_SECTOR_SIZE) {
+            printf("flash disk read failed: sector=%u\n", (unsigned int)(sector + i));
+            return RES_ERROR;
+        }
     }
 
     return RES_OK;
+}
+
+static bool VerifyFlashSector(uint32_t addr, const BYTE *expected, unsigned int attempt)
+{
+    uint8_t page[GD25QXX_PAGE_SIZE];
+    for (uint32_t offset = 0; offset < GD25QXX_SECTOR_SIZE; offset += sizeof(page)) {
+        if (Gd25FlashReadBuffer(addr + offset, page, sizeof(page)) != sizeof(page)) {
+            printf("OTA flash readback failed: addr=%#x,attempt=%u\n", (unsigned int)(addr + offset), attempt);
+            return false;
+        }
+        if (memcmp(page, expected + offset, sizeof(page)) != 0) {
+            printf("OTA flash readback mismatch: page=%#x,attempt=%u\n", (unsigned int)(addr + offset), attempt);
+            return false;
+        }
+    }
+    return true;
 }
 
 int USB_disk_write(
@@ -549,9 +661,42 @@ int USB_disk_write(
     UINT count          /* Number of sectors to write */
 )
 {
-    for (uint16_t i = 0; i < count; i++) {
-        Gd25FlashSectorErase((sector + i) * GD25QXX_SECTOR_SIZE);
-        Gd25FlashWriteBuffer((sector + i) * GD25QXX_SECTOR_SIZE, buff + i * GD25QXX_SECTOR_SIZE, GD25QXX_SECTOR_SIZE);
+    const uint32_t sectorCount = SPI_FLASH_SIZE_USB_FATFS / GD25QXX_SECTOR_SIZE;
+    if (buff == NULL || count == 0 || sector >= sectorCount || count > sectorCount - sector) {
+        return RES_PARERR;
+    }
+    const osThreadId_t writer = g_otaCopyWriter;
+    const bool verify = writer != NULL && writer == osThreadGetId();
+    for (UINT i = 0; i < count; i++) {
+        uint32_t addr = (sector + i) * GD25QXX_SECTOR_SIZE;
+        const BYTE *expected = buff + i * GD25QXX_SECTOR_SIZE;
+        bool written = false;
+        for (unsigned int attempt = 1; attempt <= 2; attempt++) {
+            int32_t ret = Gd25FlashSectorErase(addr);
+            if (ret != SUCCESS_CODE) {
+                printf("flash disk erase failed: sector=%u,attempt=%u,err=%d\n",
+                       (unsigned int)(sector + i), attempt, (int)ret);
+                continue;
+            }
+            ret = Gd25FlashWriteBuffer(addr, expected, GD25QXX_SECTOR_SIZE);
+            if (ret != GD25QXX_SECTOR_SIZE) {
+                printf("flash disk program failed: sector=%u,attempt=%u,ret=%d\n",
+                       (unsigned int)(sector + i), attempt, (int)ret);
+                continue;
+            }
+            if (verify && !VerifyFlashSector(addr, expected, attempt)) {
+                continue;
+            }
+            if (verify && attempt > 1) {
+                printf("OTA flash write recovered: sector=%u\n", (unsigned int)(sector + i));
+            }
+            written = true;
+            break;
+        }
+        if (!written) {
+            printf("flash disk write failed: sector=%u\n", (unsigned int)(sector + i));
+            return RES_ERROR;
+        }
     }
 
     return RES_OK;

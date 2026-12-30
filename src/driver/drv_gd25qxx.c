@@ -4,7 +4,13 @@
 #include "drv_gd25qxx.h"
 #include "err_code.h"
 
-#define FLASH_USE_MUTEX             1
+#include "FreeRTOS.h"
+#include "task.h"
+#include "semphr.h"
+#include "user_delay.h"
+
+#define FLASH_POLL_DELAY_US         50U
+#define FLASH_WRITE_READY_POLLS     40000U
 
 #define FLASH_CS_PORT               GPIOB
 #define FLASH_CS_PIN                GPIO_Pin_3
@@ -45,17 +51,14 @@ static const SPI_Cfg_t FLASH_SPI_CONFIG = {
     .dummyByte = Dummy_Byte
 };
 
-#if (FLASH_USE_MUTEX)
-#include "cmsis_os.h"
-static osMutexId_t g_flashMutex;
-#endif
+static SemaphoreHandle_t g_flashMutex;
 
 static uint8_t Gd25FlashSendByte(uint8_t byte);
 static void Gd25FlashSendData(uint32_t length, const uint8_t *sendData, uint8_t *rcvData);
-static void Gd25FlashWriteEnable(void);
+static int32_t Gd25FlashPrepareWrite(uint32_t addr);
 static uint32_t Gd25FlashReadStatus(void);
 static uint32_t Gd25FlashReadData(uint32_t addr, uint8_t *buffer, uint32_t size);
-static uint32_t Gd25FlashPageProgram(uint32_t addr, const uint8_t *buffer, uint32_t size);
+static int32_t Gd25FlashPageProgram(uint32_t addr, const uint8_t *buffer, uint32_t size);
 
 void Gd25FlashInit(void)
 {
@@ -81,9 +84,7 @@ void Gd25FlashInit(void)
     GPIO_SetBits(FLASH_HOLD_PORT, FLASH_HOLD_PIN);
 
     FLASH_CS_HIGH();
-#if (FLASH_USE_MUTEX)
-    g_flashMutex = osMutexNew(NULL);
-#endif
+    g_flashMutex = xSemaphoreCreateMutex();
 }
 
 void Gd25FlashOpen(void)
@@ -111,8 +112,37 @@ void Gd25FlashOpen(void)
     FLASH_CS_HIGH();
 }
 
+static bool Gd25FlashLock(const char *op, uint32_t addr)
+{
+    if (__get_IPSR() == 0 && g_flashMutex != NULL) {
+        BaseType_t state = xTaskGetSchedulerState();
+        if (state == taskSCHEDULER_NOT_STARTED) {
+            return true;
+        }
+        TickType_t wait = state == taskSCHEDULER_RUNNING && __get_BASEPRI() == 0 &&
+                          __get_PRIMASK() == 0 ? portMAX_DELAY : 0;
+        if (xSemaphoreTake(g_flashMutex, wait) == pdPASS) {
+            return true;
+        }
+    }
+    printf("flash lock failed: op=%s,addr=%#lx\n", op, (unsigned long)addr);
+    return false;
+}
+
+static bool Gd25FlashUnlock(void)
+{
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED || xSemaphoreGive(g_flashMutex) == pdPASS) {
+        return true;
+    }
+    printf("flash unlock failed\n");
+    return false;
+}
+
 uint32_t Gd25FlashReadID(void)
 {
+    if (!Gd25FlashLock("read-id", 0)) {
+        return 0;
+    }
     FLASH_CS_LOW();
 
     uint8_t id[3] = {0};
@@ -121,14 +151,7 @@ uint32_t Gd25FlashReadID(void)
     Gd25FlashSendData(3, NULL, id);
 
     FLASH_CS_HIGH();
-    return (id[0] << 16) | (id[1] << 8) | id[2];
-}
-
-static void Gd25FlashWriteEnable(void)
-{
-    FLASH_CS_LOW();
-    Gd25FlashSendByte(GD25QXX_CMD_WRITE_ENABLE);
-    FLASH_CS_HIGH();
+    return Gd25FlashUnlock() ? ((id[0] << 16) | (id[1] << 8) | id[2]) : 0;
 }
 
 static uint32_t Gd25FlashReadStatus(void)
@@ -143,6 +166,46 @@ static uint32_t Gd25FlashReadStatus(void)
     FLASH_CS_HIGH();
 
     return status;
+}
+
+static int32_t Gd25FlashWaitReady(uint32_t addr, uint32_t *readyStatus)
+{
+    uint32_t status;
+    for (uint32_t poll = 0; poll < FLASH_WRITE_READY_POLLS; poll++) {
+        status = Gd25FlashReadStatus();
+        if (!(status & GD25QXX_FLASH_STATUS_WIP)) {
+            if (readyStatus != NULL) {
+                *readyStatus = status;
+            }
+            return SUCCESS_CODE;
+        }
+        UserDelayUs(FLASH_POLL_DELAY_US);
+    }
+    printf("flash busy timeout: addr=%#lx,status=%#lx\n", (unsigned long)addr, (unsigned long)status);
+    return ERR_GD25_BUSY_TIMEOUT;
+}
+
+static int32_t Gd25FlashPrepareWrite(uint32_t addr)
+{
+    uint32_t status;
+    int32_t ret = Gd25FlashWaitReady(addr, NULL);
+    if (ret != SUCCESS_CODE) {
+        return ret;
+    }
+    for (unsigned int attempt = 0; attempt < 2; attempt++) {
+        FLASH_CS_LOW();
+        Gd25FlashSendByte(GD25QXX_CMD_WRITE_ENABLE);
+        FLASH_CS_HIGH();
+        ret = Gd25FlashWaitReady(addr, &status);
+        if (ret != SUCCESS_CODE) {
+            return ret;
+        }
+        if (status & GD25QXX_FLASH_STATUS_WEL) {
+            return SUCCESS_CODE;
+        }
+    }
+    printf("flash write enable failed: addr=%#lx,status=%#lx\n", (unsigned long)addr, (unsigned long)status);
+    return ERR_GD25_WEL_FAILED;
 }
 
 static uint32_t Gd25FlashReadData(uint32_t addr, uint8_t *buffer, uint32_t size)
@@ -165,15 +228,15 @@ static uint32_t Gd25FlashReadData(uint32_t addr, uint8_t *buffer, uint32_t size)
     return size;
 }
 
-static uint32_t Gd25FlashPageProgram(uint32_t addr, const uint8_t *buffer, uint32_t size)
+static int32_t Gd25FlashPageProgram(uint32_t addr, const uint8_t *buffer, uint32_t size)
 {
     if (addr >= GD25QXX_FLASH_SIZE || NULL == buffer || size < 1) {
         return ERR_GD25_BAD_PARAM;
     }
 
-    Gd25FlashWriteEnable();
-    if (!(GD25QXX_FLASH_STATUS_WEL & Gd25FlashReadStatus())) {
-        return ERR_GD25_WEL_FAILED;
+    int32_t ret = Gd25FlashPrepareWrite(addr);
+    if (ret != SUCCESS_CODE) {
+        return ret;
     }
 
     FLASH_CS_LOW();
@@ -187,160 +250,107 @@ static uint32_t Gd25FlashPageProgram(uint32_t addr, const uint8_t *buffer, uint3
 
     FLASH_CS_HIGH();
 
-    while (Gd25FlashReadStatus() & GD25QXX_FLASH_STATUS_WIP);
-
-    return size;
+    return Gd25FlashWaitReady(addr, NULL);
 }
 
-/***********************************************************************
- flash supports fatfs, use with caution
-***********************************************************************/
-int32_t Gd25FlashSectorErase(uint32_t addr)
+static int32_t Gd25FlashErase(uint8_t command, uint32_t addr)
 {
     if (addr >= GD25QXX_FLASH_SIZE) {
         return ERR_GD25_BAD_PARAM;
     }
-#if (FLASH_USE_MUTEX)
-    osMutexAcquire(g_flashMutex, osWaitForever);
-#endif
-
-    Gd25FlashWriteEnable();
-    if (GD25QXX_FLASH_STATUS_WEL != Gd25FlashReadStatus()) {
-#if (FLASH_USE_MUTEX)
-        osMutexRelease(g_flashMutex);
-#endif
-        return ERR_GD25_WEL_FAILED;
+    if (!Gd25FlashLock("erase", addr)) {
+        return ERR_GD25_LOCK;
     }
+    int32_t ret = Gd25FlashPrepareWrite(addr);
+    if (ret == SUCCESS_CODE) {
+        FLASH_CS_LOW();
+        Gd25FlashSendByte(command);
+        if (command != GD25QXX_CMD_CHIP_ERASE) {
+            Gd25FlashSendByte((addr >> 16) & 0xFF);
+            Gd25FlashSendByte((addr >> 8) & 0xFF);
+            Gd25FlashSendByte(addr & 0xFF);
+        }
+        FLASH_CS_HIGH();
+        if (command == GD25QXX_CMD_SECTOR_ERASE) {
+            ret = Gd25FlashWaitReady(addr, NULL);
+        } else {
+            while (Gd25FlashReadStatus() & GD25QXX_FLASH_STATUS_WIP);
+        }
+    }
+    return Gd25FlashUnlock() ? ret : ERR_GD25_LOCK;
+}
 
-    FLASH_CS_LOW();
-
-    Gd25FlashSendByte(GD25QXX_CMD_SECTOR_ERASE);
-    Gd25FlashSendByte((addr >> 16) & 0xFF);
-    Gd25FlashSendByte((addr >> 8) & 0xFF);
-    Gd25FlashSendByte(addr & 0xFF);
-
-    FLASH_CS_HIGH();
-
-    while (Gd25FlashReadStatus() & GD25QXX_FLASH_STATUS_WIP);
-#if (FLASH_USE_MUTEX)
-    osMutexRelease(g_flashMutex);
-#endif
-    return SUCCESS_CODE;
+int32_t Gd25FlashSectorErase(uint32_t addr)
+{
+    return Gd25FlashErase(GD25QXX_CMD_SECTOR_ERASE, addr);
 }
 
 int32_t Gd25FlashBlockErase(uint32_t addr)
 {
-#if (FLASH_USE_MUTEX)
-    osMutexAcquire(g_flashMutex, osWaitForever);
-#endif
-
-    if (addr >= GD25QXX_FLASH_SIZE) {
-        return ERR_GD25_BAD_PARAM;
-    }
-
-    Gd25FlashWriteEnable();
-    if (GD25QXX_FLASH_STATUS_WEL != Gd25FlashReadStatus()) {
-        return ERR_GD25_WEL_FAILED;
-    }
-
-    FLASH_CS_LOW();
-
-    Gd25FlashSendByte(GD25QXX_CMD_BLOCK_ERASE);
-    Gd25FlashSendByte((addr >> 16) & 0xFF);
-    Gd25FlashSendByte((addr >> 8) & 0xFF);
-    Gd25FlashSendByte(addr & 0xFF);
-
-    FLASH_CS_HIGH();
-
-    while (Gd25FlashReadStatus() & GD25QXX_FLASH_STATUS_WIP);
-#if (FLASH_USE_MUTEX)
-    osMutexRelease(g_flashMutex);
-#endif
-    return SUCCESS_CODE;
+    return Gd25FlashErase(GD25QXX_CMD_BLOCK_ERASE, addr);
 }
 
-/***********************************************************************
- flash supports fatfs, use with caution
-***********************************************************************/
 int32_t Gd25FlashChipErase(void)
 {
-#if (FLASH_USE_MUTEX)
-    osMutexAcquire(g_flashMutex, osWaitForever);
-#endif
-    Gd25FlashWriteEnable();
-    if (!(GD25QXX_FLASH_STATUS_WEL & Gd25FlashReadStatus())) {
-        return ERR_GD25_WEL_FAILED;
-    }
-
-    FLASH_CS_LOW();
-    Gd25FlashSendByte(GD25QXX_CMD_CHIP_ERASE);
-    FLASH_CS_HIGH();
-
-    while (Gd25FlashReadStatus() & GD25QXX_FLASH_STATUS_WIP) {
-        ;
-    }
-#if (FLASH_USE_MUTEX)
-    osMutexRelease(g_flashMutex);
-#endif
-    return SUCCESS_CODE;
+    return Gd25FlashErase(GD25QXX_CMD_CHIP_ERASE, 0);
 }
 
 int32_t Gd25FlashReadBuffer(uint32_t addr, uint8_t *buffer, uint32_t size)
 {
-    int32_t lastSize = size;
-    int32_t len = 0;
-    int32_t readBytes = 0;
-#if (FLASH_USE_MUTEX)
-    osMutexAcquire(g_flashMutex, osWaitForever);
-#endif
-    while (lastSize) {
-        len = lastSize > GD25QXX_PAGE_SIZE ? GD25QXX_PAGE_SIZE : lastSize;
-        readBytes += Gd25FlashReadData(addr + readBytes, buffer + readBytes, len);
-        lastSize -= len;
+    if (size == 0) {
+        return 0;
     }
-#if (FLASH_USE_MUTEX)
-    osMutexRelease(g_flashMutex);
-#endif
-    return readBytes;
+    if (buffer == NULL || addr >= GD25QXX_FLASH_SIZE || size > GD25QXX_FLASH_SIZE - addr) {
+        return -ERR_GD25_BAD_PARAM;
+    }
+    if (!Gd25FlashLock("read", addr)) {
+        return -ERR_GD25_LOCK;
+    }
+    int32_t ret = Gd25FlashWaitReady(addr, NULL);
+    uint32_t readBytes = 0;
+    if (ret == SUCCESS_CODE) {
+        while (readBytes < size) {
+            uint32_t len = size - readBytes;
+            if (len > GD25QXX_PAGE_SIZE) {
+                len = GD25QXX_PAGE_SIZE;
+            }
+            readBytes += Gd25FlashReadData(addr + readBytes, buffer + readBytes, len);
+        }
+        ret = (int32_t)readBytes;
+    } else {
+        ret = -ret;
+    }
+    return Gd25FlashUnlock() ? ret : -ERR_GD25_LOCK;
 }
 
 int32_t Gd25FlashWriteBuffer(uint32_t addr, const uint8_t *buffer, uint32_t size)
 {
-    int32_t writeBytes, writeCount = 0;
-
-#if (FLASH_USE_MUTEX)
-    osMutexAcquire(g_flashMutex, osWaitForever);
-#endif
-    if (addr % GD25QXX_PAGE_SIZE + size > GD25QXX_PAGE_SIZE) {
-        //across page
-        writeBytes = GD25QXX_PAGE_SIZE - addr % GD25QXX_PAGE_SIZE;
-        Gd25FlashPageProgram(addr, buffer, writeBytes);
-        writeCount += writeBytes;
+    if (!Gd25FlashLock("write", addr)) {
+        return -ERR_GD25_LOCK;
     }
-    while (writeCount < size) {
-        writeBytes = size - writeCount > GD25QXX_PAGE_SIZE ? GD25QXX_PAGE_SIZE : size - writeCount;
-        Gd25FlashPageProgram(addr + writeCount, buffer + writeCount, writeBytes);
-        writeCount += writeBytes;
-    }
-#if (FLASH_USE_MUTEX)
-    osMutexRelease(g_flashMutex);
-#endif
-    return writeCount;
+    int32_t ret = Gd25FlashWriteBufferNoMutex(addr, buffer, size);
+    return Gd25FlashUnlock() ? ret : -ERR_GD25_LOCK;
 }
 
 int32_t Gd25FlashWriteBufferNoMutex(uint32_t addr, const uint8_t *buffer, uint32_t size)
 {
-    int32_t writeBytes, writeCount = 0;
-
-    if (addr % GD25QXX_PAGE_SIZE + size > GD25QXX_PAGE_SIZE) {
-        //across page
-        writeBytes = GD25QXX_PAGE_SIZE - addr % GD25QXX_PAGE_SIZE;
-        Gd25FlashPageProgram(addr, buffer, writeBytes);
-        writeCount += writeBytes;
+    if (size == 0) {
+        return 0;
     }
+    if (buffer == NULL || addr >= GD25QXX_FLASH_SIZE || size > GD25QXX_FLASH_SIZE - addr) {
+        return -ERR_GD25_BAD_PARAM;
+    }
+
+    uint32_t writeCount = 0;
     while (writeCount < size) {
-        writeBytes = size - writeCount > GD25QXX_PAGE_SIZE ? GD25QXX_PAGE_SIZE : size - writeCount;
-        Gd25FlashPageProgram(addr + writeCount, buffer + writeCount, writeBytes);
+        uint32_t writeBytes = GD25QXX_PAGE_SIZE - (addr + writeCount) % GD25QXX_PAGE_SIZE;
+        if (writeBytes > size - writeCount) {
+            writeBytes = size - writeCount;
+        }
+        int32_t ret = Gd25FlashPageProgram(addr + writeCount, buffer + writeCount, writeBytes);
+        if (ret != SUCCESS_CODE) {
+            return -ret;
+        }
         writeCount += writeBytes;
     }
     return writeCount;

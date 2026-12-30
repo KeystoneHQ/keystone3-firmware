@@ -4,7 +4,7 @@
 #include "keystore.h"
 #include "gui_chain.h"
 #include "screen_manager.h"
-#include "keystore.h"
+#include "account_public_info.h"
 #include "account_manager.h"
 #include "secret_cache.h"
 #include "user_memory.h"
@@ -15,8 +15,28 @@ static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static bool g_isSignHashRequest = false;
 
+static bool g_hashReviewDisplayed = false;
+
+#define SUI_ACCOUNT_COUNT (XPUB_TYPE_SUI_9 - XPUB_TYPE_SUI_0 + 1)
+
+static void GetSuiReviewKeys(uint8_t fingerprint[4], ExtendedPublicKey keys[SUI_ACCOUNT_COUNT])
+{
+    GetMasterFingerPrint(fingerprint);
+    for (uint32_t i = 0; i < SUI_ACCOUNT_COUNT; i++) {
+        ChainType chain = XPUB_TYPE_SUI_0 + i;
+        keys[i].path = GetCurrentAccountPath(chain);
+        keys[i].xpub = GetCurrentAccountPublicKey(chain);
+    }
+}
+
+bool GuiSuiHashReviewReady(void)
+{
+    return g_isSignHashRequest && g_parseResult != NULL && g_hashReviewDisplayed;
+}
+
 void GuiSetSuiUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi)
 {
+    g_hashReviewDisplayed = false;
     g_urResult = urResult;
     g_urMultiResult = urMultiResult;
     g_isMulti = multi;
@@ -50,13 +70,18 @@ void *GuiGetSuiData(void)
 void *GuiGetSuiSignMessageHashData(void)
 {
     CHECK_FREE_PARSE_RESULT(g_parseResult);
+    g_hashReviewDisplayed = false;
     g_isSignHashRequest = true;
+    uint8_t fingerprint[4];
+    ExtendedPublicKey keys[SUI_ACCOUNT_COUNT];
+    GetSuiReviewKeys(fingerprint, keys);
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    do {
-        PtrT_TransactionParseResult_DisplaySuiSignMessageHash parseResult = sui_parse_sign_message_hash(data);
-        CHECK_CHAIN_BREAK(parseResult);
-        g_parseResult = (void *)parseResult;
-    } while (0);
+    PtrT_TransactionParseResult_DisplaySuiSignMessageHash result = sui_parse_sign_message_hash(data, &fingerprint, keys, SUI_ACCOUNT_COUNT);
+    if (result != NULL && result->error_code == 0) {
+        g_parseResult = result;
+    } else if (result != NULL) {
+        free_TransactionParseResult_DisplaySuiSignMessageHash(result);
+    }
     return g_parseResult;
 }
 
@@ -72,12 +97,10 @@ PtrT_TransactionCheckResult GuiGetSuiSignHashCheckResult(void)
 {
     uint8_t mfp[4];
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    GetMasterFingerPrint(mfp);
-    return sui_check_sign_hash_request(data, mfp, sizeof(mfp));
+    ExtendedPublicKey keys[SUI_ACCOUNT_COUNT];
+    GetSuiReviewKeys(mfp, keys);
+    return sui_check_sign_hash_request(data, &mfp, keys, SUI_ACCOUNT_COUNT);
 }
-
-
-
 
 lv_obj_t *GuiCreateSuiAutoHeightContainer(lv_obj_t *parent, uint16_t width, uint16_t padding_x)
 {
@@ -102,7 +125,7 @@ lv_obj_t* GuiCreateSuiNoticeCard(lv_obj_t* parent)
     lv_obj_set_style_text_color(title_label, lv_color_hex(0xF55831), LV_PART_MAIN);
     lv_obj_align_to(title_label, warningIcon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
 
-    lv_obj_t* content_label = GuiCreateIllustrateLabel(card, _("sign_message_hash_notice_content"));
+    lv_obj_t* content_label = GuiCreateIllustrateLabel(card, _("enable_blind_signing_hintbox_context"));
     lv_obj_set_style_text_color(content_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_width(content_label, lv_pct(90));
     lv_obj_align_to(content_label, warningIcon, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
@@ -138,95 +161,58 @@ lv_obj_t *GuiCreateSuiFromAddressCard(lv_obj_t *parent, const char *content)
 }
 
 
-void GuiShowSuiSignMessageHashOverview(lv_obj_t *parent, void *totalData)
+static lv_obj_t *GuiCreateSuiHashCard(lv_obj_t *parent, const char *digest)
 {
-    lv_obj_set_size(parent, 408, 444);
-    lv_obj_add_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
-    DisplaySuiSignMessageHash *hashData = (DisplaySuiSignMessageHash *)totalData;
-    lv_obj_t * noticeCard = GuiCreateSuiNoticeCard(parent);
-    lv_obj_align(noticeCard, LV_ALIGN_DEFAULT, 0, 0);
-    lv_obj_update_layout(noticeCard);
-    int containerYOffset = lv_obj_get_height(noticeCard) + 16;
-    // network path container
-    lv_obj_t *network_card = GuiCreateLabelCard(parent, "Network", hashData->network);
-    lv_obj_align(network_card, LV_ALIGN_DEFAULT, 0, containerYOffset);
-    lv_obj_update_layout(network_card);
-    containerYOffset += lv_obj_get_height(network_card) + 16;
-    // message hash container
-    lv_obj_t *message_hash_card = GuiCreateContainerWithParent(parent, 408, LV_SIZE_CONTENT);
-    lv_obj_align(message_hash_card, LV_ALIGN_DEFAULT, 0, containerYOffset);
-    GuiSetTransactionFlexStyle(message_hash_card, LV_FLEX_FLOW_COLUMN, 16);
-    lv_obj_t *message_hash_label = GuiCreateTextLabel(message_hash_card, "Hash");
-    lv_obj_set_style_text_opa(message_hash_label, 144, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align_to(message_hash_label, message_hash_card, LV_ALIGN_OUT_BOTTOM_LEFT, 24, 16);
-
-    // color message hash
-    char hash[128] = {0};
-    strncpy(hash, hashData->message, sizeof(hash) - 1);
-    char tempBuf[128] = {0};
-    snprintf(tempBuf, sizeof(tempBuf), "#F5870A %.8s#%.24s\n%.24s#F5870A %.8s#", hash, &hash[8], &hash[32], &hash[56]);
-
-    lv_obj_t *message_hash_value = GuiCreateIllustrateLabel(message_hash_card, tempBuf);
-    lv_label_set_recolor(message_hash_value, true);
-    lv_obj_align_to(message_hash_value, message_hash_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
+    lv_obj_t *card = GuiCreateContainerWithParent(parent, 408, LV_SIZE_CONTENT);
+    GuiSetTransactionFlexStyle(card, LV_FLEX_FLOW_COLUMN, 16);
+    GuiSetTransactionTitleStyle(GuiCreateTextLabel(card, "Hash"));
+    lv_obj_t *value = GuiCreateIllustrateLabel(card, digest);
+    if (strlen(digest) == 64) {
+        lv_label_set_text_fmt(value, "#F5870A %.8s#%.24s\n%.24s#F5870A %.8s#",
+                              digest, digest + 8, digest + 32, digest + 56);
+        lv_label_set_recolor(value, true);
+    }
+    lv_obj_set_width(value, lv_pct(100));
+    lv_label_set_long_mode(value, LV_LABEL_LONG_WRAP);
+    lv_obj_t *hint = GuiCreateIllustrateLabel(card, _("sign_message_hash_notice_content"));
+    lv_obj_set_width(hint, lv_pct(100));
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0xF5C131), LV_PART_MAIN);
+    return card;
 }
 
-void GuiShowSuiSignMessageHashDetails(lv_obj_t *parent, void *totalData)
+static void ShowHashReview(lv_obj_t *parent, const char *network, const char *path,
+                           const char *address, const char *digest)
 {
     lv_obj_set_size(parent, 408, 444);
     lv_obj_add_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
-    DisplaySuiSignMessageHash *hashData = (DisplaySuiSignMessageHash *)totalData;
-    // network card
-    lv_obj_t *network_card = GuiCreateLabelCard(parent, "Network", hashData->network);
-    lv_obj_align(network_card, LV_ALIGN_DEFAULT, 0, 0);
-    lv_obj_update_layout(network_card);
-    int containerYOffset = lv_obj_get_height(network_card) + 16;
-    // path card
-    // path = m/ + hashData->path
-    char path[128] = {0};
-    snprintf(path, sizeof(path), "m/%s", hashData->path);
-    lv_obj_t *path_card = GuiCreateLabelCard(parent, "Path", path);
-    lv_obj_align(path_card, LV_ALIGN_DEFAULT, 0, containerYOffset);
-    lv_obj_update_layout(path_card);
-    containerYOffset += lv_obj_get_height(path_card) + 16;
+    lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(parent, 16, LV_PART_MAIN);
+    GuiCreateSuiNoticeCard(parent);
+    GuiCreateLabelCard(parent, "Network", network);
+    GuiCreateLabelCard(parent, "Path", path);
+    GuiCreateSuiFromAddressCard(parent, address);
+    GuiCreateSuiHashCard(parent, digest);
+}
 
-    // from address card
-    lv_obj_t *from_address_card = GuiCreateSuiFromAddressCard(parent, hashData->from_address);
-    lv_obj_align(from_address_card, LV_ALIGN_DEFAULT, 0, containerYOffset);
-    lv_obj_update_layout(from_address_card);
-    containerYOffset += lv_obj_get_height(from_address_card) + 16;
+void GuiShowSuiSignMessageHash(lv_obj_t *parent, void *totalData)
+{
+    const DisplaySuiSignMessageHash *data = totalData;
+    ShowHashReview(parent, data->network, data->path, data->from_address, data->message);
+    PtrT_TransactionParseResult_DisplaySuiSignMessageHash review = g_parseResult;
+    g_hashReviewDisplayed = g_isSignHashRequest && review != NULL && review->data == data;
+}
 
-    // message hash container
-    lv_obj_t *message_hash_card = GuiCreateContainerWithParent(parent, 408, LV_SIZE_CONTENT);
-    lv_obj_align(message_hash_card, LV_ALIGN_DEFAULT, 0, containerYOffset);
-    GuiSetTransactionFlexStyle(message_hash_card, LV_FLEX_FLOW_COLUMN, 16);
-    lv_obj_t *message_hash_label = GuiCreateTextLabel(message_hash_card, "Hash");
-    lv_obj_set_style_text_opa(message_hash_label, 144, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align_to(message_hash_label, message_hash_card, LV_ALIGN_OUT_BOTTOM_LEFT, 24, 1);
-
-    // color message hash
-    char hash[128] = {0};
-    strncpy(hash, hashData->message, sizeof(hash) - 1);
-    char tempBuf[128] = {0};
-    snprintf(tempBuf, sizeof(tempBuf), "#F5870A %.8s#%.24s\n%.24s#F5870A %.8s#", hash, &hash[8], &hash[32], &hash[56]);
-
-    lv_obj_t *message_hash_value = GuiCreateIllustrateLabel(message_hash_card, tempBuf);
-    lv_label_set_recolor(message_hash_value, true);
-    lv_obj_align_to(message_hash_value, message_hash_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
-    lv_label_set_long_mode(message_hash_value, LV_LABEL_LONG_WRAP);
-
-    // message hash notice content
-    lv_obj_t *message_hash_notice_content = GuiCreateIllustrateLabel(message_hash_card, _("sign_message_hash_notice_content"));
-    lv_obj_set_width(message_hash_notice_content, lv_pct(90));
-    lv_obj_set_style_text_color(message_hash_notice_content, lv_color_hex(0xF5C131), LV_PART_MAIN);
-    lv_obj_align_to(message_hash_notice_content, message_hash_value, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
-    lv_label_set_long_mode(message_hash_notice_content, LV_LABEL_LONG_WRAP);
+void GuiShowIotaSignMessageHash(lv_obj_t *parent, void *totalData)
+{
+    const DisplayIotaSignMessageHash *data = totalData;
+    ShowHashReview(parent, data->network, data->path, data->from_address, data->message);
+    GuiIotaHashReviewDisplayed(data);
 }
 
 void FreeSuiMemory(void)
 {
+    g_hashReviewDisplayed = false;
     CHECK_FREE_UR_RESULT(g_urResult, false);
     CHECK_FREE_UR_RESULT(g_urMultiResult, true);
     CHECK_FREE_PARSE_RESULT(g_parseResult);
@@ -263,8 +249,18 @@ UREncodeResult *GuiGetSuiSignQrCodeData(void)
     return SignInternal(sui_sign_intent, data);
 }
 
+static UREncodeResult *SignReviewedSuiHash(void *data, PtrBytes seed, uint32_t seedLen)
+{
+    PtrT_TransactionParseResult_DisplaySuiSignMessageHash review = g_parseResult;
+    return sui_sign_hash(data, seed, seedLen, GuiSuiHashReviewReady() ? review->data : NULL);
+}
+
 UREncodeResult *GuiGetSuiSignHashQrCodeData(void)
 {
+    if (!GuiSuiHashReviewReady()) {
+        ClearSecretCache();
+        return NULL;
+    }
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    return SignInternal(sui_sign_hash, data);
+    return SignInternal(SignReviewedSuiHash, data);
 }

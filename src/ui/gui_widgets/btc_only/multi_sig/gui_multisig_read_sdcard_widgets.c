@@ -85,6 +85,11 @@ static void GuiSelectFileHandler(lv_event_t *e)
     case ONLY_PSBT: {
         uint32_t readBytes = 0;
         uint8_t *psbtBytes = FatfsFileReadBytes(path, &readBytes);
+        if (psbtBytes == NULL || readBytes == 0) {
+            EXT_FREE(psbtBytes);
+            g_noticeWindow = GuiCreateErrorCodeWindow(ERR_INVALID_PSBT_FILE, &g_noticeWindow, NULL);
+            return;
+        }
         GuiSetPsbtStrData(psbtBytes, readBytes);
         g_viewType = BtcTx;
         GuiModelCheckTransaction(g_viewType);
@@ -164,7 +169,7 @@ void GuiPSBTTransactionCheckFaild(PtrT_TransactionCheckResult result)
         GuiCreateRustErrorWindow(result->error_code, result->error_message, NULL, NULL);
         break;
     default:
-        g_noticeWindow = GuiCreateErrorCodeWindow(ERR_INVALID_FILE, &g_noticeWindow, NULL);
+        g_noticeWindow = GuiCreateErrorCodeWindow(ERR_INVALID_PSBT_FILE, &g_noticeWindow, NULL);
         break;
     }
     GuiModelTransactionCheckResultClear();

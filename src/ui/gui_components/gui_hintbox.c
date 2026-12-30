@@ -249,10 +249,10 @@ void *GuiCreateGeneralHintBox(const void *src, const char *titleText,
 }
 
 #ifdef CYPHERPUNK_VERSION
-lv_obj_t *GuiCreateZcashSeedWarning(lv_event_cb_t backHandler, lv_event_cb_t continueHandler)
+static lv_obj_t *CreateZcashWarning(const char *title, const char *desc,
+                                    lv_event_cb_t backHandler, lv_event_cb_t continueHandler)
 {
-    lv_obj_t *cont = GuiCreateGeneralHintBox(&imgWarn,
-                     _("zcash_seed_warning_title"), _("zcash_seed_warning_desc"), NULL,
+    lv_obj_t *cont = GuiCreateGeneralHintBox(&imgWarn, title, desc, NULL,
                      _("zcash_seed_warning_back"), DARK_GRAY_COLOR, _("Continue"), ORANGE_COLOR);
     lv_obj_t *back = GuiGetHintBoxLeftBtn(cont);
     lv_obj_t *next = GuiGetHintBoxRightBtn(cont);
@@ -263,6 +263,16 @@ lv_obj_t *GuiCreateZcashSeedWarning(lv_event_cb_t backHandler, lv_event_cb_t con
     lv_obj_t *close = GuiCreateImgButton(cont, &imgClose, 48, backHandler, NULL);
     lv_obj_align_to(close, lv_obj_get_child(cont, 1), LV_ALIGN_TOP_RIGHT, -16, 16);
     return cont;
+}
+
+lv_obj_t *GuiCreateZcashSeedWarning(lv_event_cb_t backHandler, lv_event_cb_t continueHandler)
+{
+    return CreateZcashWarning(_("zcash_seed_warning_title"), _("zcash_seed_warning_desc"), backHandler, continueHandler);
+}
+
+lv_obj_t *GuiCreateZcashShareWarning(lv_event_cb_t backHandler, lv_event_cb_t continueHandler)
+{
+    return CreateZcashWarning(_("Warning"), _("zcash_shamir_warning_desc"), backHandler, continueHandler);
 }
 #endif
 

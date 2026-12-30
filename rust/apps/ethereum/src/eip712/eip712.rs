@@ -22,7 +22,6 @@ use crate::crypto::keccak256;
 use crate::structs::TypedData as StructTypedDta;
 
 use super::human_readable::lexer::HumanReadableParser;
-use super::serde_helpers::deserialize_salt_opt;
 use super::serde_helpers::deserialize_stringified_numeric_opt;
 use super::serde_helpers::StringifiedNumeric;
 use super::types::bytes::Bytes;
@@ -71,11 +70,11 @@ pub enum Eip712Error {
 /// struct in the verifying ethereum contract that matches its signature.
 pub trait Eip712 {
     /// User defined error type;
-    type Error: core::error::Error + Send + Sync + alloc::fmt::Debug;
+    type Error: core::error::Error + Send + Sync + alloc::fmt::Debug + From<Eip712Error>;
 
     /// Default implementation of the domain separator;
     fn domain_separator(&self, types: Option<&Types>) -> Result<[u8; 32], Self::Error> {
-        Ok(self.domain()?.separator(types))
+        Ok(self.domain()?.separator(types)?)
     }
 
     /// Returns the current domain. The domain depends on the contract and unique domain
@@ -141,94 +140,75 @@ pub struct EIP712Domain {
 
     /// A disambiguating salt for the protocol. This can be used as a domain separator of last
     /// resort.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_salt_opt"
-    )]
-    pub salt: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDomain {
+    name: Option<serde_json::Value>,
+    version: Option<serde_json::Value>,
+    chain_id: Option<serde_json::Value>,
+    verifying_contract: Option<serde_json::Value>,
+    salt: Option<serde_json::Value>,
+}
+
+impl RawDomain {
+    fn resolve(mut self, types: &Types) -> Result<EIP712Domain, Eip712Error> {
+        let fields = types
+            .get("EIP712Domain")
+            .ok_or_else(|| Eip712Error::Message("Missing EIP712Domain declaration".into()))?;
+        let mut domain = EIP712Domain::default();
+        for field in fields {
+            let invalid =
+                || Eip712Error::Message(format!("Invalid EIP712Domain field: {}", field.name));
+            if types.contains_key(&field.r#type) {
+                return Err(invalid());
+            }
+            let text = |slot: &mut Option<serde_json::Value>| match slot.take() {
+                Some(serde_json::Value::String(s)) => Ok(s),
+                _ => Err(invalid()),
+            };
+            match (field.name.as_str(), field.r#type.as_str()) {
+                ("name", "string") => domain.name = Some(text(&mut self.name)?),
+                ("version", "string") => domain.version = Some(text(&mut self.version)?),
+                ("chainId", "uint256") => {
+                    let value = self.chain_id.take().ok_or_else(invalid)?;
+                    let numeric: StringifiedNumeric =
+                        serde_json::from_value(value).map_err(|_| invalid())?;
+                    domain.chain_id = Some(U256::try_from(numeric).map_err(|_| invalid())?);
+                }
+                ("verifyingContract", "address") => {
+                    let address = Address::from_str(&text(&mut self.verifying_contract)?)
+                        .map_err(|_| invalid())?;
+                    domain.verifying_contract = Some(format!("{address:#x}"));
+                }
+                ("verifyingContract", "string") => {
+                    domain.verifying_contract = Some(text(&mut self.verifying_contract)?)
+                }
+                ("salt", "string") => domain.salt = Some(text(&mut self.salt)?),
+                ("salt", "bytes32") => {
+                    let value = text(&mut self.salt)?;
+                    let mut bytes = [0; 32];
+                    hex::decode_to_slice(value.strip_prefix("0x").ok_or_else(invalid)?, &mut bytes)
+                        .map_err(|_| invalid())?;
+                    domain.salt = Some(format!("0x{}", hex::encode(bytes)));
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(domain)
+    }
 }
 
 impl EIP712Domain {
-    // Compute the domain separator;
-    // See: https://github.com/gakonst/ethers-rs/blob/master/examples/permit_hash.rs#L41
-    pub fn separator(&self, types: Option<&Types>) -> [u8; 32] {
-        // full name is `EIP712Domain(string name,string version,uint256 chainId,address
-        // verifyingContract,bytes32 salt)`
-        let mut ty = "EIP712Domain(".to_string();
-        let mut tokens = Vec::new();
-        let mut needs_comma = false;
-        // depends on the order of the fields in the types
-        if let Some(types) = types {
-            if let Some(fields) = types.get("EIP712Domain") {
-                for field in fields {
-                    // add the field to the type string in the field order
-                    match field.r#name.as_str() {
-                        "name" => {
-                            if needs_comma {
-                                ty.push(',');
-                            }
-                            ty += format!("{} name", field.r#type.clone()).as_str();
-                            let name = self.name.as_ref().unwrap();
-                            tokens.push(Token::Uint(U256::from(keccak256(name.as_ref()))));
-                            needs_comma = true;
-                        }
-                        "version" => {
-                            if needs_comma {
-                                ty.push(',');
-                            }
-                            ty += format!("{} version", field.r#type.clone()).as_str();
-                            let version = self.version.as_ref().unwrap();
-                            tokens.push(Token::Uint(U256::from(keccak256(version.as_ref()))));
-                            needs_comma = true;
-                        }
-                        "chainId" => {
-                            if needs_comma {
-                                ty.push(',');
-                            }
-                            ty += format!("{} chainId", field.r#type.clone()).as_str();
-                            let chain_id = self.chain_id.unwrap();
-                            tokens.push(Token::Uint(chain_id));
-                            needs_comma = true;
-                        }
-                        "verifyingContract" => {
-                            if needs_comma {
-                                ty.push(',');
-                            }
-                            let addr_str = "address".to_string();
-                            let t = field.r#type.clone();
-                            ty += format!("{} verifyingContract", t).as_str();
-                            let verifying_contract = self.verifying_contract.as_ref().unwrap();
-                            if (t == "address") {
-                                tokens.push(Token::Address(
-                                    Address::from_str(verifying_contract.as_str())
-                                        .unwrap_or_default(),
-                                ));
-                            } else {
-                                tokens.push(Token::Uint(U256::from(keccak256(
-                                    verifying_contract.as_ref(),
-                                ))));
-                            }
-                            needs_comma = true;
-                        }
-                        "salt" => {
-                            if needs_comma {
-                                ty.push(',');
-                            }
-                            ty += format!("{} salt", field.r#type.clone()).as_str();
-                            tokens.push(Token::Uint(U256::from(self.salt.unwrap())));
-                        }
-
-                        _ => {}
-                    }
-                }
-            }
-        }
-        ty.push(')');
-
-        tokens.insert(0, Token::Uint(U256::from(keccak256(ty.as_ref()))));
-
-        keccak256(encode(&tokens).as_ref())
+    fn separator(&self, types: Option<&Types>) -> Result<[u8; 32], Eip712Error> {
+        let Some(types) = types else {
+            return Ok(keccak256(&keccak256(b"EIP712Domain()")));
+        };
+        let value = serde_json::to_value(self).map_err(|e| Eip712Error::Message(e.to_string()))?;
+        hash_struct("EIP712Domain", &value, types)
     }
 }
 
@@ -335,36 +315,26 @@ impl TryFrom<TypedData> for StructTypedDta {
     type Error = Eip712Error;
 
     fn try_from(value: TypedData) -> Result<Self, Self::Error> {
-        let message = build_bounded_display_message(&value.message)?;
-        let message_hash = value.struct_hash()?;
-        let domain_separator = value.domain.separator(Some(&value.types));
+        let (message, message_hash) = if value.primary_type == "EIP712Domain" {
+            ("{}".into(), String::new())
+        } else {
+            (
+                build_bounded_display_message(&value.message)?,
+                hex::encode(value.struct_hash()?),
+            )
+        };
+        let domain_separator = value.domain.separator(Some(&value.types))?;
 
         Ok(StructTypedDta {
-            name: value.domain.name.unwrap_or_default(),
-            version: value.domain.version.unwrap_or_default(),
-            chain_id: value
-                .domain
-                .chain_id
-                .map_or("".to_string(), |v| v.to_string()),
-            verifying_contract: value.domain.verifying_contract.map_or("".to_string(), |v| {
-                match Address::from_str(&v) {
-                    Ok(address) => {
-                        let mut s = String::from("0x");
-                        s.push_str(&hex::encode(address.0));
-                        s
-                    }
-                    Err(_) => v,
-                }
-            }),
-            salt: value.domain.salt.map_or("".to_string(), |v| {
-                let mut s = String::from("0x");
-                s.push_str(&hex::encode(v));
-                s
-            }),
+            name: value.domain.name,
+            version: value.domain.version,
+            chain_id: value.domain.chain_id.map(|v| v.to_string()),
+            verifying_contract: value.domain.verifying_contract,
+            salt: value.domain.salt,
             primary_type: value.primary_type,
             message,
             from: None,
-            message_hash: hex::encode(&message_hash),
+            message_hash,
             domain_separator: hex::encode(&domain_separator),
             safe_tx_hash: String::new(),
         })
@@ -426,9 +396,9 @@ impl<'de> Deserialize<'de> for TypedData {
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize, Debug)]
+        #[derive(Deserialize)]
         struct TypedDataHelper {
-            domain: EIP712Domain,
+            domain: RawDomain,
             types: Types,
             #[serde(rename = "primaryType")]
             primary_type: String,
@@ -442,36 +412,20 @@ impl<'de> Deserialize<'de> for TypedData {
             String(String),
         }
 
-        match Type::deserialize(deserializer)? {
-            Type::Val(v) => {
-                let TypedDataHelper {
-                    domain,
-                    types,
-                    primary_type,
-                    message,
-                } = v;
-                Ok(TypedData {
-                    domain,
-                    types,
-                    primary_type,
-                    message,
-                })
-            }
-            Type::String(s) => {
-                let TypedDataHelper {
-                    domain,
-                    types,
-                    primary_type,
-                    message,
-                } = serde_json::from_str(&s).map_err(serde::de::Error::custom)?;
-                Ok(TypedData {
-                    domain,
-                    types,
-                    primary_type,
-                    message,
-                })
-            }
-        }
+        let data = match Type::deserialize(deserializer)? {
+            Type::Val(data) => data,
+            Type::String(s) => serde_json::from_str(&s).map_err(serde::de::Error::custom)?,
+        };
+        let domain = data
+            .domain
+            .resolve(&data.types)
+            .map_err(serde::de::Error::custom)?;
+        Ok(TypedData {
+            domain,
+            types: data.types,
+            primary_type: data.primary_type,
+            message: data.message,
+        })
     }
 }
 
@@ -502,7 +456,7 @@ impl Eip712 for TypedData {
     /// prefix, which is "1901", followed by the hash of the domain separator, then the data (if
     /// any). The result is hashed again and returned.
     fn encode_eip712(&self) -> Result<[u8; 32], Self::Error> {
-        let domain_separator = self.domain.separator(Some(&self.types));
+        let domain_separator = self.domain.separator(Some(&self.types))?;
         let mut digest_input = [&[0x19, 0x01], &domain_separator[..]].concat().to_vec();
 
         if self.primary_type != "EIP712Domain" {
@@ -660,13 +614,21 @@ pub fn encode_field(
         } else {
             match field_type {
                 s if s.contains('[') => {
-                    let (stripped_type, _) = s.rsplit_once('[').unwrap();
+                    let (stripped_type, dimension) = s.rsplit_once('[').unwrap();
                     // ensure value is an array
                     let values = value.as_array().ok_or_else(|| {
                         Eip712Error::Message(format!(
                             "Expected array for type `{s}`, but got `{value}`",
                         ))
                     })?;
+                    let length = dimension
+                        .strip_suffix(']')
+                        .ok_or_else(|| Eip712Error::Message(format!("Invalid array type: {s}")))?;
+                    if !length.is_empty() && length.parse::<usize>().ok() != Some(values.len()) {
+                        return Err(Eip712Error::Message(format!(
+                            "Invalid array length for {s}"
+                        )));
+                    }
                     let tokens = values
                         .iter()
                         .map(|value| encode_field(types, _field_name, stripped_type, value))
@@ -754,11 +716,16 @@ pub fn encode_field(
                         ParamType::FixedArray(_, _) | ParamType::Array(_) => {
                             unreachable!("is handled in separate arm")
                         }
-                        ParamType::FixedBytes(_) => {
+                        ParamType::FixedBytes(size) => {
                             let data: Bytes =
                                 serde_json::from_value(value.clone()).map_err(|err| {
                                     Eip712Error::Message(format!("serde_json::from_value {err}"))
                                 })?;
+                            if data.0.len() != size {
+                                return Err(Eip712Error::Message(format!(
+                                    "Invalid byte length for {s}"
+                                )));
+                            }
                             encode_eip712_type(Token::FixedBytes(data.0.to_vec()))
                         }
                         ParamType::Tuple(_) => {
@@ -915,7 +882,7 @@ mod tests {
             "version": "1",
             "chainId": 1,
             "verifyingContract": "0x0000000000000000000000000000000000000000",
-                "salt": "0x01020300"
+                "salt": "0x0000000000000000000000000000000000000000000000000000000001020300"
           },
           "message": {}
         });

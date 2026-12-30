@@ -1998,11 +1998,9 @@ static int32_t ModelParseTransaction(const void *indata, uint32_t inDataLen, Bac
     if (parsedResult != NULL && parsedResult->error_code == 0 && parsedResult->data != NULL) {
         GuiApiEmitSignal(SIG_TRANSACTION_PARSE_SUCCESS, parsedResult, sizeof(parsedResult));
     } else {
-        GuiApiEmitSignal(SIG_TRANSACTION_PARSE_FAIL, parsedResult, sizeof(parsedResult));
+        GuiApiEmitSignal(SIG_TRANSACTION_PARSE_FAIL, parsedResult, parsedResult ? sizeof(parsedResult) : 0);
     }
     GuiApiEmitSignal(SIG_HIDE_TRANSACTION_LOADING, NULL, 0);
-    // Parsing can exceed the lock timeout, so restart it before re-enabling auto-lock.
-    ClearLockScreenTime();
     SetPageLockScreen(true);
     return SUCCESS_CODE;
 }

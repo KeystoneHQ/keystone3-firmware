@@ -118,14 +118,13 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     disabled: bool,
     over_usb: bool,
     short_seed: bool,
+    passphrase_wallet: bool,
     checked_pczt: Ptr<Ptr<ZcashCheckedPczt>>,
 ) -> *mut TransactionCheckResult {
     *checked_pczt = core::ptr::null_mut();
     if disabled {
-        return TransactionCheckResult::from(RustCError::UnsupportedTransaction(
-            "Zcash requires at least 256-bit entropy (use 33-word Shamir shares)".to_string(),
-        ))
-        .c_ptr();
+        return TransactionCheckResult::from(app_zcash::errors::ZcashError::UnsupportedMnemonic)
+            .c_ptr();
     }
     let pczt = extract_ptr_with_type!(tx, ZcashPczt);
     let data = pczt.get_data();
@@ -133,7 +132,14 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     if bonsai::handles(&data) {
-        return match bonsai::check(&data, seed_fingerprint, account_index, over_usb, short_seed) {
+        return match bonsai::check(
+            &data,
+            seed_fingerprint,
+            account_index,
+            over_usb,
+            short_seed,
+            passphrase_wallet,
+        ) {
             Ok(()) => {
                 *checked_pczt = ZcashCheckedPczt::new(data).c_ptr();
                 TransactionCheckResult::new().c_ptr()
@@ -414,10 +420,8 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
 ) -> *mut TransactionCheckResult {
     *checked_batch = core::ptr::null_mut();
     if disabled {
-        return TransactionCheckResult::from(RustCError::UnsupportedTransaction(
-            "Zcash requires at least 256-bit entropy (use 33-word Shamir shares)".to_string(),
-        ))
-        .c_ptr();
+        return TransactionCheckResult::from(app_zcash::errors::ZcashError::UnsupportedMnemonic)
+            .c_ptr();
     }
     let registry = extract_ptr_with_type!(tx, ZcashSignBatch);
     let batch = match parse_zcash_batch_registry(registry) {
@@ -509,10 +513,8 @@ pub unsafe extern "C" fn parse_zcash_batch_tx_cypherpunk(
     disabled: bool,
 ) -> Ptr<TransactionParseResult<DisplayZcashBatch>> {
     if disabled {
-        return TransactionParseResult::from(RustCError::UnsupportedTransaction(
-            "Zcash requires at least 256-bit entropy (use 33-word Shamir shares)".to_string(),
-        ))
-        .c_ptr();
+        return TransactionParseResult::from(app_zcash::errors::ZcashError::UnsupportedMnemonic)
+            .c_ptr();
     }
     if checked_batch.is_null() {
         return TransactionParseResult::from(RustCError::InvalidData(
@@ -563,10 +565,7 @@ unsafe fn sign_zcash_batch_tx_cypherpunk_dynamic(
     allow_multipart: bool,
 ) -> *mut UREncodeResult {
     if disabled {
-        return UREncodeResult::from(RustCError::UnsupportedTransaction(
-            "Zcash requires at least 256-bit entropy (use 33-word Shamir shares)".to_string(),
-        ))
-        .c_ptr();
+        return UREncodeResult::from(app_zcash::errors::ZcashError::UnsupportedMnemonic).c_ptr();
     }
     if checked_batch.is_null() {
         return UREncodeResult::from(RustCError::InvalidData(
@@ -707,6 +706,7 @@ pub unsafe extern "C" fn sign_zcash_batch_tx_cypherpunk(
     disabled: bool,
     // Batches carry no Bonsai requests, so the Bonsai seed rule doesn't apply.
     _short_seed: bool,
+    _passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -731,6 +731,7 @@ pub unsafe extern "C" fn sign_zcash_batch_tx_cypherpunk_unlimited(
     disabled: bool,
     // Batches carry no Bonsai requests, so the Bonsai seed rule doesn't apply.
     _short_seed: bool,
+    _passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -804,16 +805,14 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
     account_index: u32,
     disabled: bool,
     short_seed: bool,
+    passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
     max_fragment_length: usize,
     over_usb: bool,
 ) -> *mut UREncodeResult {
     if disabled {
-        return UREncodeResult::from(RustCError::UnsupportedTransaction(
-            "Zcash requires at least 256-bit entropy (use 33-word Shamir shares)".to_string(),
-        ))
-        .c_ptr();
+        return UREncodeResult::from(app_zcash::errors::ZcashError::UnsupportedMnemonic).c_ptr();
     }
     if checked_pczt.is_null() {
         return UREncodeResult::from(RustCError::InvalidData(
@@ -842,6 +841,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                             seed,
                             over_usb,
                             short_seed,
+                            passphrase_wallet,
                         );
                     }
                     app_zcash::sign_checked_pczt(
@@ -881,6 +881,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
     account_index: u32,
     disabled: bool,
     short_seed: bool,
+    passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -890,6 +891,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk(
         account_index,
         disabled,
         short_seed,
+        passphrase_wallet,
         seed,
         seed_len,
         FRAGMENT_MAX_LENGTH_DEFAULT,
@@ -905,6 +907,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
     account_index: u32,
     disabled: bool,
     short_seed: bool,
+    passphrase_wallet: bool,
     seed: PtrBytes,
     seed_len: u32,
 ) -> *mut UREncodeResult {
@@ -914,6 +917,7 @@ pub unsafe extern "C" fn sign_zcash_tx_cypherpunk_unlimited(
         account_index,
         disabled,
         short_seed,
+        passphrase_wallet,
         seed,
         seed_len,
         FRAGMENT_UNLIMITED_LENGTH,
@@ -1316,6 +1320,7 @@ mod tests {
                         0,
                         false,
                         false,
+                        false,
                         core::ptr::null_mut(),
                         0,
                     )
@@ -1324,6 +1329,7 @@ mod tests {
                         core::ptr::null_mut(),
                         core::ptr::null_mut(),
                         0,
+                        false,
                         false,
                         false,
                         core::ptr::null_mut(),

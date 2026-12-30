@@ -271,18 +271,24 @@ void ProcessURValidationError(EAPDURequestPayload_t *payload, const char *error_
     HandleURResultViaUSBFunc(error_message, strlen(error_message), g_requestID, PRS_PARSING_ERROR);
 }
 
-void ProcessURService(EAPDURequestPayload_t *payload)
+struct URParseResult *DecodeURRequest(const EAPDURequestPayload_t *payload)
 {
 #ifndef COMPILE_SIMULATOR
-    struct URParseResult *urResult = NULL;
+    if (!IsRequestAllowed(payload->requestID)) {
+        return NULL;
+    }
+    g_requestID = payload->requestID;
+    return parse_ur((char *)payload->data);
+#else
+    return NULL;
+#endif
+}
+
+void ProcessURService(struct URParseResult *urResult)
+{
+#ifndef COMPILE_SIMULATOR
     PtrT_TransactionCheckResult checkResult = NULL;
     do {
-        if (!IsRequestAllowed(payload->requestID)) {
-            break;
-        }
-        g_requestID = payload->requestID;
-
-        urResult = parse_ur((char *)payload->data);
         if (urResult->error_code != 0) {
             HandleURResultViaUSBFunc(urResult->error_message, strlen(urResult->error_message), g_requestID, PRS_PARSING_ERROR);
             free_ur_parse_result(urResult);

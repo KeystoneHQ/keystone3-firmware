@@ -94,7 +94,26 @@ pub fn generate_stellar_private_key(seed: &[u8], path: &String) -> Result<String
     Ok(encode_base32(&data))
 }
 
+pub fn valid_signing_path(path: &str) -> bool {
+    let path = path.strip_prefix("m/").unwrap_or(path);
+    let Some(account) = path
+        .strip_prefix("44'/148'/")
+        .and_then(|s| s.strip_suffix('\''))
+    else {
+        return false;
+    };
+    account.bytes().all(|b| b.is_ascii_digit())
+        && account
+            .parse::<u32>()
+            .is_ok_and(|index| index < 0x8000_0000)
+}
+
 pub fn sign_hash(hash: &[u8], seed: &[u8], path: &String) -> Result<[u8; 64]> {
+    if !valid_signing_path(path) {
+        return Err(keystore::errors::KeystoreError::InvalidDerivationPath(
+            "expected a Stellar account path".into(),
+        ));
+    }
     keystore::algorithms::ed25519::slip10_ed25519::sign_message_by_seed(seed, path, hash)
 }
 
@@ -108,6 +127,23 @@ mod tests {
     use super::*;
     use alloc::string::ToString;
     use hex;
+
+    #[test]
+    fn restricts_signing_to_stellar_accounts() {
+        assert!(valid_signing_path("44'/148'/2147483647'"));
+        for path in [
+            "44'/501'/0'",
+            "44'/148'",
+            "44'/148'/0",
+            "44'/148'/2147483648'",
+            "44'/148'/0'/1'",
+        ] {
+            assert!(!valid_signing_path(path));
+            let path = path.to_string();
+            assert!(sign_hash(&[0; 32], &[1; 32], &path).is_err());
+            assert!(sign_signature_base(&[0; 64], &[1; 32], &path).is_err());
+        }
+    }
 
     #[test]
     fn test_stellar_private_key() {

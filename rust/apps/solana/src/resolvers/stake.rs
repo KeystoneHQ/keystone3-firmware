@@ -19,6 +19,22 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 static PROGRAM_NAME: &str = "Stake";
+static SYSVAR_CLOCK: &str = "SysvarC1ock11111111111111111111111111111111";
+static SYSVAR_RENT: &str = "SysvarRent111111111111111111111111111111111";
+
+// The stake program no longer requires the sysvar and config accounts, omitted ones are left empty.
+fn fill_omitted_sysvars(
+    mut accounts: Vec<String>,
+    sysvar: &str,
+    index: usize,
+    count: usize,
+) -> Vec<String> {
+    let has_sysvar = accounts.get(index).is_some_and(|v| v == sysvar);
+    if !has_sysvar && index <= accounts.len() {
+        accounts.splice(index..index, core::iter::repeat_n(String::new(), count));
+    }
+    accounts
+}
 
 pub fn resolve(instruction: StakeInstruction, accounts: Vec<String>) -> Result<SolanaDetail> {
     match instruction {
@@ -69,6 +85,7 @@ fn resolve_initialize(
     authorized: Authorized,
     lockup: Lockup,
 ) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_RENT, 1, 1);
     let method_name = "Initialize".to_string();
     let stake_account = accounts
         .first()
@@ -109,6 +126,7 @@ fn resolve_authorize(
     pubkey: Pubkey,
     stake_authorize: StakeAuthorize,
 ) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 1, 1);
     let method_name = "Authorize".to_string();
     let stake_account = accounts
         .first()
@@ -152,6 +170,7 @@ fn resolve_authorize(
 }
 
 fn resolve_delegate_stake(accounts: Vec<String>) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 2, 3);
     let method_name = "DelegateStake".to_string();
     let stake_account = accounts
         .first()
@@ -241,6 +260,7 @@ fn resolve_split(accounts: Vec<String>, lamports: u64) -> Result<SolanaDetail> {
 }
 
 fn resolve_withdraw(accounts: Vec<String>, lamports: u64) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 2, 2);
     let method_name = "Withdraw".to_string();
     let stake_account = accounts
         .first()
@@ -292,6 +312,7 @@ fn resolve_withdraw(accounts: Vec<String>, lamports: u64) -> Result<SolanaDetail
 }
 
 fn resolve_deactivate(accounts: Vec<String>) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 1, 1);
     let method_name = "Deactivate".to_string();
     let delegated_stake_account = accounts
         .first()
@@ -359,6 +380,7 @@ fn resolve_set_lockup(accounts: Vec<String>, lockup: LockupArgs) -> Result<Solan
 }
 
 fn resolve_merge(accounts: Vec<String>) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 2, 2);
     let method_name = "Merge".to_string();
     let destination_stake_account = accounts
         .first()
@@ -409,6 +431,7 @@ fn resolve_authorize_with_seed(
     accounts: Vec<String>,
     args: AuthorizeWithSeedArgs,
 ) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 2, 1);
     let method_name = "AuthorizeWithSeed".to_string();
     let stake_account = accounts
         .first()
@@ -456,6 +479,7 @@ fn resolve_authorize_with_seed(
 }
 
 fn resolve_initialize_checked(accounts: Vec<String>) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_RENT, 1, 1);
     let method_name = "InitializeChecked".to_string();
     let stake_account = accounts
         .first()
@@ -499,6 +523,7 @@ fn resolve_authorize_checked(
     accounts: Vec<String>,
     stake_authorize: StakeAuthorize,
 ) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 1, 1);
     let method_name = "AuthorizeChecked".to_string();
     let stake_account = accounts
         .first()
@@ -550,6 +575,7 @@ fn resolve_authorize_checked_with_seed(
     accounts: Vec<String>,
     args: AuthorizeCheckedWithSeedArgs,
 ) -> Result<SolanaDetail> {
+    let accounts = fill_omitted_sysvars(accounts, SYSVAR_CLOCK, 2, 1);
     let method_name = "AuthorizeCheckedWithSeed".to_string();
     let stake_account = accounts
         .first()
@@ -637,4 +663,104 @@ fn resolve_set_lockup_checked(
             epoch,
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_the_same_accounts_with_and_without_sysvars() {
+        const HISTORY: &str = "SysvarStakeHistory1111111111111111111111111";
+        const CONFIG: &str = "StakeConfig11111111111111111111111111111111";
+        let omittable = [SYSVAR_CLOCK, SYSVAR_RENT, HISTORY, CONFIG];
+        let key = Pubkey::default();
+        let authorized = Authorized {
+            staker: key,
+            withdrawer: key,
+        };
+        let lockup = Lockup {
+            unix_timestamp: 0,
+            epoch: 0,
+            custodian: key,
+        };
+        let with_seed = StakeInstruction::AuthorizeWithSeed(AuthorizeWithSeedArgs {
+            new_authorized_pubkey: key,
+            stake_authorize: StakeAuthorize::Staker,
+            authority_seed: "seed".to_string(),
+            authority_owner: key,
+        });
+        let checked_with_seed =
+            StakeInstruction::AuthorizeCheckedWithSeed(AuthorizeCheckedWithSeedArgs {
+                stake_authorize: StakeAuthorize::Staker,
+                authority_seed: "seed".to_string(),
+                authority_owner: key,
+            });
+        let cases: [(StakeInstruction, &[&str]); 11] = [
+            (
+                StakeInstruction::Initialize(authorized, lockup),
+                &["stake", SYSVAR_RENT],
+            ),
+            (
+                StakeInstruction::Authorize(key, StakeAuthorize::Staker),
+                &["stake", SYSVAR_CLOCK, "authority", "custodian"],
+            ),
+            (
+                StakeInstruction::DelegateStake,
+                &["stake", "vote", SYSVAR_CLOCK, HISTORY, CONFIG, "authority"],
+            ),
+            (
+                StakeInstruction::Withdraw(1),
+                &[
+                    "stake",
+                    "to",
+                    SYSVAR_CLOCK,
+                    HISTORY,
+                    "authority",
+                    "custodian",
+                ],
+            ),
+            (
+                StakeInstruction::Deactivate,
+                &["stake", SYSVAR_CLOCK, "authority"],
+            ),
+            (
+                StakeInstruction::Merge,
+                &["to", "from", SYSVAR_CLOCK, HISTORY, "authority"],
+            ),
+            (with_seed.clone(), &["stake", "base", SYSVAR_CLOCK]),
+            (with_seed, &["stake", "base", SYSVAR_CLOCK, "custodian"]),
+            (
+                StakeInstruction::InitializeChecked,
+                &["stake", SYSVAR_RENT, "staker", "withdrawer"],
+            ),
+            (
+                StakeInstruction::AuthorizeChecked(StakeAuthorize::Staker),
+                &["stake", SYSVAR_CLOCK, "authority", "new", "custodian"],
+            ),
+            (
+                checked_with_seed,
+                &["stake", "base", SYSVAR_CLOCK, "new", "custodian"],
+            ),
+        ];
+        let resolve_json = |instruction: &StakeInstruction, accounts: Vec<String>| {
+            serde_json::to_string(&resolve(instruction.clone(), accounts).unwrap()).unwrap()
+        };
+
+        for (instruction, accounts) in cases {
+            let mut expected = resolve_json(
+                &instruction,
+                accounts.iter().map(|v| v.to_string()).collect(),
+            );
+            for account in omittable {
+                expected = expected.replace(account, "");
+            }
+            let without_sysvars = accounts
+                .iter()
+                .filter(|v| !omittable.contains(v))
+                .map(|v| v.to_string())
+                .collect();
+            assert_eq!(expected, resolve_json(&instruction, without_sysvars));
+        }
+    }
 }

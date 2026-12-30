@@ -46,8 +46,10 @@ impl TxData {
             path: Some(path.to_string()),
             is_multisig: false,
             is_external: false,
-            sign_status: (0, 1),
+            sign_status: Some((0, 1)),
             need_sign: true,
+            wallet_signed: false,
+            has_required_signatures: false,
             ecdsa_sighash_type: 0x01,
         })
     }

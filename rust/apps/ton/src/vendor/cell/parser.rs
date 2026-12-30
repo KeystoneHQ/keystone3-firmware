@@ -161,18 +161,28 @@ impl CellParser<'_> {
     }
 
     pub fn load_address(&mut self) -> Result<TonAddress, TonCellError> {
-        let tp = self.bit_reader.read_var::<u8>(2).map_cell_parser_error()?;
+        Ok(self
+            .load_optional_address()?
+            .unwrap_or_else(TonAddress::null))
+    }
+
+    pub fn load_optional_address(&mut self) -> Result<Option<TonAddress>, TonCellError> {
+        let tp = self.load_u8(2)?;
         match tp {
-            0 => Ok(TonAddress::null()),
+            0 => Ok(None),
             2 => {
-                let _res1 = self.bit_reader.read_var::<u8>(1).map_cell_parser_error()?;
-                let wc = self.bit_reader.read_var::<u8>(8).map_cell_parser_error()?;
+                if self.load_bit()? {
+                    return Err(TonCellError::cell_parser_error(
+                        "Unsupported anycast address",
+                    ));
+                }
+                let wc = self.load_i8(8)?;
                 let mut hash_part = [0_u8; 32];
                 self.bit_reader
                     .read_bytes(&mut hash_part)
                     .map_cell_parser_error()?;
                 let addr = TonAddress::new(wc as i32, &hash_part);
-                Ok(addr)
+                Ok(Some(addr))
             }
             _ => Err(TonCellError::InvalidAddressType(tp)),
         }

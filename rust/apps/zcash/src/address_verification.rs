@@ -37,9 +37,6 @@ pub fn verify<P: consensus::Parameters>(params: &P, ufvk: &str, text: &str) -> V
         Some(_) => return UnsupportedReceiver,
         None => return InvalidAddress,
     };
-    if !ua.unknown().is_empty() || ua.has_sapling() {
-        return UnsupportedReceiver;
-    }
     let receiver = match ua.orchard() {
         Some(receiver) => receiver,
         None => return UnsupportedReceiver,
@@ -67,14 +64,16 @@ pub fn verify<P: consensus::Parameters>(params: &P, ufvk: &str, text: &str) -> V
         },
     )
     .expect("Orchard is required");
-    match incoming.address(index, request) {
-        Ok(expected)
-            if expected.orchard() == ua.orchard() && expected.transparent() == ua.transparent() =>
-        {
-            Owned
-        }
-        _ => NotOwned,
+    let Ok(expected) = incoming.address(index, request) else {
+        return NotOwned;
+    };
+    if expected.orchard() != ua.orchard() || expected.transparent() != ua.transparent() {
+        return NotOwned;
     }
+    if ua.has_sapling() || !ua.unknown().is_empty() {
+        return UnsupportedReceiver;
+    }
+    Owned
 }
 
 #[cfg(test)]
@@ -249,6 +248,25 @@ mod tests {
     }
 
     #[test]
+    fn sapling_does_not_mask_an_ownership_mismatch() {
+        let wallet = key(1);
+        let other = key(2);
+        let address = wallet
+            .address(0u32.into(), UnifiedAddressRequest::ORCHARD)
+            .unwrap();
+        let orchard = Receiver::Orchard(address.orchard().unwrap().to_raw_address_bytes());
+        let sapling = Receiver::Sapling([0; 43]);
+        assert_eq!(
+            check(&other, vec![orchard.clone(), sapling.clone()]),
+            VerificationResult::NotOwned
+        );
+        assert_eq!(
+            check(&wallet, vec![orchard, Receiver::P2sh([1; 20]), sapling]),
+            VerificationResult::NotOwned
+        );
+    }
+
+    #[test]
     fn unverified_receivers_never_report_success() {
         let key = key(1);
         let ua = key
@@ -272,9 +290,9 @@ mod tests {
             check(&key, vec![orchard, Receiver::Sapling([0; 43])]),
             VerificationResult::UnsupportedReceiver
         );
-        assert_ne!(
+        assert_eq!(
             check(&key, vec![Receiver::Sapling([0; 43])]),
-            VerificationResult::Owned
+            VerificationResult::UnsupportedReceiver
         );
     }
 

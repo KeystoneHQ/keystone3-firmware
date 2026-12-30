@@ -21,10 +21,12 @@ pub struct ParsedInput {
     pub input_txid: String,
     pub input_vout: u32,
     pub path: Option<String>,
-    pub sign_status: (u32, u32),
+    pub sign_status: Option<(u32, u32)>,
     pub is_multisig: bool,
     pub is_external: bool,
     pub need_sign: bool,
+    pub wallet_signed: bool,
+    pub has_required_signatures: bool,
     pub ecdsa_sighash_type: u8,
 }
 
@@ -113,6 +115,12 @@ impl ParseContext {
 
 pub const DIVIDER: f64 = 100_000_000_f64;
 
+pub(super) fn add_amount(total: u64, amount: u64) -> Result<u64> {
+    total.checked_add(amount).ok_or_else(|| {
+        BitcoinError::InvalidTransaction("transaction amount total overflows".to_string())
+    })
+}
+
 pub trait TxParser {
     fn get_unified_tx_sighash_type(inputs: &[ParsedInput]) -> Option<u8> {
         let first = inputs.first()?;
@@ -170,33 +178,23 @@ pub trait TxParser {
     fn determine_network(&self) -> Result<Network>;
 
     fn get_sign_status_text(parsed_inputs: &[ParsedInput]) -> Option<String> {
-        //should combine with wrapped_psbt.get_overall_sign_status later;
-        if parsed_inputs.is_empty() {
-            return None;
-        }
-        let first_multi_status = parsed_inputs[0].sign_status;
-        //none of inputs is signed
-        if parsed_inputs.iter().all(|input| input.sign_status.0 == 0) {
-            Some(String::from("Unsigned"))
-        }
-        //or some inputs are signed and completed
-        else if parsed_inputs
+        let first = parsed_inputs.first()?.sign_status;
+        if parsed_inputs
             .iter()
-            .all(|input| input.sign_status.0 >= input.sign_status.1)
+            .any(|input| input.sign_status.is_none())
         {
-            return Some(String::from("Completed"));
+            return Some(String::from("Unknown"));
         }
-        //or inputs are partially signed and all of them are multisig inputs
-        else if parsed_inputs.iter().all(|input| {
-            input.sign_status.0 == first_multi_status.0
-                && input.sign_status.1 == first_multi_status.1
-        }) {
-            return Some(format!(
-                "{}/{} Signed",
-                first_multi_status.0, first_multi_status.1
-            ));
+        let (signed, required) = first?;
+        let mut counts = parsed_inputs.iter().filter_map(|input| input.sign_status);
+        if counts.clone().all(|(s, _)| s == 0) {
+            Some(String::from("Unsigned"))
+        } else if counts.clone().all(|(s, r)| s >= r) {
+            Some(String::from("Completed"))
+        } else if counts.all(|status| status == (signed, required)) {
+            Some(format!("{signed}/{required} Signed"))
         } else {
-            return Some(String::from("Partly Signed"));
+            Some(String::from("Partly Signed"))
         }
     }
 
@@ -217,8 +215,12 @@ pub trait TxParser {
         has_witness_only_inputs: bool,
         estimated_signed_vbytes: Option<u64>,
     ) -> Result<ParsedTx> {
-        let total_input_value = inputs.iter().fold(0, |acc, cur| acc + cur.value);
-        let total_output_value = outputs.iter().fold(0, |acc, cur| acc + cur.value);
+        let total_input_value = inputs
+            .iter()
+            .try_fold(0, |sum, input| add_amount(sum, input.value))?;
+        let total_output_value = outputs
+            .iter()
+            .try_fold(0, |sum, output| add_amount(sum, output.value))?;
         let has_anyone_can_pay = inputs.iter().any(|v| v.ecdsa_sighash_type & 0x80 > 0);
         let has_unlocked_outputs = inputs
             .iter()
@@ -245,17 +247,10 @@ pub trait TxParser {
                     }));
         let fee_amount = Self::format_amount(fee, network);
         let fee_sat = Self::format_sat(fee);
-        let overview_amount = outputs.iter().fold(0, |acc, cur| {
-            if cur.path.is_none() {
-                return acc + cur.value;
-            }
-            if let Some(hd_path) = &cur.path {
-                if hd_path.is_empty() {
-                    return acc + cur.value;
-                }
-            };
-            acc
-        });
+        let overview_amount = outputs
+            .iter()
+            .filter(|output| output.path.as_deref().unwrap_or_default().is_empty())
+            .try_fold(0, |sum, output| add_amount(sum, output.value))?;
         let mut overview_from = inputs
             .iter()
             .filter_map(|v| v.address.clone())
@@ -335,10 +330,12 @@ mod tests {
             input_txid: String::new(),
             input_vout: 0,
             path: None,
-            sign_status: (0, 1),
+            sign_status: Some((0, 1)),
             is_multisig: false,
             is_external: false,
             need_sign: false,
+            wallet_signed: false,
+            has_required_signatures: false,
             ecdsa_sighash_type: sighash_type,
         }
     }

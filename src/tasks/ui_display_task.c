@@ -262,7 +262,6 @@ static void InputDevReadCb(struct _lv_indev_drv_t *indev_drv, lv_indev_data_t *d
 
 static void __SetLvglHandlerAndSnapShot(uint32_t value)
 {
-    uint32_t tick1, tick2;
     bool enable = value != 0 ? true : false;
     static uint8_t *snapShotAddr = NULL;
     if (g_lvglHandlerEnable == true && enable == false) {
@@ -270,10 +269,7 @@ static void __SetLvglHandlerAndSnapShot(uint32_t value)
         while (LcdBusy()) {
             osDelay(1);
         }
-        tick1 = osKernelGetTickCount();
         snapShotAddr = GetActSnapShot();
-        tick2 = osKernelGetTickCount();
-        printf("t=%d\r\n", (int)(tick2 - tick1));
         //PrintU16Array("snapShotAddr", (uint16_t *)snapShotAddr, LCD_DISPLAY_WIDTH * 100);
         g_lvglHandlerEnable = enable;
     } else if (g_lvglHandlerEnable == false && enable == true) {

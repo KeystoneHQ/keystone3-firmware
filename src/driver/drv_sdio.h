@@ -79,7 +79,7 @@ typedef enum {
     SDIOResponseR7,
 } SDIOResponseTypeEnum;
 
-extern void SDIOClockConfig(uint32_t clockInKHZ, bool isQuadBus, bool isClockLowPower);
+extern bool SDIOClockConfig(uint32_t clockInKHZ, bool isQuadBus, bool isClockLowPower);
 
 extern bool SDIOExecuteCommand(uint8_t cmdIndex, uint32_t argument, SDIOResponseTypeEnum responseType, uint32_t* response);
 

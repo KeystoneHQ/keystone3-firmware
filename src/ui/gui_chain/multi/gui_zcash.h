@@ -14,6 +14,7 @@ typedef UREncodeResult *(*ZcashCypherpunkSignFunc)(void *data,
     uint32_t accountIndex,
     bool disabled,
     bool shortSeed,
+    bool passphraseWallet,
     PtrBytes seed,
     uint32_t seedLen);
 UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,

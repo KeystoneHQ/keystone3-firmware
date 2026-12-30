@@ -72,13 +72,17 @@ pub fn parse_personal_message(
 }
 
 pub fn parse_typed_data_message(tx_hex: &[u8], from_key: Option<PublicKey>) -> Result<TypedData> {
-    let utf8_message = String::from_utf8(tx_hex.to_vec())
-        .map_err(|e| EthereumError::InvalidUtf8Error(e.to_string()))?;
-    let typed_data = parse_typed_data_json(utf8_message)?;
+    let typed_data = parse_typed_data_json(tx_hex)?;
     TypedData::from_raw(typed_data, from_key)
 }
 
-fn parse_typed_data_json(utf8_message: String) -> Result<Eip712TypedData> {
+pub fn validate_typed_data_message(input: &[u8]) -> Result<()> {
+    parse_typed_data_message(input, None).map(|_| ())
+}
+
+fn parse_typed_data_json(input: &[u8]) -> Result<Eip712TypedData> {
+    let utf8_message = String::from_utf8(input.to_vec())
+        .map_err(|e| EthereumError::InvalidUtf8Error(e.to_string()))?;
     validate_typed_data_json_depth(&utf8_message)?;
     let typed_data: Eip712TypedData = if utf8_message
         .bytes()
@@ -158,6 +162,11 @@ fn typed_data_contains_nul(typed_data: &Eip712TypedData) -> bool {
             .verifying_contract
             .as_deref()
             .is_some_and(|value| value.contains('\0'))
+        || typed_data
+            .domain
+            .salt
+            .as_deref()
+            .is_some_and(|s| s.contains('\0'))
         || typed_data.types.iter().any(|(name, fields)| {
             name.contains('\0')
                 || fields
@@ -260,9 +269,7 @@ pub fn sign_typed_data_message(
     seed: &[u8],
     path: &String,
 ) -> Result<EthereumSignature> {
-    let utf8_message = String::from_utf8(sign_data.to_vec())
-        .map_err(|e| EthereumError::InvalidUtf8Error(e.to_string()))?;
-    let typed_data = parse_typed_data_json(utf8_message)?;
+    let typed_data = parse_typed_data_json(sign_data)?;
 
     let hash = typed_data
         .encode_eip712()
@@ -375,6 +382,45 @@ mod tests {
     }
 
     #[test]
+    fn declared_domain_salt_is_required() {
+        use serde_json::json;
+        let mut request = json!({
+            "types": {"EIP712Domain": [{"name":"salt","type":"bytes32"}], "Note":[]},
+            "primaryType":"Note", "domain":{}, "message":{}
+        });
+        for domain in [json!({}), json!({"salt":null})] {
+            request["domain"] = domain;
+            let input = serde_json::to_vec(&request).unwrap();
+            assert!(super::validate_typed_data_message(&input).is_err());
+            assert!(parse_typed_data_message(&input, None).is_err());
+        }
+        request["domain"] = json!({"salt":format!("0x{}", "00".repeat(32))});
+        assert!(super::validate_typed_data_message(&serde_json::to_vec(&request).unwrap()).is_ok());
+        request["types"]["EIP712Domain"] = json!([]);
+        request["domain"] = json!({});
+        assert!(super::validate_typed_data_message(&serde_json::to_vec(&request).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn scan_checks_message_hash_and_display_constraints() {
+        use serde_json::json;
+        for (ty, value) in [
+            ("address", json!("invalid")),
+            ("bool", json!("true")),
+            ("uint256[2]", json!([1])),
+            ("bytes4", json!("0x01")),
+            ("string", json!("x".repeat(4096))),
+        ] {
+            let request = json!({
+                "types": {"EIP712Domain":[], "Note":[{"name":"value","type":ty}]},
+                "primaryType":"Note", "domain":{}, "message":{"value":value}
+            });
+            let input = serde_json::to_vec(&request).unwrap();
+            assert!(super::validate_typed_data_message(&input).is_err(), "{ty}");
+        }
+    }
+
+    #[test]
     fn test_parse_typed_data() {
         let sign_data = "7b227479706573223a7b22454950373132446f6d61696e223a5b7b226e616d65223a226e616d65222c2274797065223a22737472696e67227d2c7b226e616d65223a2276657273696f6e222c2274797065223a22737472696e67227d2c7b226e616d65223a22636861696e4964222c2274797065223a2275696e74323536227d2c7b226e616d65223a22766572696679696e67436f6e7472616374222c2274797065223a2261646472657373227d5d2c224f72646572436f6d706f6e656e7473223a5b7b226e616d65223a226f666665726572222c2274797065223a2261646472657373227d2c7b226e616d65223a227a6f6e65222c2274797065223a2261646472657373227d2c7b226e616d65223a226f66666572222c2274797065223a224f666665724974656d5b5d227d2c7b226e616d65223a22737461727454696d65222c2274797065223a2275696e74323536227d2c7b226e616d65223a22656e6454696d65222c2274797065223a2275696e74323536227d2c7b226e616d65223a227a6f6e6548617368222c2274797065223a2262797465733332227d2c7b226e616d65223a2273616c74222c2274797065223a2275696e74323536227d2c7b226e616d65223a22636f6e647569744b6579222c2274797065223a2262797465733332227d2c7b226e616d65223a22636f756e746572222c2274797065223a2275696e74323536227d5d2c224f666665724974656d223a5b7b226e616d65223a22746f6b656e222c2274797065223a2261646472657373227d5d2c22436f6e73696465726174696f6e4974656d223a5b7b226e616d65223a22746f6b656e222c2274797065223a2261646472657373227d2c7b226e616d65223a226964656e7469666965724f724372697465726961222c2274797065223a2275696e74323536227d2c7b226e616d65223a227374617274416d6f756e74222c2274797065223a2275696e74323536227d2c7b226e616d65223a22656e64416d6f756e74222c2274797065223a2275696e74323536227d2c7b226e616d65223a22726563697069656e74222c2274797065223a2261646472657373227d5d7d2c227072696d61727954797065223a224f72646572436f6d706f6e656e7473222c22646f6d61696e223a7b226e616d65223a22536561706f7274222c2276657273696f6e223a22312e31222c22636861696e4964223a2231222c22766572696679696e67436f6e7472616374223a22307830303030303030303030366333383532636245663365303845386446323839313639456445353831227d2c226d657373616765223a7b226f666665726572223a22307866333946643665353161616438384636463463653661423838323732373963666646623932323636222c226f66666572223a5b7b22746f6b656e223a22307841363034303630383930393233466634303065386336663532393034363141383341454441436563227d5d2c22737461727454696d65223a2231363538363435353931222c22656e6454696d65223a2231363539323530333836222c227a6f6e65223a22307830303443303035303030303061443130344437444264303065336165304135433030353630433030222c227a6f6e6548617368223a22307830303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030222c2273616c74223a223136313738323038383937313336363138222c22636f6e647569744b6579223a22307830303030303037623032323330303931613765643031323330303732663730303661303034643630613864346537316435393962383130343235306630303030222c22746f74616c4f726967696e616c436f6e73696465726174696f6e4974656d73223a2232222c22636f756e746572223a2230227d7d";
         let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
@@ -383,13 +429,182 @@ mod tests {
         let pubkey = get_public_key_by_seed(&seed, &path).unwrap();
         let sign_data = hex::decode(sign_data).unwrap();
         let result = parse_typed_data_message(&sign_data, Some(pubkey)).unwrap();
-        assert_eq!("Seaport", &result.name);
-        assert_eq!("1.1", &result.version);
-        assert_eq!("1", &result.chain_id);
+        assert_eq!(Some("Seaport"), result.name.as_deref());
+        assert_eq!(Some("1.1"), result.version.as_deref());
+        assert_eq!(Some("1"), result.chain_id.as_deref());
         assert_eq!(
-            "0x00000000006c3852cbef3e08e8df289169ede581",
-            &result.verifying_contract
+            Some("0x00000000006c3852cbef3e08e8df289169ede581"),
+            result.verifying_contract.as_deref()
         );
+    }
+
+    fn domain_test_seed() -> alloc::vec::Vec<u8> {
+        hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap()
+    }
+
+    fn domain_request(fields: serde_json::Value, domain: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "types": {"EIP712Domain": fields, "Note": [{"name":"text","type":"string"}]},
+            "primaryType":"Note", "domain":domain, "message":{"text":"hello"}
+        })
+    }
+
+    #[test]
+    fn review_and_signature_ignore_undeclared_domain_values() {
+        use serde_json::json;
+        let mut request = domain_request(
+            json!([{"name":"version","type":"string"}]),
+            json!({"version":""}),
+        );
+        let seed = domain_test_seed();
+        let path = "m/44'/60'/0'/0/0".to_string();
+        let base = serde_json::to_vec(&request).unwrap();
+        let baseline = parse_typed_data_message(&base, None).unwrap();
+        let signature = sign_typed_data_message(&base, &seed, &path).unwrap();
+        request["domain"] = json!({"version":"", "name":"Sample", "chainId":1, "verifyingContract":"extra", "salt":"extra"});
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let review = parse_typed_data_message(&bytes, None).unwrap();
+        assert_eq!(review.version.as_deref(), Some(""));
+        assert!(
+            review.name.is_none()
+                && review.chain_id.is_none()
+                && review.verifying_contract.is_none()
+                && review.salt.is_none()
+        );
+        assert_eq!(review.domain_separator, baseline.domain_separator);
+        assert_eq!(
+            sign_typed_data_message(&bytes, &seed, &path)
+                .unwrap()
+                .serialize(),
+            signature.serialize()
+        );
+    }
+
+    #[test]
+    fn review_and_sign_salt_in_declared_order() {
+        use crate::crypto::keccak256;
+        use serde_json::json;
+        let name = "Sample";
+        let fields = json!([{"name":"salt","type":"bytes32"},{"name":"name","type":"string"}]);
+        let seed = domain_test_seed();
+        let path = "m/44'/60'/0'/0/0".to_string();
+        let key = get_public_key_by_seed(&seed, &path).unwrap();
+        for bytes in [[0x45; 32], [0x67; 32]] {
+            let salt = format!("0x{}", hex::encode(bytes));
+            let request = domain_request(fields.clone(), json!({"name":name, "salt":salt}));
+            let data = serde_json::to_vec(&request).unwrap();
+            let review = parse_typed_data_message(&data, Some(key)).unwrap();
+            assert_eq!(review.salt.as_deref(), Some(salt.as_str()));
+            let separator = keccak256(
+                &[
+                    keccak256(b"EIP712Domain(bytes32 salt,string name)"),
+                    bytes,
+                    keccak256(name.as_bytes()),
+                ]
+                .concat(),
+            );
+            assert_eq!(review.domain_separator, hex::encode(separator));
+            let note_hash =
+                keccak256(&[keccak256(b"Note(string text)"), keccak256(b"hello")].concat());
+            let digest = keccak256(&[&[0x19, 0x01][..], &separator, &note_hash].concat());
+            let sig = sign_typed_data_message(&data, &seed, &path).unwrap();
+            let sig = bitcoin::secp256k1::ecdsa::Signature::from_compact(&sig.1).unwrap();
+            bitcoin::secp256k1::Secp256k1::verification_only()
+                .verify_ecdsa(&super::Message::from_digest(digest), &sig, &key)
+                .unwrap();
+        }
+
+        let request = domain_request(
+            json!([{"name":"verifyingContract","type":"string"},{"name":"salt","type":"string"}]),
+            json!({"verifyingContract":"cosmos","salt":"0x01"}),
+        );
+        let data = serde_json::to_vec(&request).unwrap();
+        let review = parse_typed_data_message(&data, None).unwrap();
+        assert_eq!(review.verifying_contract.as_deref(), Some("cosmos"));
+        assert_eq!(review.salt.as_deref(), Some("0x01"));
+        let separator = keccak256(
+            &[
+                keccak256(b"EIP712Domain(string verifyingContract,string salt)"),
+                keccak256(b"cosmos"),
+                keccak256(b"0x01"),
+            ]
+            .concat(),
+        );
+        assert_eq!(review.domain_separator, hex::encode(separator));
+    }
+
+    #[test]
+    fn canonical_mail_and_domain_only_review_match_standard_domain_separator() {
+        use serde_json::json;
+        let mut request = json!({
+            "types": {
+                "EIP712Domain":[{"name":"name","type":"string"},{"name":"version","type":"string"},{"name":"chainId","type":"uint256"},{"name":"verifyingContract","type":"address"}],
+                "Person":[{"name":"name","type":"string"},{"name":"wallet","type":"address"}],
+                "Mail":[{"name":"from","type":"Person"},{"name":"to","type":"Person"},{"name":"contents","type":"string"}]
+            },
+            "primaryType":"Mail",
+            "domain":{"name":"Ether Mail","version":"1","chainId":1,"verifyingContract":"0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"},
+            "message":{
+                "from":{"name":"Cow","wallet":"0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"},
+                "to":{"name":"Bob","wallet":"0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB"},
+                "contents":"Hello, Bob!"
+            }
+        });
+        let data = serde_json::to_vec(&request).unwrap();
+        let review = parse_typed_data_message(&data, None).unwrap();
+        assert_eq!(
+            review.domain_separator,
+            "f2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f"
+        );
+        let typed: Eip712TypedData = serde_json::from_slice(&data).unwrap();
+        assert_eq!(
+            hex::encode(typed.encode_eip712().unwrap()),
+            "be609aee343fb3c4b28e1df9e632fca64fcfaede20f02e86244efddf30957bd2"
+        );
+        request["primaryType"] = json!("EIP712Domain");
+        let domain_only =
+            parse_typed_data_message(&serde_json::to_vec(&request).unwrap(), None).unwrap();
+        assert_eq!(domain_only.domain_separator, review.domain_separator);
+        assert_eq!(domain_only.message, "{}");
+        assert!(domain_only.message_hash.is_empty());
+    }
+
+    #[test]
+    fn invalid_declared_domain_fields_fail_review_and_signing() {
+        use serde_json::json;
+        let seed = domain_test_seed();
+        let path = "m/44'/60'/0'/0/0".to_string();
+        let address = json!({"name":"verifyingContract","type":"address"});
+        let salt = json!({"name":"salt","type":"bytes32"});
+        let zero = "0x0000000000000000000000000000000000000000";
+        let valid = domain_request(json!([address]), json!({"verifyingContract":zero}));
+        let data = serde_json::to_vec(&valid).unwrap();
+        assert_eq!(
+            parse_typed_data_message(&data, None)
+                .unwrap()
+                .verifying_contract
+                .as_deref(),
+            Some(zero)
+        );
+        assert!(sign_typed_data_message(&data, &seed, &path).is_ok());
+        for request in [
+            domain_request(json!([address]), json!({"verifyingContract":"invalid"})),
+            domain_request(json!([address, address]), json!({"verifyingContract":zero})),
+            domain_request(json!([address]), json!({})),
+            domain_request(json!([salt]), json!({"salt":"0x12"})),
+            domain_request(
+                json!([{"name":"name","type":"bytes32"}]),
+                json!({"name":"test"}),
+            ),
+            domain_request(
+                json!([{"name":"unknown","type":"string"}]),
+                json!({"unknown":"test"}),
+            ),
+        ] {
+            let data = serde_json::to_vec(&request).unwrap();
+            assert!(parse_typed_data_message(&data, None).is_err());
+            assert!(sign_typed_data_message(&data, &seed, &path).is_err());
+        }
     }
 
     #[test]

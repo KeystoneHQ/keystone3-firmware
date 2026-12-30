@@ -763,7 +763,7 @@ static bool GuiAdaOutputIsMine(const DisplayCardanoTx *tx,
     }
     for (size_t i = 0; i < tx->from->size; i++) {
         const DisplayCardanoFrom *input = &tx->from->data[i];
-        if (input->has_path && input->address != NULL &&
+        if (input->address_verified && input->address != NULL &&
                 strcmp(input->address, output->address) == 0) {
             return true;
         }
@@ -822,7 +822,7 @@ static lv_obj_t *GuiAdaCreateInputCard(lv_obj_t *parent, lv_obj_t *lastView,
     lv_obj_t *label = GuiCreateIllustrateLabel(card, title);
     lv_obj_set_style_text_opa(label, LV_OPA_64, LV_PART_MAIN);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, height);
-    if (input->known && input->has_path) {
+    if (input->address_verified) {
         GuiAdaAddOwnershipBadge(card, label, "Mine");
     }
     height += 42;

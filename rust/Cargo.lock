@@ -479,6 +479,7 @@ version = "0.1.0"
 dependencies = [
  "bitcoin",
  "paste",
+ "serde_json",
  "unicode-blocks",
 ]
 
@@ -557,6 +558,7 @@ dependencies = [
  "rand_core 0.10.1",
  "serde",
  "zakura-address",
+ "zakura-pasta-curves",
  "zakura-pczt",
  "zakura-primitives",
  "zakura-protocol",

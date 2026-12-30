@@ -7,6 +7,7 @@
 #include "mhscpu.h"
 #include "drv_uart.h"
 #include "drv_motor.h"
+#include "drv_lcd_bright.h"
 #include "drv_trng.h"
 #include "user_memory.h"
 #include "ctaes.h"
@@ -57,7 +58,6 @@ static void DeleteFingerManager(uint8_t index);
 static void AddFingerManager(uint8_t index);
 static void FpResponseHandle(uint16_t cmd);
 static void FpLowerPowerRecv(char *indata, uint8_t len);
-static void FpLowerPowerSend(uint16_t cmd, uint8_t param);
 static void FpSetAesKeySend(uint16_t cmd, uint8_t fingerInfo);
 static void FpSetAesKeyRecv(char *indata, uint8_t len);
 static void FpDeleteAllRecv(char *indata, uint8_t len);
@@ -69,6 +69,15 @@ bool GuiLockScreenIsVerifyLoading(void);
 static void DecryptFunc(uint8_t *decryptPasscode, uint8_t *encryptPasscode, uint8_t *passwordAesKey, size_t blocks);
 static void FpRetryCommand(uint32_t cmdIndex);
 static bool FpShouldRetryCommand(uint32_t cmdIndex);
+
+static enum {
+    FP_SLEEP_IDLE,
+    FP_SLEEP_WAIT_RANDOM,
+    FP_SLEEP_WAIT_RESULT,
+    FP_SLEEP_SCHEDULED,
+} g_sleepPhase;
+static uint32_t g_sleepPhaseTick;
+static bool g_sleepRetried;
 
 /* STATIC VARIABLES */
 extern osTimerId_t g_fpTimeoutTimer;
@@ -92,7 +101,12 @@ static uint8_t g_fpRegCnt = 0;
 static FingerManagerInfo_t g_fpManager = {0};
 static uint8_t g_fpVersion[4] = {0};
 static bool g_chipIdState = false;
-char g_intrRecvBuffer[RCV_MSG_MAX_LEN] = {0};
+static struct {
+    uint16_t length;
+    char bytes[RCV_MSG_MAX_LEN];
+} g_fpRxFrames[2];
+static uint8_t g_fpRxHead;
+static volatile uint8_t g_fpRxCount;
 
 static const FingerPrintControl_t g_cmdHandleMap[] = {
     {FINGERPRINT_CMD_GET_RANDOM_NUM,    false,  FpGenericSend,      FpUpdateUpdateRandom},
@@ -108,7 +122,7 @@ static const FingerPrintControl_t g_cmdHandleMap[] = {
     {FINGERPRINT_CMD_GET_INIT_STATE,    true,   FpGenericSend,      FpGetInitStateRecv},
     {FINGERPRINT_CMD_SET_AES_KEY,       false,  FpSetAesKeySend,    FpSetAesKeyRecv},
     {FINGERPRINT_CMD_GET_AES_KEY_STATE, false,  FpGenericSend,      FpGetAesKeyState},
-    {FINGERPRINT_CMD_LOW_POWER,         true,   FpLowerPowerSend,   FpLowerPowerRecv},
+    {FINGERPRINT_CMD_LOW_POWER,         true,   NULL,               FpLowerPowerRecv},
 };
 
 static FingerPrintTimeout_t g_cmdTimeoutMap[] = {
@@ -456,11 +470,6 @@ static void FpDelayMsgSend(void)
         SendPackFingerMsg(FINGERPRINT_CMD_RECOGNIZE, &reserveData, 0, 1, AES_KEY_ENCRYPTION);
         FpSendTimerStart(FINGERPRINT_CMD_RECOGNIZE);
         g_delayCmd = 0;
-    } else if (g_delayCmd == FINGERPRINT_CMD_LOW_POWER) {
-        uint8_t passwd = 0;
-        SendPackFingerMsg(FINGERPRINT_CMD_LOW_POWER, &passwd, 0, 1, AES_KEY_ENCRYPTION);
-        FpSendTimerStart(FINGERPRINT_CMD_LOW_POWER);
-        g_delayCmd = 0;
     } else if (g_delayCmd == FINGERPRINT_CMD_GET_REG_NUM) {
         uint8_t reserveData = 0;
         SendPackFingerMsg(FINGERPRINT_CMD_GET_REG_NUM, &reserveData, 0, 1, AES_KEY_ENCRYPTION);
@@ -499,6 +508,20 @@ static void FpDelayMsgSend(void)
 
 static void FpUpdateUpdateRandom(char *indata, uint8_t len)
 {
+    if (g_sleepPhase == FP_SLEEP_WAIT_RANDOM) {
+        if (len != 1 + sizeof(g_fpRandomKey) || indata[0] != FP_SUCCESS_CODE) {
+            return;
+        }
+        memcpy(g_fpRandomKey, &indata[1], sizeof(g_fpRandomKey));
+        uint8_t param = 0;
+        g_sleepPhase = FP_SLEEP_WAIT_RESULT;
+        g_sleepPhaseTick = osKernelGetTickCount();
+        SendPackFingerMsg(FINGERPRINT_CMD_LOW_POWER, &param, 0, 1, AES_KEY_ENCRYPTION);
+        return;
+    }
+    if (g_sleepPhase != FP_SLEEP_IDLE || len == 0) {
+        return;
+    }
     uint8_t result = indata[0];
     if (result == FP_SUCCESS_CODE) {
         memcpy_s(g_fpRandomKey, sizeof(g_fpRandomKey), &indata[1], 16);
@@ -559,20 +582,85 @@ static void FpGetInitStateRecv(char *indata, uint8_t len)
     }
 }
 
-void FpLowerPowerSend(uint16_t cmd, uint8_t param)
+static void FpRequestSleepRandom(void)
 {
-    g_delayCmd = FINGERPRINT_CMD_LOW_POWER;
-    FpGenericSend(FINGERPRINT_CMD_GET_RANDOM_NUM, false);
+    uint8_t param = 0;
+    g_sleepPhase = FP_SLEEP_WAIT_RANDOM;
+    g_sleepPhaseTick = osKernelGetTickCount();
+    SendPackFingerMsg(FINGERPRINT_CMD_GET_RANDOM_NUM, &param, 0, 1, NO_ENCRYPTION);
 }
 
-void FpLowerPowerRecv(char *indata, uint8_t len)
+void FpStartSleepHandshake(void)
 {
-    uint8_t result = indata[0];
-    printf("result = %d\n", result);
-    if (len == 0) {
-        // FpResponseHandleStop();
+    if (g_sleepPhase != FP_SLEEP_IDLE) {
+        return;
+    }
+    FpResponseHandleStop();
+    g_delayCmd = 0;
+    g_sleepRetried = false;
+    FpRequestSleepRandom();
+}
+
+uint32_t FpSleepWaitTicks(void)
+{
+    if (g_sleepPhase != FP_SLEEP_WAIT_RANDOM && g_sleepPhase != FP_SLEEP_WAIT_RESULT) {
+        return portMAX_DELAY;
+    }
+    const uint32_t timeout = pdMS_TO_TICKS(FP_TIMEOUT_TICK_INTERVAL_MS * FP_TIMEOUT_MAX_RETRIES);
+    uint32_t elapsed = osKernelGetTickCount() - g_sleepPhaseTick;
+    if (elapsed < timeout) {
+        return timeout - elapsed;
+    }
+
+    if (!g_sleepRetried) {
+        printf("fingerprint sleep timeout, retrying phase=%u\n", (unsigned)g_sleepPhase);
+        g_sleepRetried = true;
+        FpRequestSleepRandom();
+        return timeout;
+    }
+
+    printf("fingerprint sleep timeout, restoring backlight\n");
+    g_sleepPhase = FP_SLEEP_IDLE;
+    FingerPrintGroupSetBit(FINGER_PRINT_EVENT_RESTART);
+    return portMAX_DELAY;
+}
+
+void FpResetSleepHandshake(void)
+{
+    if (GetLowPowerState() == LOW_POWER_STATE_WORKING) {
+        LcdBacklightOn();
+    }
+    taskENTER_CRITICAL();
+    g_fpRxCount = 0;
+    taskEXIT_CRITICAL();
+    g_sleepPhase = FP_SLEEP_IDLE;
+}
+
+uint16_t FpTakeReceivedFrame(char frame[RCV_MSG_MAX_LEN])
+{
+    uint16_t length = 0;
+    taskENTER_CRITICAL();
+    if (g_fpRxCount != 0) {
+        length = g_fpRxFrames[g_fpRxHead].length;
+        memcpy(frame, g_fpRxFrames[g_fpRxHead].bytes, length);
+        g_fpRxHead = (g_fpRxHead + 1U) % NUMBER_OF_ARRAYS(g_fpRxFrames);
+        g_fpRxCount--;
+    }
+    taskEXIT_CRITICAL();
+    return length;
+}
+
+static void FpLowerPowerRecv(char *indata, uint8_t len)
+{
+    if (g_sleepPhase != FP_SLEEP_WAIT_RESULT || len == 0) {
+        return;
+    }
+    if (indata[0] == FP_SUCCESS_CODE && LowerPowerTimerStart()) {
+        g_sleepPhase = FP_SLEEP_SCHEDULED;
     } else {
-        LowerPowerTimerStart();
+        printf("fingerprint sleep failed, result=%u\n", (unsigned)(uint8_t)indata[0]);
+        g_sleepPhase = FP_SLEEP_IDLE;
+        FingerPrintGroupSetBit(FINGER_PRINT_EVENT_RESTART);
     }
 }
 
@@ -842,7 +930,7 @@ static void SearchFpAesKeyState(void)
 // set low power mode
 void SetFpLowPowerMode(void)
 {
-    FpLowerPowerSend(FINGERPRINT_CMD_LOW_POWER, AES_KEY_ENCRYPTION);
+    FingerPrintGroupSetBit(FINGER_PRINT_EVENT_LOW_POWER);
 }
 
 static bool FpShouldRetryCommand(uint32_t cmdIndex)
@@ -978,7 +1066,7 @@ FpDataHandelFunc GetFpDataHandelFunc(uint16_t cmd, bool *isEncrypt)
 }
 
 // recv buff handle
-void FingerprintRcvMsgHandle(char *recvBuff, uint8_t len)
+void FingerprintRcvMsgHandle(char *recvBuff, uint16_t len)
 {
     if (g_devLogSwitch) {
         for (int i = 0; i < len; i++) {
@@ -988,12 +1076,18 @@ void FingerprintRcvMsgHandle(char *recvBuff, uint8_t len)
     }
     uint16_t cmd = 0;
     FpDataHandelFunc recvFunc;
+    if (len < FINGERPRINT_RESPONSE_MSG_LEN || len - 7U > sizeof(FpEncryptData_t)) {
+        return;
+    }
     if (recvBuff[0] != FINGERPRINT_CMD_FRAME_SYNC_HEAD) {
         printf("UnPickFingerMsg error:frame head error, is 0x%2x\r\n", recvBuff[0]);
         return;
     }
 
     uint16_t totalDataLen = (((uint16_t)recvBuff[2]) << 8 | recvBuff[1]) + 3;
+    if (totalDataLen != len) {
+        return;
+    }
     uint32_t totalCrc = 0;
     memcpy_s(&totalCrc, sizeof(totalCrc), &recvBuff[totalDataLen - 4], sizeof(totalCrc));
     uint32_t checkCrc = crc32_update_fast((const uint8_t *)&recvBuff[0], totalDataLen - 4);
@@ -1003,7 +1097,7 @@ void FingerprintRcvMsgHandle(char *recvBuff, uint8_t len)
     }
 
     FpRecvMsg_t msg = {0};
-    memcpy_s(&msg, sizeof(msg), recvBuff, len);
+    memcpy_s(&msg, sizeof(msg), recvBuff, len - sizeof(totalCrc));
 
     bool isEncrypt = false;
     recvFunc = GetFpDataHandelFunc(msg.data.cmd0 * 256 + msg.data.cmd1, &isEncrypt);
@@ -1034,7 +1128,7 @@ void FingerprintRcvMsgHandle(char *recvBuff, uint8_t len)
     if (cmd != FINGERPRINT_CMD_GET_RANDOM_NUM) {
         // printf("%#4x len = %d recv.....\n", cmd, msg.data.dataLen);
     }
-    if (recvFunc != NULL) {
+    if (recvFunc != NULL && msg.data.dataLen <= len - 7U - offsetof(FpEncryptData_t, data)) {
         recvFunc((char *)msg.data.data, msg.data.dataLen);
     }
 }
@@ -1197,15 +1291,12 @@ void __inline FingerprintIsrRecvProcess(uint8_t byte)
     } else {
         intrRecvBuffer[rcvByteCount++] = byte;
         if (rcvByteCount >= totalLen) {
-            if (g_delayCmd == FINGERPRINT_CMD_LOW_POWER && totalLen == 0x27) {
-                uint8_t passwd = 0;
-                memcpy_s(g_fpRandomKey, sizeof(g_fpRandomKey), &intrRecvBuffer[15], 16);
-                SendPackFingerMsg(FINGERPRINT_CMD_LOW_POWER, &passwd, 0, 1, AES_KEY_ENCRYPTION);
-                g_delayCmd = 0;
-                FpSendTimerStart(FINGERPRINT_CMD_LOW_POWER);
-            } else {
-                xEventGroupSetBitsFromISR(g_fpEventGroup, 0x1, NULL);
-                memcpy_s(g_intrRecvBuffer, RCV_MSG_MAX_LEN, intrRecvBuffer, rcvByteCount);
+            if (g_fpRxCount < NUMBER_OF_ARRAYS(g_fpRxFrames)) {
+                uint8_t tail = (g_fpRxHead + g_fpRxCount) % NUMBER_OF_ARRAYS(g_fpRxFrames);
+                memcpy(g_fpRxFrames[tail].bytes, intrRecvBuffer, totalLen);
+                g_fpRxFrames[tail].length = totalLen;
+                g_fpRxCount++;
+                xEventGroupSetBitsFromISR(g_fpEventGroup, FINGER_PRINT_EVENT_UART_RECV, NULL);
             }
             memset_s(intrRecvBuffer, RCV_MSG_MAX_LEN, 0, RCV_MSG_MAX_LEN);
             rcvByteCount = 0;

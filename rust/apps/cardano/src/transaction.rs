@@ -138,16 +138,10 @@ pub fn sign_tx(tx: Vec<u8>, context: ParseContext, icarus_master_key: XPrv) -> R
 
     let mut signatures = BTreeMap::new();
 
-    for utxo in context.get_utxos() {
-        if !utxo
-            .get_master_fingerprint()
-            .eq(&context.get_master_fingerprint())
-        {
-            continue;
-        }
+    for path in ParsedCardanoTx::signing_paths(&cardano_tx, &context)? {
         match keystore::algorithms::ed25519::bip32_ed25519::derive_extended_pubkey_by_xprv(
             &icarus_master_key,
-            &utxo.get_path().to_string(),
+            &path,
         )
         .map(|v| v.public_key())
         .map_err(|e| CardanoError::SigningFailed(e.to_string()))
@@ -159,42 +153,7 @@ pub fn sign_tx(tx: Vec<u8>, context: ParseContext, icarus_master_key: XPrv) -> R
                 match keystore::algorithms::ed25519::bip32_ed25519::sign_message_by_xprv(
                     &icarus_master_key,
                     &hash,
-                    &utxo.get_path().to_string(),
-                )
-                .map_err(|e| CardanoError::SigningFailed(e.to_string()))
-                {
-                    Ok(signature) => {
-                        signatures.insert(pubkey, signature);
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
-
-    for signer in context.get_cert_keys() {
-        if !signer
-            .get_master_fingerprint()
-            .eq(&context.get_master_fingerprint())
-        {
-            continue;
-        }
-        match keystore::algorithms::ed25519::bip32_ed25519::derive_extended_pubkey_by_xprv(
-            &icarus_master_key,
-            &signer.get_path().to_string(),
-        )
-        .map(|v| v.public_key())
-        .map_err(|e| CardanoError::SigningFailed(e.to_string()))
-        {
-            Ok(pubkey) => {
-                if signatures.contains_key(&pubkey) {
-                    continue;
-                }
-                match keystore::algorithms::ed25519::bip32_ed25519::sign_message_by_xprv(
-                    &icarus_master_key,
-                    &hash,
-                    &signer.get_path().to_string(),
+                    &path,
                 )
                 .map_err(|e| CardanoError::SigningFailed(e.to_string()))
                 {
@@ -359,9 +318,7 @@ mod test {
         let master_fingerprint = hex::decode("52744703").unwrap();
         let context = ParseContext::new(vec![], vec![], Some(xpub), master_fingerprint);
         let result = check_tx(sign_data, context);
-        // May succeed or fail depending on transaction validation
-        // Just verify it doesn't panic
-        let _ = result;
+        assert!(result.is_err());
     }
 
     #[test]
@@ -469,9 +426,7 @@ mod test {
         let master_fingerprint = hex::decode("52744703").unwrap();
         let context = ParseContext::new(vec![], vec![], Some(xpub), master_fingerprint);
         let result = sign_tx(sign_data, context, icarus_master_key);
-        assert!(result.is_ok());
-        let witness_bytes = result.unwrap();
-        assert!(!witness_bytes.is_empty());
+        assert!(result.is_err());
     }
 
     #[test]

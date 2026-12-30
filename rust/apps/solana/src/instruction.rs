@@ -160,9 +160,9 @@ impl Instruction {
 
     fn parse_compute_budget_instruction(
         data: &[u8],
-        accounts: Vec<String>,
+        _accounts: Vec<String>,
     ) -> Result<SolanaDetail> {
-        if !accounts.is_empty() || data.is_empty() {
+        if data.is_empty() {
             return Err(SolanaError::InvalidData(
                 "invalid compute budget instruction".to_string(),
             ));
@@ -339,8 +339,8 @@ mod tests {
         assert!(Instruction::parse_compute_budget_instruction(&[5, 0, 0, 0, 0], vec![]).is_err());
         assert!(Instruction::parse_compute_budget_instruction(
             &[2, 1, 0, 0, 0],
-            vec!["unexpected".to_string()]
+            vec!["extra".to_string()]
         )
-        .is_err());
+        .is_ok());
     }
 }

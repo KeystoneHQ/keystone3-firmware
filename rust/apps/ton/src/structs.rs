@@ -3,10 +3,10 @@ use crate::jettons;
 use crate::messages::jetton::JettonMessage;
 use crate::messages::nft::NFTMessage;
 use crate::messages::traits::ParseCell;
-use crate::messages::{Operation, SigningMessage, TransferMessage};
-use crate::utils::shorten_string;
+use crate::messages::{format_ton, Operation, SigningMessage, TransferMessage};
 use crate::vendor::address::TonAddress;
 use crate::vendor::cell::BagOfCells;
+use alloc::format;
 use alloc::{
     string::{String, ToString},
     vec::Vec,
@@ -18,6 +18,7 @@ use serde_json::{self, json, Value};
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TonMessage {
+    pub mode_description: String,
     pub to: String,
     pub amount: String,
     pub action: String,
@@ -28,6 +29,7 @@ pub struct TonMessage {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TonTransaction {
+    pub signing_hash: [u8; 32],
     pub raw_data: String,
     pub messages: Vec<TonMessage>,
 }
@@ -36,14 +38,15 @@ impl TonTransaction {
     pub fn parse(boc: BagOfCells) -> Result<Self> {
         let root = boc.single_root()?;
         let signing_message = SigningMessage::parse(root)?;
-        Self::try_from(&signing_message)
+        let mut tx = Self::try_from(&signing_message)?;
+        tx.signing_hash = root.cell_hash();
+        Ok(tx)
     }
 
     pub fn parse_hex(serial: &[u8]) -> Result<Self> {
         let boc = BagOfCells::parse(serial)?;
         Self::parse(boc).map(|mut v| {
-            let raw_data = hex::encode(serial);
-            v.raw_data = shorten_string(raw_data);
+            v.raw_data = crate::utils::shorten_string(hex::encode(serial));
             v
         })
     }
@@ -53,87 +56,119 @@ impl TonTransaction {
     }
 }
 
-impl TryFrom<&TransferMessage> for TonMessage {
-    type Error = TonError;
-
-    fn try_from(message: &TransferMessage) -> Result<Self> {
+impl TonMessage {
+    fn from_transfer(message: &TransferMessage, native_amount: &str) -> Result<Self> {
         let to = message.dest_addr.clone();
-        let amount = message.value.clone();
-        match &message.data {
-            None => Ok(Self {
+        let amount = native_amount.to_string();
+        let native_action = if message.state_init.is_some() {
+            "Contract Initialization"
+        } else {
+            "Ton Transfer"
+        };
+        let mut details = Value::Null;
+        let mut review = match &message.data {
+            None => Self {
                 to,
                 amount,
-                action: "Ton Transfer".to_string(),
+                action: native_action.into(),
                 ..Default::default()
-            }),
+            },
             Some(data) => {
-                let action = data.action.clone().unwrap_or("Ton Transfer".to_string());
+                let action = match &data.action {
+                    Some(call) if message.state_init.is_some() => {
+                        format!("{native_action}\n{call}")
+                    }
+                    Some(call) => call.clone(),
+                    None => native_action.into(),
+                };
                 match &data.operation {
-                    Operation::Comment(comment) => Ok(Self {
+                    Operation::Comment(comment) => Self {
                         to,
                         amount,
                         action,
                         comment: Some(comment.clone()),
                         ..Default::default()
-                    }),
+                    },
                     Operation::JettonMessage(jetton_message) => match jetton_message {
                         JettonMessage::JettonTransferMessage(jetton_transfer_message) => {
-                            let destination = jetton_transfer_message.destination.clone();
-                            let to = message.dest_addr_legacy.clone();
-                            let amount = jettons::get_jetton_amount_text(
+                            let wallet = &message.dest_addr_legacy;
+                            let jetton_amount = jettons::get_jetton_amount_text(
                                 jetton_transfer_message.amount.clone(),
-                                to.clone(),
+                                wallet.clone(),
                             )?;
-                            Ok(Self {
-                                to: destination,
-                                amount,
-                                action,
-                                data_view: Some(
-                                    serde_json::to_value(&jetton_transfer_message)
-                                        .map_err(|e| TonError::TransactionJsonError(e.to_string()))?
-                                        .to_string(),
-                                ),
-                                contract_data: Some(
-                                    json!([
-                                        {"title": "Jetton Wallet Address", "value": to.clone()}
-                                    ])
+                            let mut fields = alloc::vec![
+                                json!({"title": "Attached TON", "value": native_amount}),
+                                json!({"title": "Forward TON to recipient", "value": format_ton(&jetton_transfer_message.forward_ton_amount)}),
+                                json!({"title": "Jetton Wallet Address", "value": wallet}),
+                            ];
+                            if let Some(refund) = &jetton_transfer_message.response_destination {
+                                fields.push(json!({"title": "Refund Address", "value": refund}));
+                            }
+                            details = serde_json::to_value(jetton_transfer_message)
+                                .map_err(|e| TonError::TransactionJsonError(e.to_string()))?;
+                            Self {
+                                to: jetton_transfer_message
+                                    .destination
+                                    .as_deref()
+                                    .unwrap_or("addr_none")
                                     .to_string(),
-                                ),
+                                amount: jetton_amount,
+                                action,
+                                comment: jetton_transfer_message.comment.clone(),
+                                contract_data: Some(Value::Array(fields).to_string()),
                                 ..Default::default()
-                            })
+                            }
                         }
                     },
                     Operation::NFTMessage(nft_message) => match nft_message {
                         NFTMessage::NFTTransferMessage(nft_transfer_message) => {
-                            let destination = nft_transfer_message.new_owner_address.clone();
-                            Ok(Self {
-                                to: destination,
-                                amount,
-                                action,
-                                data_view: Some(
-                                    serde_json::to_value(nft_transfer_message)
-                                        .map_err(|e| TonError::TransactionJsonError(e.to_string()))?
-                                        .to_string(),
-                                ),
-                                contract_data: Some(
-                                    json!([
-                                        {"title": "NFT Wallet Address", "value": to.clone()}
-                                    ])
+                            let mut fields = alloc::vec![
+                                json!({"title": "Attached TON", "value": native_amount}),
+                                json!({"title": "Forward TON to recipient", "value": format_ton(&nft_transfer_message.forward_ton_amount)}),
+                                json!({"title": "NFT Wallet Address", "value": to}),
+                            ];
+                            if let Some(response) = &nft_transfer_message.response_address {
+                                fields
+                                    .push(json!({"title": "Response Address", "value": response}));
+                            }
+                            details = serde_json::to_value(nft_transfer_message)
+                                .map_err(|e| TonError::TransactionJsonError(e.to_string()))?;
+                            Self {
+                                to: nft_transfer_message
+                                    .new_owner_address
+                                    .as_deref()
+                                    .unwrap_or("addr_none")
                                     .to_string(),
-                                ),
+                                amount: "1 NFT".into(),
+                                action,
+                                comment: nft_transfer_message.comment.clone(),
+                                contract_data: Some(Value::Array(fields).to_string()),
                                 ..Default::default()
-                            })
+                            }
                         }
                     },
-                    Operation::OtherMessage(_other_message) => Ok(Self {
-                        to,
-                        amount,
-                        action,
-                        ..Default::default()
-                    }),
+                    Operation::OtherMessage(other) => {
+                        details = json!({"opcode": data.op_code, "payload": other.payload});
+                        Self {
+                            to,
+                            amount,
+                            action,
+                            contract_data: Some(
+                                json!([{"title": "Opcode", "value": data.op_code}]).to_string(),
+                            ),
+                            ..Default::default()
+                        }
+                    }
                 }
             }
+        };
+        if let Some(state_init) = &message.state_init {
+            details["state_init"] = json!(state_init);
         }
+        if !details.is_null() {
+            review.data_view = Some(details.to_string());
+        }
+        Ok(review)
     }
 }
 
@@ -141,21 +176,57 @@ impl TryFrom<&SigningMessage> for TonTransaction {
     type Error = TonError;
 
     fn try_from(signing_message: &SigningMessage) -> Result<Self> {
-        if signing_message.messages.is_empty() {
-            return Err(TonError::InvalidTransaction(
-                "transaction does not contain transfer info".to_string(),
-            ));
-        };
-        let messages = signing_message
-            .messages
-            .iter()
-            .map(TonMessage::try_from)
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            messages,
-            ..Default::default()
-        })
+        let mut tx = Self::default();
+        for &(mode, ref transfer) in &signing_message.messages {
+            let amount_rule = match mode & 0xc0 {
+                128 => Some("All remaining wallet balance"),
+                64 => Some("Encoded amount plus remaining inbound value"),
+                _ => None,
+            };
+            let mut message =
+                TonMessage::from_transfer(transfer, amount_rule.unwrap_or(&transfer.value))?;
+            message.mode_description = describe_send_mode(mode);
+            if amount_rule.is_some() {
+                message.mode_description.push_str(&format!(
+                    "\n\nEncoded value: {}\nTON destination: {}",
+                    transfer.value, transfer.dest_addr
+                ));
+            }
+            tx.messages.push(message);
+        }
+        Ok(tx)
     }
+}
+
+fn describe_send_mode(mode: u8) -> String {
+    let mut lines = Vec::new();
+    let base = mode & 0xc0;
+    if base == 128 {
+        lines.push("Sends the entire remaining TON balance.");
+    } else if base == 64 {
+        lines.push("Adds remaining inbound value, subject to fees.");
+    } else {
+        lines.push("Sends the encoded TON value.");
+    }
+    lines.push(if mode & 1 != 0 && base != 128 {
+        "Forward fees paid separately."
+    } else {
+        "Forward fees deducted from outgoing value."
+    });
+    if mode & 2 != 0 {
+        lines.push("Skips eligible send errors.");
+    }
+    if mode & 16 != 0 {
+        lines.push("Requests bounce on an unignored action failure.");
+    }
+    if mode & 32 != 0 {
+        lines.push(if base == 128 {
+            "Destroys the wallet contract if the balance reaches zero."
+        } else {
+            "Destroy flag has no effect without sending the full balance."
+        });
+    }
+    format!("{mode} (0x{mode:02x})\n{}", lines.join("\n"))
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -168,57 +239,30 @@ pub struct TonProof {
 
 impl TonProof {
     pub fn parse_hex(serial: &[u8]) -> Result<Self> {
-        let header_len = "ton-proof-item-v2/".len();
-        //header + workchain + address_hash_part + domainLen + timestamp;
-        let min_len = header_len + 4 + 32 + 4 + 8;
-        let serial_len = serial.len();
-        if serial_len < min_len {
-            return Err(TonError::InvalidProof("proof is too short".to_string()));
+        const PREFIX: &[u8] = b"ton-proof-item-v2/";
+        let too_short = || TonError::InvalidProof("proof is too short".into());
+        if serial.len() < PREFIX.len() + 40 + 8 {
+            return Err(too_short());
         }
-        let remaining = &serial[header_len..];
-
-        //parse address
-        let mut workchain_bytes = [0u8; 4];
-        for i in 0..4 {
-            workchain_bytes[i] = remaining[i];
-        }
-        let workchain = i32::from_be_bytes(workchain_bytes);
-        let mut address_hash_parts = [0u8; 32];
-        for i in 0..32 {
-            address_hash_parts[i] = remaining[i + 4];
-        }
-        let address =
-            TonAddress::new(workchain, &address_hash_parts).to_base64_url_flags(true, false);
-
-        //parse domain
-        let mut domain_len_bytes = [0u8; 4];
-        for i in 0..4 {
-            domain_len_bytes[i] = remaining[i + 36];
-        }
-        let domain_len = i32::from_le_bytes(domain_len_bytes);
-
-        if serial_len < 40 + domain_len as usize {
-            return Err(TonError::InvalidProof("proof is too short".to_string()));
-        }
-
-        let domain_bytes = &remaining[40..(40 + domain_len as usize)];
-        let domain = String::from_utf8(domain_bytes.to_vec())
-            .map_err(|e| TonError::InvalidProof(e.to_string()))?;
-
-        let mut index = 40 + domain_len;
-
-        let mut timestamp_bytes = [0u8; 8];
-        for i in 0..8 {
-            timestamp_bytes[i] = remaining[i + 40 + domain_len as usize];
-        }
-        index += 8;
-        // need to transform to date time to display
-        let _timestamp = i64::from_le_bytes(timestamp_bytes);
-
-        let payload_bytes = &remaining[index as usize..];
-
-        let payload = String::from_utf8(payload_bytes.to_vec())
-            .map_err(|e| TonError::InvalidProof(e.to_string()))?;
+        let body = serial
+            .strip_prefix(PREFIX)
+            .ok_or_else(|| TonError::InvalidProof("invalid proof prefix".into()))?;
+        let (fields, tail) = body.split_at(40);
+        let workchain = i32::from_be_bytes(fields[..4].try_into().unwrap());
+        i8::try_from(workchain).map_err(|_| TonError::InvalidProof("invalid workchain".into()))?;
+        let address = TonAddress::new(workchain, fields[4..36].try_into().unwrap())
+            .to_base64_url_flags(true, false);
+        let domain_len = u32::from_le_bytes(fields[36..40].try_into().unwrap()) as usize;
+        let domain_bytes = tail.get(..domain_len).ok_or_else(too_short)?;
+        let payload_bytes = tail[domain_len..].get(8..).ok_or_else(too_short)?;
+        let display_text = |bytes: &[u8]| {
+            if bytes.contains(&0) {
+                return Err(TonError::InvalidProof("text contains a NUL byte".into()));
+            }
+            String::from_utf8(bytes.to_vec()).map_err(|e| TonError::InvalidProof(e.to_string()))
+        };
+        let domain = display_text(domain_bytes)?;
+        let payload = display_text(payload_bytes)?;
 
         Ok(Self {
             domain,
@@ -238,39 +282,367 @@ mod tests {
     use num_bigint::BigUint;
     use std::println;
 
+    use crate::transaction::{buffer_to_sign, sign_reviewed_transaction};
+    use crate::vendor::cell::CellBuilder;
+
+    fn test_account(index: u32) -> ([u8; 32], TonAddress) {
+        let seed = hex::decode("5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4").unwrap();
+        let path = format!("m/44'/607'/{index}'");
+        let sk =
+            keystore::algorithms::ed25519::slip10_ed25519::get_private_key_by_seed(&seed, &path)
+                .unwrap();
+        let (_, pk) = cryptoxide::ed25519::keypair(&sk);
+        let address = crate::ton_public_key_to_address(pk.to_vec())
+            .unwrap()
+            .parse()
+            .unwrap();
+        (sk, address)
+    }
+
+    fn wallet_header(op: u8) -> CellBuilder {
+        let mut root = CellBuilder::new();
+        root.store_u32(32, 0x29a9a317).unwrap();
+        root.store_u32(32, 1893456000).unwrap();
+        root.store_u32(32, 1).unwrap();
+        root.store_u8(8, op).unwrap();
+        root
+    }
+
+    fn transfer_header(dest: &TonAddress, value: u64) -> CellBuilder {
+        let mut builder = CellBuilder::new();
+        builder.store_bit(false).unwrap();
+        builder.store_bit(true).unwrap();
+        builder.store_bit(true).unwrap();
+        builder.store_bit(false).unwrap();
+        builder.store_address(&TonAddress::NULL).unwrap();
+        builder.store_address(dest).unwrap();
+        builder.store_coins(&BigUint::from(value)).unwrap();
+        builder.store_bit(false).unwrap();
+        builder.store_coins(&BigUint::from(0u64)).unwrap();
+        builder.store_coins(&BigUint::from(0u64)).unwrap();
+        builder.store_u64(64, 0).unwrap();
+        builder.store_u32(32, 0).unwrap();
+        builder
+    }
+
+    fn build_transfer_message(
+        dest: &TonAddress,
+        value: u64,
+        data: Option<crate::vendor::cell::Cell>,
+    ) -> crate::vendor::cell::Cell {
+        let mut builder = transfer_header(dest, value);
+        builder.store_bit(false).unwrap();
+        builder.store_bit(data.is_some()).unwrap();
+        if let Some(data) = data {
+            builder.store_child(data).unwrap();
+        }
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn inline_and_referenced_asset_payloads_have_the_same_review() -> anyhow::Result<()> {
+        use crate::messages::{jetton::JETTON_TRANSFER, nft::NFT_TRANSFER};
+        let (_, destination) = test_account(0);
+        let (_, contract) = test_account(1);
+        let tail = CellBuilder::new().store_string("memo")?.build()?;
+        let forward = CellBuilder::new()
+            .store_u32(32, 0)?
+            .store_child(tail)?
+            .build()?
+            .to_arc();
+        let custom_child = CellBuilder::new().store_string("custom")?.build()?;
+        let expected_custom = format!("Ref hash: {}", hex::encode(custom_child.cell_hash()));
+        let custom = CellBuilder::new()
+            .store_child(custom_child)?
+            .build()?
+            .to_arc();
+        for (opcode, action) in [
+            (JETTON_TRANSFER, "Jetton Transfer"),
+            (NFT_TRANSFER, "NFT Transfer"),
+        ] {
+            for forward_by_ref in [false, true] {
+                let mut body = CellBuilder::new();
+                body.store_u32(32, opcode)?.store_u64(64, 7)?;
+                if opcode == JETTON_TRANSFER {
+                    body.store_coins(&42u8.into())?;
+                }
+                body.store_address(&destination)?
+                    .store_u8(2, 0)?
+                    .store_bit(true)?
+                    .store_reference(&custom)?
+                    .store_coins(&1u8.into())?
+                    .store_bit(forward_by_ref)?;
+                if forward_by_ref {
+                    body.store_reference(&forward)?;
+                } else {
+                    body.store_cell(&forward)?;
+                }
+                let body = body.build()?.to_arc();
+                for body_by_ref in [false, true] {
+                    let mut msg = transfer_header(&contract, 100);
+                    msg.store_bit(false)?.store_bit(body_by_ref)?;
+                    if body_by_ref {
+                        msg.store_reference(&body)?;
+                    } else {
+                        msg.store_cell(&body)?;
+                    }
+                    let mut root = wallet_header(0);
+                    root.store_byte(0)?.store_child(msg.build()?)?;
+                    let tx = TonTransaction::parse(BagOfCells::from_root(root.build()?))?;
+                    let reviewed = &tx.messages[0];
+                    assert_eq!(reviewed.action, action);
+                    assert_eq!(reviewed.comment.as_deref(), Some("memo"));
+                    assert_eq!(reviewed.to, destination.to_base64_url_flags(true, false));
+                    let details: Value =
+                        serde_json::from_str(reviewed.data_view.as_ref().unwrap())?;
+                    assert_eq!(details["comment"], "memo");
+                    assert_eq!(details["custom_payload"], expected_custom);
+                    assert!(details["forward_payload"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Ref hash:"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nft_review_distinguishes_absent_and_explicit_zero_addresses() -> anyhow::Result<()> {
+        use crate::messages::nft::NFT_TRANSFER;
+        let (_, contract) = test_account(0);
+        let zero = TonAddress::NULL;
+        let (_, refund) = test_account(1);
+        for (owner, response) in [
+            (None, Some(&zero)),
+            (Some(&zero), None),
+            (Some(&contract), Some(&refund)),
+        ] {
+            let mut body = CellBuilder::new();
+            body.store_u32(32, NFT_TRANSFER)?.store_u64(64, 0)?;
+            for address in [owner, response] {
+                if let Some(address) = address {
+                    body.store_raw_address(address)?;
+                } else {
+                    body.store_u8(2, 0)?;
+                }
+            }
+            body.store_bit(false)?
+                .store_coins(&0u8.into())?
+                .store_bit(false)?;
+            let outgoing = build_transfer_message(&contract, 1, Some(body.build()?));
+            let root = wallet_header(0)
+                .store_byte(3)?
+                .store_child(outgoing)?
+                .build()?;
+            let tx = TonTransaction::parse(BagOfCells::from_root(root))?;
+            let message = &tx.messages[0];
+            let details: Value = serde_json::from_str(message.data_view.as_ref().unwrap())?;
+            let owner_text = owner.map(|address| address.to_base64_url_flags(true, false));
+            let response_text = response.map(|address| address.to_base64_url_flags(true, false));
+            let fields: Value = serde_json::from_str(message.contract_data.as_ref().unwrap())?;
+            assert_eq!(message.amount, "1 NFT");
+            let mut expected = alloc::vec![
+                json!({"title": "Attached TON", "value": "0.000000001 Ton"}),
+                json!({"title": "Forward TON to recipient", "value": "0 Ton"}),
+                json!({"title": "NFT Wallet Address", "value": contract.to_base64_url_flags(true, false)}),
+            ];
+            if let Some(address) = &response_text {
+                expected.push(json!({"title": "Response Address", "value": address}));
+            }
+            assert_eq!(fields, Value::Array(expected));
+            assert_eq!(message.to, owner_text.as_deref().unwrap_or("addr_none"));
+            assert_eq!(details.get("new_owner_address"), Some(&json!(owner_text)));
+            assert_eq!(
+                details.get("response_address"),
+                Some(&json!(response_text.as_deref().unwrap_or("addr_none")))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jetton_overview_shows_attached_ton_and_the_encoded_refund_address() -> anyhow::Result<()> {
+        use crate::messages::jetton::JETTON_TRANSFER;
+        let (_, owner) = test_account(0);
+        let (_, wallet) = test_account(1);
+        let (_, refund) = test_account(2);
+        for (mode, nanotons, response, expected_ton) in [
+            (3, 100_000_000, Some(&refund), "0.1 Ton"),
+            (0, 0, None, "0 Ton"),
+            (
+                64,
+                1,
+                Some(&TonAddress::NULL),
+                "Encoded amount plus remaining inbound value",
+            ),
+            (128, 0, None, "All remaining wallet balance"),
+        ] {
+            let mut body = CellBuilder::new();
+            body.store_u32(32, JETTON_TRANSFER)?
+                .store_u64(64, 0)?
+                .store_coins(&42u8.into())?
+                .store_address(&owner)?;
+            if let Some(address) = response {
+                body.store_raw_address(address)?;
+            } else {
+                body.store_u8(2, 0)?;
+            }
+            body.store_bit(false)?
+                .store_coins(&1u8.into())?
+                .store_bit(false)?;
+            let outgoing = build_transfer_message(&wallet, nanotons, Some(body.build()?));
+            let root = wallet_header(0)
+                .store_byte(mode)?
+                .store_child(outgoing)?
+                .build()?;
+            let tx = TonTransaction::parse(BagOfCells::from_root(root))?;
+            let message = &tx.messages[0];
+            assert_eq!(message.to, owner.to_base64_url_flags(true, false));
+            assert_eq!(message.amount, "42 Unit");
+            assert!(message.comment.is_none());
+            let mut expected = alloc::vec![
+                json!({"title": "Attached TON", "value": expected_ton}),
+                json!({"title": "Forward TON to recipient", "value": "0.000000001 Ton"}),
+                json!({"title": "Jetton Wallet Address", "value": wallet.to_base64_std()}),
+            ];
+            let refund_text = response.map(|a| a.to_base64_url_flags(true, false));
+            if let Some(address) = &refund_text {
+                expected.push(json!({"title": "Refund Address", "value": address}));
+            }
+            let fields: Value = serde_json::from_str(message.contract_data.as_ref().unwrap())?;
+            assert_eq!(fields, Value::Array(expected));
+            let details: Value = serde_json::from_str(message.data_view.as_ref().unwrap())?;
+            assert_eq!(details["response_destination"], json!(refund_text));
+            assert_eq!(details["forward_ton_amount"], "1");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jetton_review_preserves_the_encoded_destination() -> anyhow::Result<()> {
+        use crate::messages::jetton::JETTON_TRANSFER;
+        let (_, wallet) = test_account(0);
+        for dest in [None, Some(TonAddress::NULL)] {
+            let mut body = CellBuilder::new();
+            body.store_u32(32, JETTON_TRANSFER)?
+                .store_u64(64, 0)?
+                .store_coins(&42u8.into())?;
+            if let Some(address) = &dest {
+                body.store_raw_address(address)?;
+            } else {
+                body.store_u8(2, 0)?;
+            }
+            body.store_u8(2, 0)?
+                .store_bit(false)?
+                .store_coins(&0u8.into())?
+                .store_bit(false)?;
+            let outgoing = build_transfer_message(&wallet, 10, Some(body.build()?));
+            let root = wallet_header(0)
+                .store_byte(3)?
+                .store_child(outgoing)?
+                .build()?;
+            let tx = TonTransaction::parse(BagOfCells::from_root(root))?;
+            let expected = dest
+                .map(|a| a.to_base64_url_flags(true, false))
+                .unwrap_or_else(|| "addr_none".into());
+            let reviewed = &tx.messages[0];
+            let details: Value = serde_json::from_str(reviewed.data_view.as_ref().unwrap())?;
+            assert_eq!(reviewed.to, expected);
+            assert_eq!(details["destination"], expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn contract_call_keeps_state_init_and_body_references_separate() -> anyhow::Result<()> {
+        let (_, dest) = test_account(0);
+        let code = CellBuilder::new().store_string("code")?.build()?.to_arc();
+        let data = CellBuilder::new().store_string("data")?.build()?.to_arc();
+        let library = CellBuilder::new().store_string("lib")?.build()?.to_arc();
+        let child = CellBuilder::new().store_string("body")?.build()?.to_arc();
+        let init = CellBuilder::new()
+            .store_bit(true)?
+            .store_u8(5, 4)?
+            .store_bit(true)?
+            .store_bit(true)?
+            .store_bit(false)?
+            .store_u8(3, 7)?
+            .store_references(&[code.clone(), data.clone(), library.clone()])?
+            .build()?
+            .to_arc();
+        let body = CellBuilder::new()
+            .store_u32(32, 42)?
+            .store_u8(3, 5)?
+            .store_reference(&child)?
+            .build()?
+            .to_arc();
+        for init_ref in [false, true] {
+            for body_ref in [false, true] {
+                let mut msg = transfer_header(&dest, 10);
+                msg.store_bit(true)?.store_bit(init_ref)?;
+                if init_ref {
+                    msg.store_reference(&init)?;
+                } else {
+                    msg.store_cell(&init)?;
+                }
+                msg.store_bit(body_ref)?;
+                if body_ref {
+                    msg.store_reference(&body)?;
+                } else {
+                    msg.store_cell(&body)?;
+                }
+                let root = wallet_header(0)
+                    .store_byte(0)?
+                    .store_child(msg.build()?)?
+                    .build()?;
+                let tx = TonTransaction::parse(BagOfCells::from_root(root))?;
+                let review = &tx.messages[0];
+                assert_eq!(review.action, "Contract Initialization\nContract Call");
+                assert!(review
+                    .contract_data
+                    .as_ref()
+                    .unwrap()
+                    .contains("0x0000002a"));
+                let details: Value = serde_json::from_str(review.data_view.as_ref().unwrap())?;
+                assert_eq!(details["opcode"], "0x0000002a");
+                assert_eq!(
+                    details["payload"],
+                    format!("a0 (3 bits)\nRef hash: {}", hex::encode(child.cell_hash()))
+                );
+                assert_eq!(
+                    details["state_init"],
+                    json!({
+                        "split_depth": 4, "special": {"tick":true, "tock":false},
+                        "code_hash": hex::encode(code.cell_hash()), "data_hash": hex::encode(data.cell_hash()),
+                        "library_hash": hex::encode(library.cell_hash())
+                    })
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_asset_body_rejects_review_and_signing() -> anyhow::Result<()> {
+        use crate::messages::{jetton::JETTON_TRANSFER, nft::NFT_TRANSFER};
+        let (sk, dest) = test_account(0);
+        for opcode in [JETTON_TRANSFER, NFT_TRANSFER] {
+            let incomplete = CellBuilder::new().store_u32(32, opcode)?.build()?;
+            let msg = build_transfer_message(&dest, 0, Some(incomplete));
+            let root = wallet_header(0).store_byte(0)?.store_child(msg)?.build()?;
+            let hash = root.cell_hash();
+            let serial = BagOfCells::from_root(root).serialize(false)?;
+            assert!(TonTransaction::parse_hex(&serial).is_err());
+            assert!(sign_reviewed_transaction(&serial, sk, &hash).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_build_multi_message_fixture() {
-        use crate::vendor::cell::CellBuilder;
-
-        fn build_transfer_message(
-            dest: &TonAddress,
-            value: u64,
-            data: Option<crate::vendor::cell::Cell>,
-        ) -> crate::vendor::cell::Cell {
-            let mut builder = CellBuilder::new();
-            builder.store_bit(false).unwrap();
-            builder.store_bit(true).unwrap();
-            builder.store_bit(true).unwrap();
-            builder.store_bit(false).unwrap();
-            builder.store_address(&TonAddress::NULL).unwrap();
-            builder.store_address(dest).unwrap();
-            builder.store_coins(&BigUint::from(value)).unwrap();
-            builder.store_bit(false).unwrap();
-            builder.store_coins(&BigUint::from(0u64)).unwrap();
-            builder.store_coins(&BigUint::from(0u64)).unwrap();
-            builder.store_u64(64, 0).unwrap();
-            builder.store_u32(32, 0).unwrap();
-            builder.store_bit(false).unwrap();
-            builder.store_bit(data.is_some()).unwrap();
-            if let Some(data) = data {
-                builder.store_child(data).unwrap();
-            }
-            builder.build().unwrap()
-        }
-
-        let address1 = TonAddress::new(0, &[0x11; 32]);
-        let address2 = TonAddress::new(0, &[0x22; 32]);
-
+        let (sk, address1) = test_account(0);
+        let (_, address2) = test_account(1);
         let message1 = build_transfer_message(&address1, 100_000_000, None);
 
         let mut comment = CellBuilder::new();
@@ -279,10 +651,7 @@ mod tests {
         let comment = comment.build().unwrap();
         let message2 = build_transfer_message(&address2, 250_000_000, Some(comment));
 
-        let mut root = CellBuilder::new();
-        root.store_u32(32, 0x29a9a317).unwrap();
-        root.store_u32(32, 0x66778899).unwrap();
-        root.store_u32(32, 1).unwrap();
+        let mut root = wallet_header(0);
         root.store_u8(8, 3).unwrap();
         root.store_u8(8, 0).unwrap();
         root.store_child(message1).unwrap();
@@ -294,6 +663,18 @@ mod tests {
 
         println!("multi message fixture body={}", STANDARD.encode(&serial));
         println!("multi message fixture hex={}", hex::encode(&serial));
+        assert!(tx.messages[0].mode_description.starts_with("3 (0x03)"));
+        assert!(tx.messages[1].mode_description.starts_with("0 (0x00)"));
+        let signature = sign_reviewed_transaction(&serial, sk, &tx.signing_hash).unwrap();
+        let (_, pk) = cryptoxide::ed25519::keypair(&sk);
+        assert!(cryptoxide::ed25519::verify(
+            &tx.signing_hash,
+            &pk,
+            &signature
+        ));
+        let mut wrong_hash = tx.signing_hash;
+        wrong_hash[0] ^= 1;
+        assert!(sign_reviewed_transaction(&serial, sk, &wrong_hash).is_err());
         assert_eq!(tx.messages.len(), 2);
         assert_eq!(tx.messages[0].amount, "0.1 Ton");
         assert_eq!(tx.messages[1].amount, "0.25 Ton");
@@ -301,6 +682,84 @@ mod tests {
             tx.messages[1].comment.as_deref(),
             Some("multi message fixture")
         );
+    }
+
+    #[test]
+    fn review_mode_effects_and_reject_unsupported_modes() {
+        let (sk, address) = test_account(0);
+        let msg = build_transfer_message(&address, 1, None);
+        for (mode, expected, allowed) in [
+            (64, "remaining inbound", true),
+            (128, "entire remaining", true),
+            (161, "Destroys the wallet", true),
+            (16, "bounce", true),
+            (4, "Unsupported", false),
+            (192, "Unsupported", false),
+        ] {
+            let mut root = wallet_header(0);
+            root.store_u8(8, mode)
+                .unwrap()
+                .store_child(msg.clone())
+                .unwrap();
+            let serial = BagOfCells::from_root(root.build().unwrap())
+                .serialize(false)
+                .unwrap();
+            if !allowed {
+                assert!(TonTransaction::parse_hex(&serial).is_err());
+                assert!(buffer_to_sign(&serial).is_err());
+                continue;
+            }
+            let tx = TonTransaction::parse_hex(&serial).unwrap();
+            assert!(tx.messages[0].mode_description.contains(expected));
+            if mode == 128 {
+                assert_eq!(tx.messages[0].amount, "All remaining wallet balance");
+                let effect = &tx.messages[0].mode_description;
+                assert!(effect.contains("0.000000001 Ton"));
+                assert!(effect.contains(&address.to_base64_url_flags(true, false)));
+            }
+            assert!(sign_reviewed_transaction(&serial, sk, &tx.signing_hash).is_ok());
+        }
+    }
+
+    #[test]
+    fn wallet_header_requires_one_mode_per_reference() {
+        let (_, address) = test_account(0);
+        let msg = build_transfer_message(&address, 1, None).to_arc();
+        for modes in [vec![], vec![3, 3]] {
+            let mut root = wallet_header(0);
+            root.store_slice(&modes)
+                .unwrap()
+                .store_reference(&msg)
+                .unwrap();
+            let serial = BagOfCells::from_root(root.build().unwrap())
+                .serialize(false)
+                .unwrap();
+            assert!(TonTransaction::parse_hex(&serial).is_err());
+            assert!(buffer_to_sign(&serial).is_err());
+        }
+        let mut root = wallet_header(0);
+        root.store_u8(7, 0).unwrap().store_reference(&msg).unwrap();
+        let serial = BagOfCells::from_root(root.build().unwrap())
+            .serialize(false)
+            .unwrap();
+        assert!(buffer_to_sign(&serial).is_err());
+    }
+
+    #[test]
+    fn rejects_plugin_and_unknown_operations_before_review_and_signing() {
+        let (sk, _) = test_account(0);
+        for op in [1, 2, 3, 4] {
+            let root = wallet_header(op).build().unwrap();
+            let hash = root.cell_hash();
+            let serial = BagOfCells::from_root(root).serialize(false).unwrap();
+            let err = TonTransaction::parse_hex(&serial).unwrap_err().to_string();
+            assert!(err.contains(if op <= 3 {
+                "plugins"
+            } else {
+                "wallet operation"
+            }));
+            assert!(sign_reviewed_transaction(&serial, sk, &hash).is_err());
+        }
     }
 
     #[test]
@@ -330,6 +789,10 @@ mod tests {
 
         let tx = TonTransaction::parse_hex(&serial).unwrap();
 
+        assert_eq!(
+            tx.raw_data,
+            crate::utils::shorten_string(hex::encode(&serial))
+        );
         assert_eq!(tx.messages.len(), 1);
         let message = &tx.messages[0];
         assert_eq!(message.action, "Ton Transfer");
@@ -534,12 +997,6 @@ mod tests {
 
         let tx = TonTransaction::parse_hex(&serial).unwrap();
 
-        // raw_data should be hex encoded (shortened)
-        assert!(!tx.raw_data.is_empty());
-        // Should start with valid hex characters
-        assert!(tx
-            .raw_data
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '.'));
+        assert_eq!(tx.raw_data, hex::encode(&serial));
     }
 }

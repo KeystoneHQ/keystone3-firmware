@@ -155,27 +155,38 @@ static void ExportEthAddress(uint16_t requestID, uint8_t n, ETHAccountType type)
 #ifdef WEB3_VERSION
     UREncodeResult *urResult = GetUnlimitedMetamaskDataForAccountType(type);
 
+    if (urResult == NULL) {
+        SendEApduResponseError(EAPDU_PROTOCOL_HEADER, CMD_EXPORT_ADDRESS, requestID, PRS_EXPORT_ADDRESS_ERROR, "Failed to encode address");
+        return;
+    }
     if (urResult->error_code != 0) {
         SendEApduResponseError(EAPDU_PROTOCOL_HEADER, CMD_EXPORT_ADDRESS, requestID, PRS_EXPORT_ADDRESS_ERROR, urResult->error_message);
+        free_ur_encode_result(urResult);
         return;
     }
 
-    EAPDUResponsePayload_t *result = (EAPDUResponsePayload_t *)SRAM_MALLOC(sizeof(EAPDUResponsePayload_t));
-
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "payload", urResult->data);
-    char *json_str = cJSON_PrintBuffered(root, BUFFER_SIZE_1024, false);
+    char *json_str = NULL;
+    if (root != NULL && cJSON_AddStringToObject(root, "payload", urResult->data) != NULL) {
+        json_str = cJSON_PrintBuffered(root, BUFFER_SIZE_1024, false);
+    }
+    free_ur_encode_result(urResult);
     cJSON_Delete(root);
-    result->data = (uint8_t *)json_str;
-    result->dataLen = strlen((char *)result->data);
-    result->status = RSP_SUCCESS_CODE;
-    result->cla = EAPDU_PROTOCOL_HEADER;
-    result->commandType = CMD_EXPORT_ADDRESS;
-    result->requestID = requestID;
+    if (json_str == NULL) {
+        SendEApduResponseError(EAPDU_PROTOCOL_HEADER, CMD_EXPORT_ADDRESS, requestID, PRS_EXPORT_ADDRESS_ERROR, "Failed to encode response");
+        return;
+    }
 
-    SendEApduResponse(result);
+    EAPDUResponsePayload_t result = {
+        .data = (uint8_t *)json_str,
+        .dataLen = strlen(json_str),
+        .status = RSP_SUCCESS_CODE,
+        .cla = EAPDU_PROTOCOL_HEADER,
+        .commandType = CMD_EXPORT_ADDRESS,
+        .requestID = requestID,
+    };
+    SendEApduResponse(&result);
     EXT_FREE(json_str);
-    SRAM_FREE(result);
 #endif
 #endif
 }

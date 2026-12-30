@@ -449,18 +449,30 @@ void *GuiGetTrxPersonalMessage(void)
     return g_parseResult;
 }
 
+static bool CanRenderTrxMessage(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    for (uint32_t i = 0; text[i] != '\0';) {
+        uint32_t cp = _lv_txt_encoded_next(text, &i);
+        if (cp == ' ' || cp == '\n') {
+            continue;
+        }
+        lv_font_glyph_dsc_t glyph;
+        if (!lv_font_get_glyph_dsc(g_defIllustrateFont, &glyph, cp, 0) ||
+                glyph.is_placeholder || !glyph.box_w || !glyph.box_h || !glyph.adv_w) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void GetTrxPersonalMessageType(void *indata, void *param, uint32_t maxLen)
 {
-    if (param == NULL) {
-        strcpy_s((char *)indata, maxLen, "raw_message");
-        return;
-    }
-    DisplayTRONPersonalMessage *message = (DisplayTRONPersonalMessage *)param;
-    if (message->utf8_message != NULL && strlen(message->utf8_message) > 0) {
-        strcpy_s((char *)indata, maxLen, "utf8_message");
-    } else {
-        strcpy_s((char *)indata, maxLen, "raw_message");
-    }
+    const DisplayTRONPersonalMessage *message = param;
+    bool showText = message != NULL && CanRenderTrxMessage(message->utf8_message);
+    strcpy_s((char *)indata, maxLen, showText ? "utf8_message" : "raw_message");
 }
 
 static void CopyTrxMessageWithEllipsis(char *dest, uint32_t maxLen, const char *src)

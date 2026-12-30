@@ -125,9 +125,9 @@ impl Cell {
         F: FnOnce(&mut CellParser) -> Result<T, TonCellError>,
     {
         let mut reader = self.parser();
-        let res = parse(&mut reader);
+        let res = parse(&mut reader)?;
         reader.ensure_empty()?;
-        res
+        Ok(res)
     }
 
     pub fn reference(&self, idx: usize) -> Result<&ArcCell, TonCellError> {

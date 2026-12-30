@@ -20,6 +20,12 @@ pub enum ZcashError {
     InvalidPczt(String),
     #[error("None of inputs belong to the provided account")]
     PcztNoMyInputs,
+    #[error("Bonsai needs a seed with 256 bits of entropy, such as a 24-word mnemonic")]
+    BonsaiInsufficientEntropy,
+    #[error("Zcash is unavailable for this wallet. SLIP39 requires 33-word shares.")]
+    UnsupportedMnemonic,
+    #[error("Passphrase wallets cannot share Bonsai public keys by scanning a QR code.")]
+    BonsaiPassphraseKeyRequest,
 }
 
 #[cfg(feature = "cypherpunk")]

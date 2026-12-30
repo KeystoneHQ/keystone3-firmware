@@ -82,6 +82,13 @@ static BackupConfirmationHintBox_t g_backupConfirmation;
 static void SelectParseCntHandler(lv_event_t *e);
 static void SelectCheckBoxHandler(lv_event_t* e);
 
+#ifdef CYPHERPUNK_VERSION
+static void DismissZcashWarning(lv_event_t *e)
+{
+    GUI_DEL_OBJ(g_noticeWindow)
+}
+#endif
+
 static void BackupConfirmationHandler(lv_event_t *e)
 {
     g_backupConfirmationAccepted = true;
@@ -468,6 +475,11 @@ void GuiCreateShareInit(uint8_t entropyMethod)
     g_createShareTileView.cont = cont;
 
     lv_obj_set_tile_id(g_createShareTileView.tileView, g_createShareTileView.currentTile, 0, LV_ANIM_OFF);
+#ifdef CYPHERPUNK_VERSION
+    if (g_selectCnt == SLIP39_MNEMONIC_20_WORDS) {
+        g_noticeWindow = GuiCreateZcashShareWarning(ContinueStopCreateHandler, DismissZcashWarning);
+    }
+#endif
 }
 
 int8_t GuiCreateShareNextSlice(void)
@@ -672,12 +684,37 @@ static void SelectParseCntHandler(lv_event_t *e)
     lv_obj_add_event_cb(g_noticeWindow, SelectCheckBoxHandler, LV_EVENT_CLICKED, &currentIndex);
 }
 
+static void ApplyShareWordCount(uint8_t wordCnt)
+{
+    SetRightBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_WORD_SELECT,
+                     wordCnt == SLIP39_MNEMONIC_20_WORDS ? "20" : "33");
+    if (g_selectCnt != wordCnt) {
+        g_selectCnt = wordCnt;
+        Slip39Data_t slip39 = {
+            .threShold = g_selectSliceTile.memberThreshold,
+            .memberCnt = g_selectSliceTile.memberCnt,
+            .wordCnt = wordCnt,
+        };
+        if (g_entropyMethod == 0) {
+            GuiModelSlip39UpdateMnemonic(slip39);
+        } else {
+            GuiModelSlip39UpdateMnemonicWithDiceRolls(slip39);
+        }
+    }
+    lv_obj_clear_flag(g_pageWidget->navBarWidget->rightBtn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_scroll_to_y(g_shareBackupTile.keyBoard->cont, 0, LV_ANIM_ON);
+    GUI_DEL_OBJ(g_noticeWindow)
+}
+
+#ifdef CYPHERPUNK_VERSION
+static void ConfirmShortShares(lv_event_t *e)
+{
+    ApplyShareWordCount(SLIP39_MNEMONIC_20_WORDS);
+}
+#endif
+
 static void SelectCheckBoxHandler(lv_event_t* e)
 {
-    Slip39Data_t slip39 = {
-        .threShold = g_selectSliceTile.memberThreshold,
-        .memberCnt = g_selectSliceTile.memberCnt,
-    };
     uint32_t* active_id = lv_event_get_user_data(e);
     lv_obj_t *actCb = lv_event_get_target(e);
     lv_obj_t *oldCb = lv_obj_get_child(g_noticeWindow, *active_id);
@@ -693,33 +730,19 @@ static void SelectCheckBoxHandler(lv_event_t* e)
     //TODO: use id to identity position
     const char *currText = lv_checkbox_get_text(actCb);
     if (!strcmp(currText, _("wallet_phrase_20words"))) {
-        SetRightBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_WORD_SELECT, "20");
-        if (g_selectCnt != 20) {
-            g_selectCnt = 20;
-            slip39.wordCnt = g_selectCnt;
-            if (g_entropyMethod == 0) {
-                GuiModelSlip39UpdateMnemonic(slip39);
-            } else {
-                GuiModelSlip39UpdateMnemonicWithDiceRolls(slip39);
-            }
+#ifdef CYPHERPUNK_VERSION
+        if (g_selectCnt != SLIP39_MNEMONIC_20_WORDS) {
+            GUI_DEL_OBJ(g_noticeWindow)
+            g_noticeWindow = GuiCreateZcashShareWarning(DismissZcashWarning, ConfirmShortShares);
+            return;
         }
+#endif
+        ApplyShareWordCount(SLIP39_MNEMONIC_20_WORDS);
     } else if (!strcmp(currText, _("wallet_phrase_33words"))) {
         if (DiceRollsNotEnoughForWordCnt(SLIP39_MNEMONIC_33_WORDS)) {
             ShowDiceRollsNotEnoughHint();
             return;
         }
-        SetRightBtnLabel(g_pageWidget->navBarWidget, NVS_BAR_WORD_SELECT, "33");
-        if (g_selectCnt != 33) {
-            g_selectCnt = 33;
-            slip39.wordCnt = g_selectCnt;
-            if (g_entropyMethod == 0) {
-                GuiModelSlip39UpdateMnemonic(slip39);
-            } else {
-                GuiModelSlip39UpdateMnemonicWithDiceRolls(slip39);
-            }
-        }
+        ApplyShareWordCount(SLIP39_MNEMONIC_33_WORDS);
     }
-    lv_obj_clear_flag(g_pageWidget->navBarWidget->rightBtn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_scroll_to_y(g_shareBackupTile.keyBoard->cont, 0, LV_ANIM_ON);
-    GUI_DEL_OBJ(g_noticeWindow)
 }

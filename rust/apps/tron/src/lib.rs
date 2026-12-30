@@ -142,16 +142,12 @@ pub fn parse_personal_message(
 ) -> Result<PersonalMessage> {
     validate_sign_data_len(tx_hex.len())?;
     let raw_message = hex::encode(tx_hex);
-    let utf8_message = match String::from_utf8(tx_hex.to_vec()) {
-        Ok(utf8_message) => {
-            if app_utils::is_cjk(&utf8_message) {
-                "".to_string()
-            } else {
-                utf8_message
-            }
-        }
-        Err(_e) => "".to_string(),
-    };
+    let utf8_message = core::str::from_utf8(tx_hex)
+        .ok()
+        .filter(|text| !text.chars().any(|c| c.is_control() && c != '\n'))
+        .filter(|text| !app_utils::is_cjk(text))
+        .unwrap_or_default()
+        .to_string();
     PersonalMessage::from(raw_message, utf8_message, from_key)
 }
 
@@ -396,6 +392,18 @@ mod test {
         let parsed = result.unwrap();
         assert_eq!(parsed.utf8_message, "Hello TRON");
         assert_eq!(parsed.raw_message, hex::encode(message));
+    }
+
+    #[test]
+    fn personal_message_preserves_line_feeds_and_falls_back_for_controls() {
+        let text = "Hello\nTRON";
+        let parsed = parse_personal_message(text.as_bytes(), None).unwrap();
+        assert_eq!(parsed.utf8_message, text);
+        for message in ["a\0b", "a\tb", "a\rb", "a\u{1b}b", "a\u{7f}b", "a\u{85}b"] {
+            let parsed = parse_personal_message(message.as_bytes(), None).unwrap();
+            assert!(parsed.utf8_message.is_empty());
+            assert_eq!(parsed.raw_message, hex::encode(message));
+        }
     }
 
     #[test]

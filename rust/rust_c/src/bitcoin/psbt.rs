@@ -28,6 +28,12 @@ use super::multi_sig::structs::MultisigSignResult;
 use super::structs::DisplayTx;
 use ur_registry::crypto_psbt_extend::SupportedPsbtCoin;
 
+const STANDARD_PSBT_NETWORKS: app_bitcoin::PsbtNetworkPolicy = if cfg!(feature = "multi-coins") {
+    app_bitcoin::PsbtNetworkPolicy::MainnetOnly
+} else {
+    app_bitcoin::PsbtNetworkPolicy::AllowTestnet
+};
+
 #[no_mangle]
 pub unsafe extern "C" fn btc_parse_psbt(
     ptr: PtrUR,
@@ -76,6 +82,21 @@ pub unsafe extern "C" fn utxo_parse_extend_psbt(
     )
 }
 
+unsafe fn sign_reviewed_psbt(
+    bytes: &[u8],
+    seed: &[u8],
+    fp: bitcoin::bip32::Fingerprint,
+    reviewed: *const DisplayTx,
+) -> app_bitcoin::errors::Result<bitcoin::Psbt> {
+    let review = reviewed
+        .as_ref()
+        .and_then(|tx| tx.review.as_ref())
+        .ok_or_else(|| {
+            app_bitcoin::errors::BitcoinError::InvalidPsbt("missing transaction review".to_string())
+        })?;
+    review.0.sign(bytes, seed, fp)
+}
+
 #[no_mangle]
 unsafe fn btc_sign_psbt_dynamic(
     psbt: Vec<u8>,
@@ -84,6 +105,7 @@ unsafe fn btc_sign_psbt_dynamic(
     master_fingerprint: PtrBytes,
     master_fingerprint_len: u32,
     fragment_length: usize,
+    reviewed: *const DisplayTx,
 ) -> *mut UREncodeResult {
     if master_fingerprint_len != 4 {
         return UREncodeResult::from(RustCError::InvalidMasterFingerprint).c_ptr();
@@ -101,7 +123,8 @@ unsafe fn btc_sign_psbt_dynamic(
 
     let seed = extract_array!(seed, u8, seed_len as usize);
 
-    let result = app_bitcoin::sign_psbt(psbt, seed, master_fingerprint);
+    let result =
+        sign_reviewed_psbt(&psbt, seed, master_fingerprint, reviewed).map(|v| v.serialize());
     match result.map(|v| CryptoPSBT::new(v).try_into()) {
         Ok(v) => match v {
             Ok(data) => UREncodeResult::encode(
@@ -151,6 +174,7 @@ pub unsafe extern "C" fn btc_sign_psbt(
     seed_len: u32,
     master_fingerprint: PtrBytes,
     master_fingerprint_len: u32,
+    reviewed: *const DisplayTx,
 ) -> *mut UREncodeResult {
     let crypto_psbt = extract_ptr_with_type!(ptr, CryptoPSBT);
     let psbt = crypto_psbt.get_psbt();
@@ -161,6 +185,7 @@ pub unsafe extern "C" fn btc_sign_psbt(
         master_fingerprint,
         master_fingerprint_len,
         FRAGMENT_MAX_LENGTH_DEFAULT,
+        reviewed,
     )
 }
 
@@ -171,6 +196,7 @@ pub unsafe extern "C" fn btc_sign_psbt_unlimited(
     seed_len: u32,
     master_fingerprint: PtrBytes,
     master_fingerprint_len: u32,
+    reviewed: *const DisplayTx,
 ) -> *mut UREncodeResult {
     let crypto_psbt = extract_ptr_with_type!(ptr, CryptoPSBT);
     let psbt = crypto_psbt.get_psbt();
@@ -181,6 +207,7 @@ pub unsafe extern "C" fn btc_sign_psbt_unlimited(
         master_fingerprint,
         master_fingerprint_len,
         FRAGMENT_UNLIMITED_LENGTH,
+        reviewed,
     )
 }
 
@@ -191,6 +218,7 @@ pub unsafe extern "C" fn btc_sign_multisig_psbt(
     seed_len: u32,
     master_fingerprint: PtrBytes,
     master_fingerprint_len: u32,
+    reviewed: *const DisplayTx,
 ) -> *mut MultisigSignResult {
     if master_fingerprint_len != 4 {
         return MultisigSignResult {
@@ -225,13 +253,13 @@ pub unsafe extern "C" fn btc_sign_multisig_psbt(
 
     let seed = extract_array!(seed, u8, seed_len as usize);
 
-    let result = app_bitcoin::sign_psbt_no_serialize(psbt, seed, master_fingerprint);
-    match result.map(|v| {
+    let result = sign_reviewed_psbt(&psbt, seed, master_fingerprint, reviewed);
+    match result.and_then(|v| {
         let buf = v.serialize();
-        let sign_state = parse_psbt_sign_status(v);
-        CryptoPSBT::new(buf.clone())
+        let sign_state = parse_psbt_sign_status(v)?;
+        Ok(CryptoPSBT::new(buf.clone())
             .try_into()
-            .map(|v| (sign_state, v, buf))
+            .map(|v| (sign_state, v, buf)))
     }) {
         Ok(v) => match v {
             Ok((sign_state, data, psbt_hex)) => {
@@ -487,6 +515,7 @@ pub unsafe extern "C" fn btc_sign_multisig_psbt_bytes(
     seed_len: u32,
     master_fingerprint: PtrBytes,
     master_fingerprint_len: u32,
+    reviewed: *const DisplayTx,
 ) -> *mut MultisigSignResult {
     if master_fingerprint_len != 4 {
         return MultisigSignResult {
@@ -536,13 +565,13 @@ pub unsafe extern "C" fn btc_sign_multisig_psbt_bytes(
 
     let seed = extract_array!(seed, u8, seed_len as usize);
 
-    let result = app_bitcoin::sign_psbt_no_serialize(psbt, seed, master_fingerprint);
-    match result.map(|v| {
+    let result = sign_reviewed_psbt(&psbt, seed, master_fingerprint, reviewed);
+    match result.and_then(|v| {
         let buf = v.serialize();
-        let sign_state = parse_psbt_sign_status(v);
-        CryptoPSBT::new(buf.clone())
+        let sign_state = parse_psbt_sign_status(v)?;
+        Ok(CryptoPSBT::new(buf.clone())
             .try_into()
-            .map(|v| (sign_state, v, buf))
+            .map(|v| (sign_state, v, buf)))
     }) {
         Ok(v) => match v {
             Ok((sign_state, data, psbt_hex)) => {
@@ -627,14 +656,20 @@ unsafe fn parse_psbt_with_coin(
             };
             let context = ParseContext::new(fp, keys, None, wallet_config);
             let parsed_psbt = match coin_id {
-                Some(coin) => app_bitcoin::parse_psbt_extend(psbt, context, coin),
-                None => app_bitcoin::parse_psbt(psbt, context),
+                Some(coin) => {
+                    app_bitcoin::parse_psbt_extend(psbt, context, coin).map(DisplayTx::from)
+                }
+                None => STANDARD_PSBT_NETWORKS
+                    .review(&psbt, context)
+                    .map(|(tx, review)| {
+                        let mut display = DisplayTx::from(tx);
+                        display.review =
+                            Box::into_raw(Box::new(super::structs::BitcoinPsbtReview(review)));
+                        display
+                    }),
             };
             match parsed_psbt {
-                Ok(res) => {
-                    TransactionParseResult::success(Box::into_raw(Box::new(DisplayTx::from(res))))
-                        .c_ptr()
-                }
+                Ok(res) => TransactionParseResult::success(Box::into_raw(Box::new(res))).c_ptr(),
                 Err(e) => TransactionParseResult::from(e).c_ptr(),
             }
         }
@@ -698,7 +733,7 @@ unsafe fn check_psbt_with_coin(
             let context = ParseContext::new(fp, keys, verify_code, wallet_config);
             let check_result = match coin_id {
                 Some(coin) => app_bitcoin::check_psbt_extend(psbt, context, coin),
-                None => app_bitcoin::check_psbt(psbt, context),
+                None => STANDARD_PSBT_NETWORKS.check(&psbt, context),
             };
             match check_result {
                 Ok(_) => TransactionCheckResult::new().c_ptr(),

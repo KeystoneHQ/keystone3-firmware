@@ -5,6 +5,8 @@
 #include "stdbool.h"
 #include "gui.h"
 
+bool GuiTonReviewCanSign(void);
+void FreeTonMemory(void);
 void GuiSetTonUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi);
 void *GuiGetTonGUIData(void);
 void *GuiGetTonProofGUIData(void);

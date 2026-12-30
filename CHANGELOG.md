@@ -1,3 +1,45 @@
+## 4.0.6 (2026-12-22)
+
+**Web3:**
+
+### Improvements
+
+1. Support Zcash NU8
+2. Improved Aptos transaction parsing
+3. Improved IOTA transaction parsing
+4. Improved ETH transaction parsing
+5. Improved screen display
+
+### Bug Fixes
+
+1. Fixed an issue that prevented certain Solana transactions from being signed
+2. Fixed an occasional SD card update failure
+
+**Cypherpunk:**
+
+### Improvements
+
+1. Support Zcash NU8
+2. Improved Zcash shielded address verification
+3. Improved Zcash transaction signing speed
+4. Improved screen display
+
+### Bug Fixes
+
+1. Fixed an occasional SD card update failure
+
+
+**BTC Only:**
+
+### Improvements
+
+1. Improved screen display
+
+### Bug Fixes
+
+1. Fixed an occasional SD card update failure
+
+
 ## 4.0.2(2026-11-24)
 
 **Web3:**

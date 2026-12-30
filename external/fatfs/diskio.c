@@ -238,10 +238,15 @@ DRESULT disk_ioctl(
             res = RES_OK;
             break;
 
-        case GET_SECTOR_COUNT:
-            *(DWORD*)buff = SdCardGetSectorCount();
+        case GET_SECTOR_COUNT: {
+            uint64_t sectors = SdCardGetSectorCount();
+            if (!sectors || sectors > (LBA_t)-1) {
+                return RES_ERROR;
+            }
+            *(LBA_t*)buff = (LBA_t)sectors;
             res = RES_OK;
             break;
+        }
 
         case GET_SECTOR_SIZE:
             *(WORD*)buff = SdCardGetSectorSize();

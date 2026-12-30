@@ -373,7 +373,8 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
     bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
-    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index, !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, &g_checkedPczt);
+    return check_zcash_tx_cypherpunk(data, ufvk, testnetOn ? testnetUfvk : NULL, sfp, zcash_account_index,
+                                     !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
 #endif
 }
 
@@ -396,7 +397,7 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
     do {
         ZcashCypherpunkSignFunc selectedSignFunc = unlimited ? unlimitedSignFunc : signFunc;
         if (disabled) {
-            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed, seed, 0);
+            encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, true, shortSeed, GetIsTempAccount(), seed, 0);
             CHECK_CHAIN_BREAK(encodeResult);
             break;
         }
@@ -411,14 +412,12 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
         }
 
         int len = GetMnemonicType() == MNEMONIC_TYPE_BIP39 ? sizeof(seed) : GetCurrentAccountEntropyLen();
-        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, seed, len);
+        encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, GetIsTempAccount(), seed, len);
         CHECK_CHAIN_BREAK(encodeResult);
     } while (0);
 
     memset_s(seed, sizeof(seed), 0, sizeof(seed));
     ClearSecretCache();
-    // Signing can exceed the lock timeout; restart it before restoring auto-lock.
-    ClearLockScreenTime();
     SetLockScreen(enable);
     return encodeResult;
 }

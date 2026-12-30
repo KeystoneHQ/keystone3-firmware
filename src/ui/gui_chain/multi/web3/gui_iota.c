@@ -15,13 +15,25 @@ static URParseResult *g_urResult = NULL;
 static URParseMultiResult *g_urMultiResult = NULL;
 static void *g_parseResult = NULL;
 static bool g_isSignMessageHash = false;
+static const DisplayIotaSignMessageHash *g_reviewedHash = NULL;
+
+#define IOTA_ACCOUNT_COUNT (XPUB_TYPE_IOTA_9 - XPUB_TYPE_IOTA_0 + 1)
+
+static void GetIotaAccountKeys(ExtendedPublicKey keys[IOTA_ACCOUNT_COUNT])
+{
+    for (uint32_t i = 0; i < IOTA_ACCOUNT_COUNT; i++) {
+        ChainType chain = XPUB_TYPE_IOTA_0 + i;
+        keys[i].path = GetCurrentAccountPath(chain);
+        keys[i].xpub = GetCurrentAccountPublicKey(chain);
+    }
+}
 
 void GuiSetIotaUrData(URParseResult *urResult, URParseMultiResult *urMultiResult, bool multi)
 {
+    g_reviewedHash = NULL;
     g_urResult = urResult;
     g_urMultiResult = urMultiResult;
     g_isMulti = multi;
-    g_isSignMessageHash = false;
 }
 
 #define CHECK_FREE_PARSE_RESULT(result)                                                                                   \
@@ -40,32 +52,35 @@ void GuiSetIotaUrData(URParseResult *urResult, URParseMultiResult *urMultiResult
 
 void *GuiGetIotaData(void)
 {
+    g_reviewedHash = NULL;
     CHECK_FREE_PARSE_RESULT(g_parseResult);
+    g_isSignMessageHash = false;
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    ExtendedPublicKey keys[XPUB_TYPE_IOTA_9 - XPUB_TYPE_IOTA_0 + 1];
-    for (uint32_t i = 0; i < NUMBER_OF_ARRAYS(keys); i++) {
-        ChainType chain = XPUB_TYPE_IOTA_0 + i;
-        keys[i].path = GetCurrentAccountPath(chain);
-        keys[i].xpub = GetCurrentAccountPublicKey(chain);
+    ExtendedPublicKey keys[IOTA_ACCOUNT_COUNT];
+    GetIotaAccountKeys(keys);
+    PtrT_TransactionParseResult_DisplayIotaIntentData result = iota_parse_intent(data, keys, IOTA_ACCOUNT_COUNT);
+    if (result != NULL && result->error_code == 0) {
+        g_parseResult = result;
+    } else if (result != NULL) {
+        free_TransactionParseResult_DisplayIotaIntentData(result);
     }
-    do {
-        PtrT_TransactionParseResult_DisplayIotaIntentData parseResult = iota_parse_intent(data, keys, NUMBER_OF_ARRAYS(keys));
-        CHECK_CHAIN_BREAK(parseResult);
-        g_parseResult = (void *)parseResult;
-    } while (0);
     return g_parseResult;
 }
 
 void *GuiGetIotaSignMessageHashData(void)
 {
+    g_reviewedHash = NULL;
     CHECK_FREE_PARSE_RESULT(g_parseResult);
+    g_isSignMessageHash = true;
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    do {
-        PtrT_TransactionParseResult_DisplayIotaSignMessageHash parseResult = iota_parse_sign_message_hash(data);
-        CHECK_CHAIN_BREAK(parseResult);
-        g_isSignMessageHash = true;
-        g_parseResult = (void *)parseResult;
-    } while (0);
+    ExtendedPublicKey keys[IOTA_ACCOUNT_COUNT];
+    GetIotaAccountKeys(keys);
+    PtrT_TransactionParseResult_DisplayIotaSignMessageHash result = iota_parse_sign_message_hash(data, keys, IOTA_ACCOUNT_COUNT);
+    if (result != NULL && result->error_code == 0) {
+        g_parseResult = result;
+    } else if (result != NULL) {
+        free_TransactionParseResult_DisplayIotaSignMessageHash(result);
+    }
     return g_parseResult;
 }
 
@@ -74,8 +89,9 @@ PtrT_TransactionCheckResult GuiGetIotaCheckResult(void)
     uint8_t mfp[4];
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
     GetMasterFingerPrint(mfp);
-    PtrT_TransactionCheckResult result = sui_check_request(data, mfp, sizeof(mfp));
-    return result;
+    ExtendedPublicKey keys[IOTA_ACCOUNT_COUNT];
+    GetIotaAccountKeys(keys);
+    return iota_check_request(data, mfp, sizeof(mfp), keys, IOTA_ACCOUNT_COUNT);
 }
 
 PtrT_TransactionCheckResult GuiGetIotaSignHashCheckResult(void)
@@ -83,11 +99,14 @@ PtrT_TransactionCheckResult GuiGetIotaSignHashCheckResult(void)
     uint8_t mfp[4];
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
     GetMasterFingerPrint(mfp);
-    return sui_check_sign_hash_request(data, mfp, sizeof(mfp));
+    ExtendedPublicKey keys[IOTA_ACCOUNT_COUNT];
+    GetIotaAccountKeys(keys);
+    return iota_check_sign_hash_request(data, mfp, sizeof(mfp), keys, IOTA_ACCOUNT_COUNT);
 }
 
 void FreeIotaMemory(void)
 {
+    g_reviewedHash = NULL;
     CHECK_FREE_UR_RESULT(g_urResult, false);
     CHECK_FREE_UR_RESULT(g_urMultiResult, true);
     CHECK_FREE_PARSE_RESULT(g_parseResult);
@@ -251,8 +270,28 @@ void GuiIotaTxRawData(lv_obj_t *parent, void *totalData)
     lv_obj_set_style_pad_bottom(rawDataLabel, 16, LV_PART_MAIN);
 }
 
+void GuiIotaHashReviewDisplayed(const DisplayIotaSignMessageHash *data)
+{
+    PtrT_TransactionParseResult_DisplayIotaSignMessageHash result = g_parseResult;
+    g_reviewedHash = g_isSignMessageHash && result != NULL && result->data == data ? data : NULL;
+}
+
+bool GuiIotaHashReviewReady(void)
+{
+    return g_reviewedHash != NULL;
+}
+
+static UREncodeResult *SignReviewedIotaHash(void *data, PtrBytes seed, uint32_t seedLen)
+{
+    return iota_sign_hash(data, seed, seedLen, g_reviewedHash);
+}
+
 UREncodeResult *GuiGetIotaSignHashQrCodeData(void)
 {
+    if (!GuiIotaHashReviewReady()) {
+        ClearSecretCache();
+        return NULL;
+    }
     void *data = g_isMulti ? g_urMultiResult->data : g_urResult->data;
-    return SignInternal(iota_sign_hash, data);
+    return SignInternal(SignReviewedIotaHash, data);
 }

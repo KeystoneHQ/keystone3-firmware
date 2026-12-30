@@ -11,7 +11,7 @@
 #include "gui_setting_widgets.h"
 #include "gui_page.h"
 
-#define CONTACT_ITEM_COUNT 4
+#define CONTACT_ITEM_COUNT 3
 typedef struct {
     const char *url;
     const char *title;
@@ -44,15 +44,10 @@ void ContactItemsInit()
         g_contactItems[1].icon = &imgTwitter;
         g_contactItems[1].qrIcon = &imgQrcodeTurquoise;
 
-        g_contactItems[2].url = _("about_keystone_discord_url");
-        g_contactItems[2].title = _("about_keystone_discord");
-        g_contactItems[2].icon = &imgDiscord;
+        g_contactItems[2].url = _("about_keystone_telegram_url");
+        g_contactItems[2].title = _("about_keystone_telegram");
+        g_contactItems[2].icon = &imgTelegram;
         g_contactItems[2].qrIcon = &imgQrcodeTurquoise;
-
-        g_contactItems[3].url = _("about_keystone_telegram_url");
-        g_contactItems[3].title = _("about_keystone_telegram");
-        g_contactItems[3].icon = &imgTelegram;
-        g_contactItems[3].qrIcon = &imgQrcodeTurquoise;
     }
 }
 

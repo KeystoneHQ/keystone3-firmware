@@ -1,17 +1,17 @@
+use super::signatures::{InputSignatures, SignatureScheme};
 use crate::errors::{BitcoinError, Result};
 use crate::network::Network;
 use crate::transactions::parsed_tx::{ParseContext, ParsedInput, ParsedOutput, ParsedTx, TxParser};
 use crate::transactions::psbt::wrapped_psbt::WrappedPsbt;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-use bitcoin::bip32::ChildNumber;
+use bitcoin::bip32::{ChildNumber, KeySource};
 use bitcoin::NetworkKind;
-use core::ops::Index;
 
 impl TxParser for WrappedPsbt {
     fn parse(&self, context: Option<&ParseContext>) -> Result<ParsedTx> {
         let network = self.determine_network()?;
-        self.parse_in_network(context, network, true)
+        self.parse_in_network(context, network, true, SignatureScheme::Bitcoin)
     }
 
     fn determine_network(&self) -> Result<Network> {
@@ -41,7 +41,7 @@ impl TxParser for WrappedPsbt {
             } else {
                 return Err(BitcoinError::InvalidInput);
             };
-        let coin_type = path.index(1);
+        let coin_type = path.as_ref().get(1).ok_or(BitcoinError::InvalidInput)?;
         match coin_type {
             ChildNumber::Hardened { index } => match index {
                 0 => Ok(Network::Bitcoin),
@@ -63,22 +63,83 @@ impl TxParser for WrappedPsbt {
 }
 
 impl WrappedPsbt {
+    pub(crate) fn check_mainnet_metadata(&self, network: &Network) -> Result<()> {
+        let testnet_origin = |(_, path): &KeySource| {
+            matches!(
+                path.as_ref(),
+                [
+                    ChildNumber::Hardened {
+                        index: 44 | 48 | 49 | 84 | 86
+                    },
+                    ChildNumber::Hardened { index: 1 },
+                    ..
+                ]
+            )
+        };
+        let testnet_xpub = self
+            .psbt
+            .xpub
+            .iter()
+            .any(|(xpub, origin)| xpub.network != NetworkKind::Main || testnet_origin(origin));
+        let testnet_input = self.psbt.inputs.iter().any(|input| {
+            input.bip32_derivation.values().any(testnet_origin)
+                || input
+                    .tap_key_origins
+                    .values()
+                    .any(|(_, key)| testnet_origin(key))
+        });
+        let testnet_output = self.psbt.outputs.iter().any(|output| {
+            output.bip32_derivation.values().any(testnet_origin)
+                || output
+                    .tap_key_origins
+                    .values()
+                    .any(|(_, key)| testnet_origin(key))
+        });
+        let testnet_chain = self
+            .psbt
+            .unknown
+            .iter()
+            .any(|(key, value)| key.key == b"chain" && value == b"tfb");
+        if matches!(network, Network::BitcoinTestnet)
+            || testnet_xpub
+            || testnet_input
+            || testnet_output
+            || testnet_chain
+        {
+            return Err(BitcoinError::InvalidPsbt(
+                "Testnet is not supported on this firmware".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn parse_in_network(
         &self,
         context: Option<&ParseContext>,
         network: Network,
         allow_custom_network: bool,
+        scheme: SignatureScheme,
     ) -> Result<ParsedTx> {
         let context = context.ok_or(BitcoinError::InvalidParseContext(
             "empty context".to_string(),
         ))?;
+        let mut signatures = InputSignatures::new(self, scheme);
         let inputs = self
             .psbt
             .inputs
             .iter()
             .enumerate()
-            .map(|(i, input)| self.parse_input(input, i, context, &network))
+            .map(|(i, input)| {
+                let mut row = self.parse_input(input, i, context, &network, &mut signatures)?;
+                if row.has_required_signatures
+                    && (!allow_custom_network || scheme == SignatureScheme::BitcoinCash)
+                {
+                    row.need_sign = false;
+                }
+                Ok(row)
+            })
             .collect::<Result<Vec<ParsedInput>>>()?;
+        signatures.finish_review(inputs.iter().any(|input| input.need_sign))?;
         let outputs = self
             .psbt
             .outputs
@@ -298,7 +359,7 @@ mod tests {
         assert_eq!("0.000142 BTC", result.detail.total_input_amount);
         assert_eq!("0.00012797 BTC", result.detail.total_output_amount);
         assert_eq!("Unsigned", result.detail.sign_status.unwrap());
-        assert_eq!((0, 2), result.detail.from[0].sign_status);
+        assert_eq!(Some((0, 2)), result.detail.from[0].sign_status);
     }
 
     #[test]
@@ -448,6 +509,35 @@ mod tests {
         );
         assert!(first_output.path.is_none());
         assert_eq!(48000, first_output.value);
+    }
+
+    #[test]
+    fn mainnet_policy_checks_global_and_output_metadata() {
+        let account = DerivationPath::from_str("m/84'/0'/0'").unwrap();
+        let origin = (Fingerprint::from_str("73c5da0a").unwrap(), account);
+        let mut xpub = Xpub::from_str("xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V").unwrap();
+        let mut wrapper = WrappedPsbt { psbt: empty_psbt() };
+        wrapper.psbt.xpub.insert(xpub, origin.clone());
+        wrapper.check_mainnet_metadata(&Network::Bitcoin).unwrap();
+        xpub.network = NetworkKind::Test;
+        wrapper.psbt.xpub.insert(xpub, origin);
+        assert!(wrapper.check_mainnet_metadata(&Network::Bitcoin).is_err());
+
+        wrapper.psbt.xpub.clear();
+        let mut output = bitcoin::psbt::Output::default();
+        let key = xpub.public_key.x_only_public_key().0;
+        output.tap_key_origins.insert(
+            key,
+            (
+                Vec::new(),
+                (
+                    Fingerprint::from_str("73c5da0a").unwrap(),
+                    DerivationPath::from_str("m/86'/1'/0'/1/0").unwrap(),
+                ),
+            ),
+        );
+        wrapper.psbt.outputs.push(output);
+        assert!(wrapper.check_mainnet_metadata(&Network::Bitcoin).is_err());
     }
 
     #[test]

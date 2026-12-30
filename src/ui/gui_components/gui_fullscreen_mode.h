@@ -36,5 +36,11 @@ void GuiFullscreenModeToggle();
 void GuiFullscreenModeCleanUp();
 lv_obj_t *GuiFullscreenModeGetCreatedObject();
 lv_obj_t *GuiFullscreenModeGetCreatedObjectWhenVisible(void);
+
+/**
+ * Whether the fullscreen view is on screen. Opening and closing it hides the
+ * container, not the object that GuiFullscreenModeGetCreatedObjectWhenVisible checks.
+ */
+bool GuiFullscreenModeIsOpen(void);
 void GuiFullscreenModeHandler(lv_event_t * e);
 #endif /* _GUI_FULLSCREEN_MODE_H */

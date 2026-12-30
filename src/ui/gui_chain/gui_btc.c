@@ -34,6 +34,7 @@
 
 #define MAX_WALLET_CONFIG_LEN           3000
 #define MAX_VERIFY_CODE_LEN             12
+#define INPUT_ADDRESS_UNAVAILABLE       "No address for this script"
 
 #ifndef BTC_ONLY
 typedef struct UtxoViewToChain {
@@ -114,11 +115,14 @@ static int32_t GuiGetUtxoPubKeyAndHdPath(ViewType viewType, char **xPub, char **
 }
 #endif
 
-#ifdef BTC_ONLY
-static UREncodeResult *GuiGetSignPsbtBytesCodeData(void)
+static const DisplayTx *ReviewedPsbt(void)
 {
-    bool enable = IsPreviousLockScreenEnable();
-    SetLockScreen(false);
+    return g_parseResult != NULL ? g_parseResult->data : NULL;
+}
+
+#ifdef BTC_ONLY
+static UREncodeResult *GuiGetSignPsbtBytesCodeData(uint8_t *seed)
+{
     UREncodeResult *encodeResult = NULL;
     if (!GuiGetCurrentTransactionNeedSign()) {
         if (GuiGetCurrentTransactionType() == TRANSACTION_TYPE_BTC_MULTISIG) {
@@ -130,24 +134,20 @@ static UREncodeResult *GuiGetSignPsbtBytesCodeData(void)
     } else {
         uint8_t mfp[4] = {0};
         GetMasterFingerPrint(mfp);
-        uint8_t seed[64];
         int len = GetCurrentAccountSeedLen();
         int ret = GetAccountSeed(GetCurrentAccountIndex(), seed, SecretCacheGetPassword());
         CHECK_ERRCODE_RETURN_NULL(ret);
-        MultisigSignResult *result = btc_sign_multisig_psbt_bytes(g_psbtBytes, g_psbtBytesLen, seed, len, mfp, sizeof(mfp));
+        MultisigSignResult *result = btc_sign_multisig_psbt_bytes(g_psbtBytes, g_psbtBytesLen, seed, len, mfp, sizeof(mfp), ReviewedPsbt());
         encodeResult = result->ur_result;
         GuiMultisigTransactionSignatureSetSignStatus(result->sign_status, result->is_completed, result->psbt_hex, result->psbt_len);
-        memset_s(seed, sizeof(seed), 0, sizeof(seed));
         free_MultisigSignResult(result);
     }
-    CHECK_CHAIN_PRINT(encodeResult);
-    ClearSecretCache();
-    SetLockScreen(enable);
     return encodeResult;
 }
 #else
-static UREncodeResult *GuiGetSignPsbtBytesCodeData(void)
+static UREncodeResult *GuiGetSignPsbtBytesCodeData(uint8_t *seed)
 {
+    (void)seed;
     return NULL;
 }
 #endif
@@ -167,9 +167,9 @@ static UREncodeResult *BtcSignPsbt(void *data, uint8_t *seed, int len, uint8_t *
     UREncodeResult *encodeResult = NULL;
     if (GuiGetCurrentTransactionNeedSign()) {
         if (unLimit) {
-            encodeResult = btc_sign_psbt_unlimited(data, seed, len, mfp, mfpLen);
+            encodeResult = btc_sign_psbt_unlimited(data, seed, len, mfp, mfpLen, ReviewedPsbt());
         } else {
-            encodeResult = btc_sign_psbt(data, seed, len, mfp, mfpLen);
+            encodeResult = btc_sign_psbt(data, seed, len, mfp, mfpLen, ReviewedPsbt());
         }
     }
     return encodeResult;
@@ -181,7 +181,7 @@ static UREncodeResult *BtcSignPsbtMultisig(void *data, uint8_t *seed, int len, u
     UREncodeResult *encodeResult = NULL;
     MultisigSignResult *result = !GuiGetCurrentTransactionNeedSign()
                                  ? btc_export_multisig_psbt(data)
-                                 : btc_sign_multisig_psbt(data, seed, len, mfp, mfpLen);
+                                 : btc_sign_multisig_psbt(data, seed, len, mfp, mfpLen, ReviewedPsbt());
     if (result) {
         encodeResult = result->ur_result;
         GuiMultisigTransactionSignatureSetSignStatus(result->sign_status, result->is_completed, result->psbt_hex, result->psbt_len);
@@ -220,14 +220,8 @@ static bool SupportSignPsbtExtend(QRCodeType urType)
 #endif
 }
 
-// The results here are released in the close qr timer species
-static UREncodeResult *GetBtcSignDataDynamic(bool unLimit)
+static UREncodeResult *GetBtcUrSignData(bool unLimit, uint8_t *seed)
 {
-    if (SupportSignPsbtFromSDCard() && g_psbtBytes != NULL) {
-        return GuiGetSignPsbtBytesCodeData();
-    }
-    bool enable = IsPreviousLockScreenEnable();
-    SetLockScreen(false);
     enum QRCodeType urType = URTypeUnKnown;
     enum ViewType viewType = ViewTypeUnKnown;
     void *data = NULL;
@@ -243,7 +237,6 @@ static UREncodeResult *GetBtcSignDataDynamic(bool unLimit)
     UREncodeResult *encodeResult = NULL;
     uint8_t mfp[4] = {0};
     GetMasterFingerPrint(mfp);
-    uint8_t seed[64];
     int len = GetCurrentAccountSeedLen();
     int ret = GetAccountSeed(GetCurrentAccountIndex(), seed, SecretCacheGetPassword());
     CHECK_ERRCODE_RETURN_NULL(ret);
@@ -259,7 +252,6 @@ static UREncodeResult *GetBtcSignDataDynamic(bool unLimit)
         char *xPub = NULL;
 #ifdef WEB3_VERSION
         if (0 != GuiGetUtxoPubKeyAndHdPath(viewType, &xPub, &hdPath)) {
-            memset_s(seed, sizeof(seed), 0, sizeof(seed));
             return NULL;
         }
         encodeResult = utxo_sign_keystone(data, urType, mfp, sizeof(mfp), xPub, SOFTWARE_VERSION, seed, len);
@@ -271,13 +263,38 @@ static UREncodeResult *GetBtcSignDataDynamic(bool unLimit)
     } else if (SupportSignPsbtExtend(urType)) {
         encodeResult = utxo_sign_psbt_extend(data, seed, len, mfp, sizeof(mfp), unLimit);
     }
-    CHECK_CHAIN_PRINT(encodeResult);
+    return encodeResult;
+}
+
+static UREncodeResult *GetBtcSignDataDynamic(bool unLimit)
+{
+    bool enable = IsPreviousLockScreenEnable();
+    SetLockScreen(false);
+    uint8_t seed[SEED_LEN] = {0};
+    UREncodeResult *encodeResult;
+    if (SupportSignPsbtFromSDCard() && g_psbtBytes != NULL) {
+        encodeResult = GuiGetSignPsbtBytesCodeData(seed);
+    } else {
+        encodeResult = GetBtcUrSignData(unLimit, seed);
+    }
     memset_s(seed, sizeof(seed), 0, sizeof(seed));
     ClearSecretCache();
     SetLockScreen(enable);
+    if (encodeResult != NULL) {
+        CHECK_CHAIN_PRINT(encodeResult);
+    }
     return encodeResult;
 }
 #ifdef BTC_ONLY
+static char *SelectedPsbtWalletConfig(void)
+{
+    if (GetCurrentWalletIndex() == SINGLE_WALLET) {
+        return NULL;
+    }
+    MultiSigWalletItem_t *item = GetDefaultMultisigWallet();
+    return item != NULL && item->walletConfig != NULL ? item->walletConfig : "";
+}
+
 static void *GuiGetParsedPsbtStrData(void)
 {
     PtrT_CSliceFFI_ExtendedPublicKey public_keys = SRAM_MALLOC(sizeof(CSliceFFI_ExtendedPublicKey));
@@ -286,23 +303,13 @@ static void *GuiGetParsedPsbtStrData(void)
     uint8_t mfp[4] = {0};
     GetMasterFingerPrint(mfp);
 
-    char *wallet_config = NULL;
-    if (GetCurrentWalletIndex() != SINGLE_WALLET) {
-        MultiSigWalletItem_t *item = GetDefaultMultisigWallet();
-        if (item != NULL) {
-            wallet_config = SRAM_MALLOC(MAX_WALLET_CONFIG_LEN);
-            memset_s(wallet_config, MAX_WALLET_CONFIG_LEN, '\0', MAX_WALLET_CONFIG_LEN);
-            strncpy_s(wallet_config, MAX_WALLET_CONFIG_LEN, item->walletConfig, strnlen_s(item->walletConfig, MAX_WALLET_CONFIG_LEN));
-        }
-    }
-    g_parseResult = btc_parse_psbt_bytes(g_psbtBytes, g_psbtBytesLen, mfp, sizeof(mfp), public_keys, wallet_config);
+    g_parseResult = btc_parse_psbt_bytes(g_psbtBytes, g_psbtBytesLen, mfp, sizeof(mfp), public_keys, SelectedPsbtWalletConfig());
+    SRAM_FREE(public_keys);
     CHECK_CHAIN_RETURN(g_parseResult);
     GuiSetCurrentTransactionNeedSign(g_parseResult->data->overview->need_sign);
     if (IsMultiSigTx(g_parseResult->data)) {
         GuiSetCurrentTransactionType(TRANSACTION_TYPE_BTC_MULTISIG);
     }
-    SRAM_FREE(public_keys);
-    SRAM_FREE(wallet_config);
     return g_parseResult;
 }
 #else
@@ -381,21 +388,13 @@ static void *ParsePsbt(void *crypto, uint8_t *mfp, uint32_t mfpLen, PtrT_CSliceF
 {
     g_parseResult = NULL;
 #ifdef BTC_ONLY
-    char *wallet_config = NULL;
-    if (GetCurrentWalletIndex() != SINGLE_WALLET) {
-        MultiSigWalletItem_t *item = GetDefaultMultisigWallet();
-        if (item != NULL) {
-            wallet_config = SRAM_MALLOC(MAX_WALLET_CONFIG_LEN);
-            memset_s(wallet_config, MAX_WALLET_CONFIG_LEN, '\0', MAX_WALLET_CONFIG_LEN);
-            strncpy_s(wallet_config, MAX_WALLET_CONFIG_LEN, item->walletConfig, strnlen_s(item->walletConfig, MAX_WALLET_CONFIG_LEN));
-        }
-    }
-    g_parseResult = btc_parse_psbt(crypto, mfp, mfpLen, public_keys, wallet_config);
-    GuiSetCurrentTransactionNeedSign(g_parseResult->data->overview->need_sign);
-    SRAM_FREE(wallet_config);
+    g_parseResult = btc_parse_psbt(crypto, mfp, mfpLen, public_keys, SelectedPsbtWalletConfig());
 #else
     g_parseResult = btc_parse_psbt(crypto, mfp, mfpLen, public_keys, NULL);
 #endif
+    if (g_parseResult != NULL && g_parseResult->data != NULL) {
+        GuiSetCurrentTransactionNeedSign(g_parseResult->data->overview->need_sign);
+    }
     return g_parseResult;
 }
 
@@ -669,11 +668,14 @@ void *GetPsbtInputData(uint8_t *row, uint8_t *col, void *param)
     for (i = 0; i < *col; i++) {
         indata[i] = SRAM_MALLOC(sizeof(char *) * *row);
         for (j = 0; j < *row; j++) {
-            indata[i][j] = SRAM_MALLOC(BUFFER_SIZE_64);
             if (i == 0) {
+                indata[i][j] = SRAM_MALLOC(BUFFER_SIZE_64);
                 snprintf_s(indata[i][j], BUFFER_SIZE_64, "%d\n", j + 1);
             } else {
-                strcpy_s(indata[i][j], BUFFER_SIZE_64, psbt->overview->from->data[j].address);
+                const char *address = psbt->overview->from->data[j].address;
+                size_t size = strlen(address) + 1;
+                indata[i][j] = SRAM_MALLOC(size);
+                strcpy_s(indata[i][j], size, address);
             }
         }
     }
@@ -711,11 +713,14 @@ void *GetPsbtInputDetailData(uint8_t *row, uint8_t *col, void *param)
     for (i = 0; i < *col; i++) {
         indata[i] = SRAM_MALLOC(sizeof(char *) * *row);
         for (j = 0; j < *row; j++) {
-            indata[i][j] = SRAM_MALLOC(BUFFER_SIZE_64);
             if (i == 0) {
+                indata[i][j] = SRAM_MALLOC(BUFFER_SIZE_64);
                 snprintf_s(indata[i][j], BUFFER_SIZE_64, "%d\n", j + 1);
             } else {
-                strcpy_s(indata[i][j], BUFFER_SIZE_64, psbt->detail->from->data[j].has_address ? psbt->detail->from->data[j].address : "Empty");
+                const char *address = psbt->detail->from->data[j].has_address ? psbt->detail->from->data[j].address : INPUT_ADDRESS_UNAVAILABLE;
+                size_t size = strlen(address) + 1;
+                indata[i][j] = SRAM_MALLOC(size);
+                strcpy_s(indata[i][j], size, address);
             }
         }
     }
@@ -1062,20 +1067,46 @@ static lv_obj_t *CreateSighashView(lv_obj_t *parent, char *sighashType, lv_obj_t
     return CreateTransactionItemView(parent, "Sighash", displayText, lastView);
 }
 
-static lv_obj_t *CreateOverviewFromView(lv_obj_t *parent, DisplayTxOverview *overviewData, lv_obj_t *lastView)
+static lv_obj_t *CreatePsbtFromHeader(lv_obj_t *parent, const DisplayTx *tx)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, "From");
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, 16);
+    GuiSetTransactionTitleStyle(label);
+    if (tx->review == NULL || tx->detail->from->size == 0) {
+        return label;
+    }
+
+    const VecFFI_DisplayTxDetailInput *inputs = tx->detail->from;
+    unsigned pending = 0;
+    unsigned signedCount = 0;
+    for (size_t i = 0; i < inputs->size; ++i) {
+        pending += inputs->data[i].need_sign;
+        signedCount += inputs->data[i].wallet_signed;
+    }
+
+    lv_obj_t *count = lv_label_create(parent);
+    GuiSetTransactionTitleStyle(count);
+    if (pending > 0) {
+        lv_label_set_text_fmt(count, "Will sign %u of %u", pending, (unsigned)inputs->size);
+    } else if (signedCount > 0) {
+        lv_label_set_text_fmt(count, "Signed %u of %u", signedCount, (unsigned)inputs->size);
+    } else {
+        lv_label_set_text(count, "Nothing to sign");
+    }
+    lv_obj_align(count, LV_ALIGN_TOP_RIGHT, -24, 16);
+    return label;
+}
+
+static lv_obj_t *CreateOverviewFromView(lv_obj_t *parent, DisplayTx *txData, lv_obj_t *lastView)
 {
     lv_obj_t *formContainer = GuiCreateContainerWithParent(parent, 408, 0);
     GuiSetTransactionContainerStyle(formContainer);
     lv_obj_align_to(formContainer, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 16);
 
-    lv_obj_t *label = lv_label_create(formContainer);
-    lv_label_set_text(label, "From");
-    lv_obj_align(label, LV_ALIGN_DEFAULT, 24, 16);
-    GuiSetTransactionTitleStyle(label);
+    lastView = CreatePsbtFromHeader(formContainer, txData);
 
-    lastView = label;
-
-    PtrT_VecFFI_DisplayTxOverviewInput from = overviewData->from;
+    PtrT_VecFFI_DisplayTxOverviewInput from = txData->overview->from;
 
     lv_obj_t *formInnerContainer;
     int fromContainerHeight = 78;
@@ -1097,7 +1128,7 @@ static lv_obj_t *CreateOverviewFromView(lv_obj_t *parent, DisplayTxOverview *ove
         lv_obj_t *addressLabel = lv_label_create(formInnerContainer);
         lv_obj_set_width(addressLabel, 332);
         lv_label_set_long_mode(addressLabel, LV_LABEL_LONG_WRAP);
-        lv_label_set_text(addressLabel, from->data[i].address != NULL ? from->data[i].address : "Empty");
+        lv_label_set_text(addressLabel, from->data[i].address != NULL ? from->data[i].address : INPUT_ADDRESS_UNAVAILABLE);
         SetContentLableStyle(addressLabel);
 
         if (hasMultiFromAddress) {
@@ -1266,32 +1297,24 @@ static lv_obj_t *CreateDetailAmountView(lv_obj_t *parent, DisplayTxDetail *detai
     return amountContainer;
 }
 
-static lv_obj_t *CreateDetailFromView(lv_obj_t *parent, DisplayTxDetail *detailData, lv_obj_t *lastView)
+static lv_obj_t *CreateDetailFromView(lv_obj_t *parent, DisplayTx *txData, lv_obj_t *lastView)
 {
+    const lv_coord_t dividerGap = 12;
     bool showChange = true;
 #ifndef BTC_ONLY
-    enum QRCodeType urType = URTypeUnKnown;
-    if (g_isMulti) {
-        urType = g_urMultiResult->ur_type;
-    } else {
-        urType = g_urResult->ur_type;
+    if (txData->review == NULL) {
+        enum QRCodeType urType = g_isMulti ? g_urMultiResult->ur_type : g_urResult->ur_type;
+        showChange = !CHECK_UR_TYPE();
     }
-
-    showChange = !CHECK_UR_TYPE();
 #endif
 
     lv_obj_t *formContainer = GuiCreateContainerWithParent(parent, 408, 0);
     GuiSetTransactionContainerStyle(formContainer);
     lv_obj_align_to(formContainer, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 16);
 
-    lv_obj_t *label = lv_label_create(formContainer);
-    lv_label_set_text(label, "From");
-    lv_obj_align(label, LV_ALIGN_DEFAULT, 24, 16);
-    GuiSetTransactionTitleStyle(label);
+    lastView = CreatePsbtFromHeader(formContainer, txData);
 
-    lastView = label;
-
-    PtrT_VecFFI_DisplayTxDetailInput from = detailData->from;
+    PtrT_VecFFI_DisplayTxDetailInput from = txData->detail->from;
 
     lv_obj_t *formInnerContainer;
     int fromContainerHeight = 78;
@@ -1312,51 +1335,99 @@ static lv_obj_t *CreateDetailFromView(lv_obj_t *parent, DisplayTxDetail *detailD
         lv_obj_set_style_text_font(valueLabel, &openSansEnIllustrate, LV_PART_MAIN);
         lv_obj_set_style_text_color(valueLabel, lv_color_hex(0xf5870a), LV_PART_MAIN);
         lv_obj_align_to(valueLabel, orderLabel, LV_ALIGN_OUT_RIGHT_TOP, 16, 0);
-        if (from->data[i].is_mine && showChange) {
-            lv_obj_t *changeContainer = GuiCreateContainerWithParent(formInnerContainer, 87, 30);
-            lv_obj_set_style_radius(changeContainer, 16, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_bg_color(changeContainer, WHITE_COLOR, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_bg_opa(changeContainer, 30, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_t *changeLabel = lv_label_create(changeContainer);
-            // show change or receive label in the detail page view
-            if (from->data[i].is_external) {
-                lv_label_set_text(changeLabel, "Receive");
+        DisplayTxDetailInput *input = &from->data[i];
+        lv_coord_t headerHeight = lv_obj_get_height(valueLabel);
+        if (txData->review != NULL && from->size > 1) {
+            lv_obj_t *badge = lv_label_create(formInnerContainer);
+            const char *status = input->need_sign ? "Will sign"
+                                 : (input->wallet_signed ? "Signed" : "Will skip");
+            lv_label_set_text(badge, status);
+            lv_obj_set_style_text_font(badge, &openSansEnIllustrate, LV_PART_MAIN);
+            lv_obj_set_style_text_color(badge, input->need_sign ? lv_color_hex(0xf5870a) : WHITE_COLOR, LV_PART_MAIN);
+            lv_obj_set_style_text_opa(badge, input->need_sign ? LV_OPA_COVER : 163, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(badge, input->need_sign ? lv_color_hex(0xf5870a) : WHITE_COLOR, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(badge, LV_OPA_10, LV_PART_MAIN);
+            lv_obj_set_style_radius(badge, 16, LV_PART_MAIN);
+            lv_obj_set_style_pad_hor(badge, 10, LV_PART_MAIN);
+            lv_obj_set_style_pad_top(badge, 2, LV_PART_MAIN);
+            lv_obj_update_layout(badge);
+            lv_coord_t x = lv_obj_get_content_width(formInnerContainer) - lv_obj_get_width(badge);
+            lv_coord_t badgeHeight = lv_obj_get_height(badge);
+            if (lv_obj_get_x2(valueLabel) + 8 > x) {
+                lv_obj_set_pos(badge, x, headerHeight + 4);
+                headerHeight += 4 + badgeHeight;
             } else {
-                lv_label_set_text(changeLabel, "Change");
+                lv_coord_t amountY = (badgeHeight - headerHeight) / 2 + 3;
+                lv_obj_set_y(orderLabel, amountY);
+                lv_obj_set_y(valueLabel, amountY);
+                lv_obj_set_pos(badge, x, 0);
+                headerHeight = LV_MAX(amountY + headerHeight, badgeHeight);
             }
-            lv_obj_set_style_text_font(changeLabel, g_defIllustrateFont, LV_PART_MAIN);
-            lv_obj_set_style_text_color(changeLabel, WHITE_COLOR, LV_PART_MAIN);
-            lv_obj_set_style_text_opa(changeLabel, 163, LV_PART_MAIN);
-            lv_obj_align(changeLabel, LV_ALIGN_CENTER, 0, 0);
-
-            lv_obj_align_to(changeContainer, valueLabel, LV_ALIGN_OUT_RIGHT_MID, 16, 0);
         }
 
         lv_obj_t *addressLabel = lv_label_create(formInnerContainer);
         lv_obj_set_width(addressLabel, 332);
         lv_label_set_long_mode(addressLabel, LV_LABEL_LONG_WRAP);
-        lv_label_set_text(addressLabel, from->data[i].has_address ? from->data[i].address : "Empty");
+        lv_label_set_text(addressLabel, from->data[i].has_address ? from->data[i].address : INPUT_ADDRESS_UNAVAILABLE);
         SetContentLableStyle(addressLabel);
-        lv_obj_align_to(addressLabel, orderLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+        lv_obj_set_pos(addressLabel, 0, headerHeight + 4);
         lv_obj_update_layout(addressLabel);
 
-        lv_obj_t *pathLabel = lv_label_create(formInnerContainer);
-        lv_obj_set_width(pathLabel, 332);
-        lv_label_set_long_mode(pathLabel, LV_LABEL_LONG_WRAP);
-        lv_label_set_text(pathLabel, from->data[i].path == NULL ? "" : from->data[i].path);
-        GuiSetTransactionTitleStyle(pathLabel);
-        lv_obj_align_to(pathLabel, addressLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
-        lv_obj_update_layout(pathLabel);
+        lv_obj_t *inputRefAnchor = addressLabel;
+        const char *path = from->data[i].path;
+        if (path != NULL && path[0] != '\0') {
+            lv_obj_t *pathLabel = lv_label_create(formInnerContainer);
+            lv_obj_set_width(pathLabel, 332);
+            lv_label_set_long_mode(pathLabel, LV_LABEL_LONG_WRAP);
+            if (input->is_mine && showChange) {
+                lv_label_set_text_fmt(pathLabel, "%s · %s", input->is_external ? "Receive" : "Change", path);
+            } else {
+                lv_label_set_text(pathLabel, path);
+            }
+            GuiSetTransactionTitleStyle(pathLabel);
+            lv_obj_align_to(pathLabel, addressLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+            lv_obj_update_layout(pathLabel);
+            inputRefAnchor = pathLabel;
+        }
 
-        lv_obj_t *inputRefLabel = CreateInputRefView(formInnerContainer, pathLabel, &from->data[i]);
-        int pathLabelBottom = lv_obj_get_y2(inputRefLabel);
+        const char *signingNote = NULL;
+        if (txData->review != NULL) {
+            if (!input->is_mine && !input->need_sign) {
+                signingNote = "This input doesn't belong to the current wallet.";
+            } else if (input->need_sign && input->has_required_signatures) {
+                signingNote = "Enough signatures collected. This wallet will also sign.";
+            }
+        }
+        if (signingNote != NULL) {
+            lv_obj_t *reason = lv_label_create(formInnerContainer);
+            lv_obj_set_style_text_font(reason, &openSansEnIllustrate, LV_PART_MAIN);
+            lv_obj_set_style_text_color(reason, lv_color_hex(0xbdbbc0), LV_PART_MAIN);
+            lv_obj_set_width(reason, 360);
+            lv_label_set_long_mode(reason, LV_LABEL_LONG_WRAP);
+            lv_label_set_text(reason, signingNote);
+            lv_obj_align_to(reason, inputRefAnchor, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+            inputRefAnchor = reason;
+        }
 
-        lv_obj_set_height(formInnerContainer, pathLabelBottom);
+        lv_obj_t *inputRefLabel = CreateInputRefView(formInnerContainer, inputRefAnchor, &from->data[i]);
+        int inputHeight = lv_obj_get_y2(inputRefLabel);
+        lv_obj_set_height(formInnerContainer, inputHeight);
 
-        lv_obj_align_to(formInnerContainer, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
+        lv_coord_t rowGap = i == 0 ? 8 : dividerGap;
+        lv_obj_align_to(formInnerContainer, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, rowGap);
 
-        fromContainerHeight += (pathLabelBottom + 8);
+        fromContainerHeight += inputHeight + rowGap;
         lastView = formInnerContainer;
+        if (i + 1 < from->size) {
+            lv_obj_t *divider = lv_obj_create(formContainer);
+            lv_obj_remove_style_all(divider);
+            lv_obj_set_size(divider, 360, 1);
+            lv_obj_set_style_bg_color(divider, WHITE_COLOR, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(divider, LV_OPA_10, LV_PART_MAIN);
+            lv_obj_align_to(divider, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, dividerGap);
+            lastView = divider;
+            fromContainerHeight += dividerGap + 1;
+        }
     }
 
     lv_obj_set_height(formContainer, fromContainerHeight);
@@ -1474,7 +1545,7 @@ void GuiBtcTxOverview(lv_obj_t *parent, void *totalData)
     }
     lastView = CreateOverviewAmountView(parent, overviewData, lastView);
     lastView = CreateNetworkView(parent, overviewData->network, lastView);
-    lastView = CreateOverviewFromView(parent, overviewData, lastView);
+    lastView = CreateOverviewFromView(parent, txData, lastView);
     CreateOverviewToView(parent, overviewData, lastView);
 }
 
@@ -1495,7 +1566,7 @@ void GuiBtcTxDetail(lv_obj_t *parent, void *totalData)
     lastView = CreateNetworkView(parent, detailData->network, lastView);
     lastView = CreateSighashView(parent, txData->overview->sighash_type, lastView);
     lastView = CreateDetailAmountView(parent, detailData, lastView);
-    lastView = CreateDetailFromView(parent, detailData, lastView);
+    lastView = CreateDetailFromView(parent, txData, lastView);
     CreateDetailToView(parent, detailData, lastView);
 }
 

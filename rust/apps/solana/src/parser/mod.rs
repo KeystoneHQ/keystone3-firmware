@@ -78,7 +78,7 @@ impl ParsedSolanaTx {
         }
         let additional_overviews = Self::build_additional_overviews(&display_type, &raw_details)?;
         let unknown_programs = Self::collect_additional_unknown_programs(&raw_details);
-        let parsed_detail = Self::compact_byte_arrays(&message.to_message_json()?);
+        let parsed_detail = app_utils::compact_byte_arrays(&message.to_message_json()?);
         let overview_order = Self::build_overview_order(&display_type, &raw_details);
         Ok(Self {
             display_type,
@@ -91,54 +91,6 @@ impl ParsedSolanaTx {
             network: "Solana / Cluster not encoded".to_string(),
         })
     }
-    fn compact_byte_arrays(json: &str) -> String {
-        let bytes = json.as_bytes();
-        let mut output = String::with_capacity(json.len());
-        let (mut cursor, mut copied, mut quoted, mut escaped) = (0, 0, false, false);
-        while cursor < bytes.len() {
-            let byte = bytes[cursor];
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = false;
-                }
-            } else if byte == b'"' {
-                quoted = true;
-            } else if byte == b'[' {
-                let mut end = cursor + 1;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_whitespace()
-                        || bytes[end].is_ascii_digit()
-                        || bytes[end] == b',')
-                {
-                    end += 1;
-                }
-                if end < bytes.len() && bytes[end] == b']' {
-                    if let Ok(values) = serde_json::from_str::<Vec<u8>>(&json[cursor..=end]) {
-                        output.push_str(&json[copied..cursor]);
-                        output.push('[');
-                        for (index, value) in values.iter().enumerate() {
-                            if index > 0 {
-                                output.push_str(", ");
-                            }
-                            output.push_str(&value.to_string());
-                        }
-                        output.push(']');
-                        cursor = end + 1;
-                        copied = cursor;
-                        continue;
-                    }
-                }
-            }
-            cursor += 1;
-        }
-        output.push_str(&json[copied..]);
-        output
-    }
-
     fn build_overview_order(
         display_type: &SolanaTxDisplayType,
         details: &[SolanaDetail],
@@ -697,6 +649,11 @@ impl ParsedSolanaTx {
                     if item.to_in_lookup_table {
                         item.to_lookup_table_reference = value.to.clone();
                     }
+                }
+                ProgramDetail::TokenWithdrawExcessLamports(value) => {
+                    item.source = value.source_account.clone();
+                    item.destination = value.recipient.clone();
+                    item.authority = value.authority.clone();
                 }
                 ProgramDetail::TokenTransfer(value) => {
                     item.amount = format!("{} raw units", value.amount);
@@ -1516,26 +1473,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn compact_byte_arrays_preserves_json_and_strings() {
-        let original = json!({
-            "transaction_message": [1, 0, 255, 42],
-            "nested": [{"bytes": [2, 3]}],
-            "memo": "Keep [1, 2] and escaped \"quotes\" / 中文 unchanged",
-            "not_bytes": [256, -1, 1.5],
-            "empty": []
-        });
-        let pretty = serde_json::to_string_pretty(&original).unwrap();
-        let compact = ParsedSolanaTx::compact_byte_arrays(&pretty);
-        assert!(compact.contains("[1, 0, 255, 42]"));
-        assert!(compact.contains("[2, 3]"));
-        assert!(compact.contains("\"nested\": [\n"));
-        assert!(compact.contains("\"not_bytes\": [\n"));
-        assert_eq!(serde_json::from_str::<Value>(&compact).unwrap(), original);
-        assert_eq!(ParsedSolanaTx::compact_byte_arrays(&compact), compact);
-        assert!(compact.len() < pretty.len());
     }
 
     #[test]
@@ -2763,6 +2700,62 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_transaction_12_1() {
+        // Stake: DelegateStake without sysvars https://solscan.io/tx/537H6TqYQjUa3o4Sa2YAWsAeb9eZXKfiw7FqBh1sFRT5wH6fPSoh7HfhnWbCYThhGG7PdhXA1queZJ41dpUx5trC
+        let data = "010002040e7d1ec6c83ebdc51a5aa3c5d862433fd12243f1b1d9767d7d1e6f9a2a49bfe84f7ced1d9b0bf1657b5ba28ae4fec81ce8dbcfe17eb9a14aac501469bb60beee06a1d8179137542a983437bdfe2a7ab2557f535c8a78722b68a49dc000000000686f2e8ac6f3f95673139750fa1dae73782d6e0860d2ce30bc3bcb9f1a1ddeaeea2c3597e43b2ea6b6a76180d2ef38c30b3e836e292b0f26a4ae9e05f8b59b5f0102030103000402000000";
+        let transaction = Vec::from_hex(data).unwrap();
+        let parsed = ParsedSolanaTx::build(&transaction).unwrap();
+        crate::message_json::tests::assert_json_roundtrip(&transaction, &parsed.detail);
+        match parsed.overview {
+            SolanaOverview::General(overview) => {
+                let overview = overview.first().unwrap();
+                assert_eq!("Stake", overview.program);
+                assert_eq!("DelegateStake", overview.method);
+            }
+            _ => panic!("expected the general overview"),
+        };
+        let parsed_detail: Value =
+            serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
+                .unwrap();
+        let expected_detail = json!([{
+            "program": "Stake",
+            "method": "DelegateStake",
+            "stake_account": "6MHhDzUDUZazbf3jPYieiGQXLhiBeDEQ1ifEgGRyE7QR",
+            "vote_account": "82fjMo3HGJMpsG1pZPZjqtmcMvoH7oyuqmP4UNdbqqvD",
+            "sysvar_clock": "",
+            "sysvar_stake_history": "",
+            "config_account": "",
+            "stake_authority_pubkey": "yZN9wSWXABHYEWR1fwALjPvWeVbzNCjX1dizJitAAtX"
+        }]);
+        assert_eq!(expected_detail, parsed_detail);
+    }
+
+    #[test]
+    fn standalone_withdrawal_shows_recipient_and_authority_separately() {
+        use crate::solana_lib::spl::token::instruction::TokenInstruction;
+
+        let withdrawal = crate::resolvers::token::resolve(
+            TokenInstruction::WithdrawExcessLamports,
+            vec!["source".into(), "recipient".into(), "authority".into()],
+        )
+        .unwrap();
+        let details = [withdrawal];
+        let display_type = ParsedSolanaTx::detect_display_type(&details);
+        let SolanaOverview::General(cards) =
+            ParsedSolanaTx::build_overview(&display_type, &details).unwrap()
+        else {
+            panic!("expected a withdrawal card");
+        };
+        let [card] = cards.as_slice() else {
+            panic!("expected one instruction");
+        };
+        assert_eq!(card.source, "source");
+        assert_eq!(card.destination, "recipient");
+        assert_eq!(card.authority, "authority");
+        assert!(card.amount.is_empty());
+    }
+
+    #[test]
     fn test_parse_transaction_13() {
         // ComputeBudget + Unknown + Token.WithdrawExcessLamports + System.Transfer
         // https://solscan.io/tx/3FYRujLD87PhT98yU7H7r4GYKhEutK33PswevktPYYKhsohVsSpgHj4n4iHehtiMoWrc8Vkh1t3Jd1SNYdotLBdF
@@ -2783,8 +2776,27 @@ mod tests {
                 );
                 assert_eq!("SOL Transfer".to_string(), overview.main_action);
             }
-            _ => println!("program overview parse error!"),
+            _ => panic!("expected the system transfer as the primary overview"),
         };
+        let withdrawal = parsed
+            .additional_overviews
+            .iter()
+            .find(|item| item.method == "WithdrawExcessLamports")
+            .expect("expected a separate withdrawal card");
+        assert_eq!(withdrawal.instruction_index, 4);
+        assert_eq!(
+            withdrawal.source,
+            "9EjMjosWXAmHRHUkofkWQT2wsoEeq8MANp89yN48XoGS"
+        );
+        assert_eq!(
+            withdrawal.destination,
+            "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe"
+        );
+        assert_eq!(
+            withdrawal.authority,
+            "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe"
+        );
+        assert!(withdrawal.amount.is_empty());
         let parsed_detail: Value =
             serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
                 .unwrap();
@@ -2818,6 +2830,52 @@ mod tests {
                 "value": "0.000021516 SOL",
                 "from": "F7m2zrW5i6ccYLFzPF324Qj3iVVmr9UV4DWoV2jvYmXe",
                 "to": "gasRUwwGJ7cVCnL675tT51mHUVCQxbVdMX7PL326hPT"
+            }
+        ]);
+        assert_eq!(expected_detail, parsed_detail);
+    }
+
+    #[test]
+    fn test_parse_transaction_14() {
+        // ComputeBudget with an extra account + System.CreateAccount + System.InitializeNonceAccount
+        // https://solscan.io/tx/5oxpHVyrQYT1GgXptB995yWBW3t42ePRzd7N6KSwtFjq1uyTrVSjV42TyjjYTDsavY2JERq9rFjqD8xCqMrJYh9J
+        let data = "8002000507e36ebe7143854588a79c858612e25bf2cb155895a6c080c418b08a39f71c06cd71a4f0fd517c6667b38b0919d5f9adaedc447c97e1b14cdd2969c22e366424aa0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000000af1c3432188ca3a635135a13a18951acebd29e6ac2daea60bf25c875c400bf3000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea940000006a7d517192c5c51218cc94c3d4af17f58daee089ba1fd44e3dbd98a00000000d1e76829fcfe78dd2983f6ad454279352e76bb0bcbd7a31dbf48ee40ce48e18603020103050250c30000040200013400000000302c0800000000005000000000000000000000000000000000000000000000000000000000000000000000000000000004030105062406000000e36ebe7143854588a79c858612e25bf2cb155895a6c080c418b08a39f71c06cd00";
+        let transaction = Vec::from_hex(data).unwrap();
+        let parsed = ParsedSolanaTx::build(&transaction).unwrap();
+        crate::message_json::tests::assert_json_roundtrip(&transaction, &parsed.detail);
+        match parsed.overview {
+            SolanaOverview::General(overview) => {
+                let overview = overview.first().unwrap();
+                assert_eq!("ComputeBudget", overview.program);
+                assert_eq!("SetComputeUnitLimit", overview.method);
+            }
+            _ => panic!("expected the general overview"),
+        };
+        let parsed_detail: Value =
+            serde_json::from_str(&semantic_detail_json(&transaction, &parsed.display_type))
+                .unwrap();
+        let expected_detail = json!([
+            {
+                "program": "ComputeBudget",
+                "method": "SetComputeUnitLimit",
+                "compute_unit_limit": "50000"
+            },
+            {
+                "program": "System",
+                "method": "CreateAccount",
+                "funding_account": "GJoVQvy3y911G8zWX27T2m292EiieMVD8cHpr8xYiTPr",
+                "new_account": "8ecwoQ2ELnzZg5nEfjfP76yB5M22UTCftGhAdrs5ZxUH",
+                "amount": "535600",
+                "space": "80",
+                "owner": "11111111111111111111111111111111"
+            },
+            {
+                "program": "System",
+                "method": "InitializeNonceAccount",
+                "nonce_account": "8ecwoQ2ELnzZg5nEfjfP76yB5M22UTCftGhAdrs5ZxUH",
+                "sysvar_recent_blockhashes": "SysvarRecentB1ockHashes11111111111111111111",
+                "sysvar_rent": "SysvarRent111111111111111111111111111111111",
+                "nonce_authority_pubkey": "GJoVQvy3y911G8zWX27T2m292EiieMVD8cHpr8xYiTPr"
             }
         ]);
         assert_eq!(expected_detail, parsed_detail);

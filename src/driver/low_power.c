@@ -59,6 +59,7 @@ void LowPowerTest(int argc, char *argv[])
 
 static void FpLowerPowerHandle(void *argument)
 {
+    LcdBacklightOff();
     uint32_t wakeUpCount = EnterLowPower();
     RecoverFromLowPower();
     ClearLockScreenTime();
@@ -66,14 +67,14 @@ static void FpLowerPowerHandle(void *argument)
     printf("wakeUpCount=%d\r\n", (int)wakeUpCount);
 }
 
-void LowerPowerTimerStart(void)
+bool LowerPowerTimerStart(void)
 {
     static osTimerId_t lowPowerTimer = NULL;
     if (lowPowerTimer == NULL) {
         lowPowerTimer = osTimerNew(FpLowerPowerHandle, osTimerOnce, NULL, NULL);
     }
 
-    osTimerStart(lowPowerTimer, 10);
+    return lowPowerTimer != NULL && osTimerStart(lowPowerTimer, 10) == osOK;
 }
 
 /// @brief Enter low power.

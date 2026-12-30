@@ -142,6 +142,9 @@ int32_t StorageGetDataSize(uint32_t addr, uint8_t *buffer, uint32_t size)
         lv_fs_close(&fd);
         return -1;
     }
+    if (addr == SPI_FLASH_ADDR_NORMAL_PARAM && readBytes > 0 && tmpBuff[readBytes - 1] == '\0') {
+        readBytes--;
+    }
     *(uint32_t *)buffer = readBytes;
     lv_fs_close(&fd);
 

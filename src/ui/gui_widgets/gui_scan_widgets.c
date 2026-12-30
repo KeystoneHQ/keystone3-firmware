@@ -183,16 +183,6 @@ void GuiScanResult(bool result, void *param)
 #endif
             return;
         }
-#ifdef WEB3_VERSION
-        if (g_qrcodeViewType == EthBatchTx) {
-            printf("g_qrcodeViewType == EthBatchTx\n");
-            if (!GuiCheckIfTopView(&g_homeView)) {
-                GuiCloseCurrentWorkingView();
-            }
-            GuiFrameOpenView(&g_ethBatchTxView);
-            return;
-        }
-#endif
         uint8_t accountNum = 0;
         GetExistAccountNum(&accountNum);
         if (accountNum <= 0) {
@@ -211,7 +201,9 @@ void GuiScanResult(bool result, void *param)
         GuiModelCheckTransaction(g_qrcodeViewType);
     } else {
         UrViewType_t *urViewType = (UrViewType_t *)param;
-        if (urViewType->viewType == InvalidMessage) {
+        if (urViewType->viewType == NotSupportURTypeError) {
+            g_scanErrorHintBox = GuiCreateRustErrorWindow(NotSupportURTypeError, NULL, &g_scanErrorHintBox, GuiScanResumeAfterError);
+        } else if (urViewType->viewType == InvalidMessage) {
             ThrowError(ERR_SIGN_MESSAGE_INVALID_CHARACTERS);
         } else {
             ThrowError(ERR_INVALID_QRCODE);
@@ -260,6 +252,11 @@ void GuiTransactionCheckFailed(PtrT_TransactionCheckResult result)
     case BitcoinWalletTypeError:
     case MasterFingerprintMismatch:
     case UnsupportedTransaction:
+#ifdef CYPHERPUNK_VERSION
+    case ZcashUnsupportedMnemonic:
+    case ZcashBonsaiInsufficientEntropy:
+    case ZcashBonsaiPassphraseKeyRequest:
+#endif
         GuiCreateRustErrorWindow(result->error_code, result->error_message, NULL, GuiScanResumeAfterError);
         break;
     default:
@@ -326,7 +323,9 @@ static void GuiSetScanCorner(void)
 
 static void ThrowError(int32_t errorCode)
 {
-    GuiSetScanCorner();
+    if (g_pageWidget != NULL) {
+        GuiSetScanCorner();
+    }
     g_scanErrorHintBox = GuiCreateErrorCodeWindow(errorCode, &g_scanErrorHintBox, GuiScanResumeAfterError);
 }
 
@@ -339,6 +338,8 @@ static void GuiScanStart()
 static void GuiScanResumeAfterError()
 {
 #ifndef COMPILE_SIMULATOR
-    GuiScanStart();
+    if (GuiCheckIfTopView(&g_scanView)) {
+        GuiScanStart();
+    }
 #endif
 }

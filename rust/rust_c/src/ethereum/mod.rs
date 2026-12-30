@@ -102,11 +102,21 @@ pub unsafe extern "C" fn eth_check(
             return TransactionCheckResult::from(e).c_ptr();
         }
     };
-    if ur_mfp == mfp {
-        TransactionCheckResult::new().c_ptr()
-    } else {
-        TransactionCheckResult::from(RustCError::MasterFingerprintMismatch).c_ptr()
+    if ur_mfp != mfp {
+        return TransactionCheckResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
     }
+    if matches!(
+        TransactionType::from(eth_sign_request.get_data_type()),
+        TransactionType::TypedData
+    ) {
+        let input = eth_sign_request.get_sign_data();
+        if let Err(e) = validate_eip712_json_in_sandbox(&input)
+            .and_then(|_| app_ethereum::validate_typed_data_message(&input))
+        {
+            return TransactionCheckResult::from(e).c_ptr();
+        }
+    }
+    TransactionCheckResult::new().c_ptr()
 }
 
 #[no_mangle]

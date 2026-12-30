@@ -110,6 +110,12 @@ void GuiConnectWalletSetQrdata(WALLET_LIST_INDEX_ENUM index);
 void GuiConnectWalletHandleURGenerate(char *data, uint16_t len);
 void GuiConnectWalletHandleURUpdate(char *data, uint16_t len);
 uint8_t GuiConnectWalletGetWalletIndex(void);
+#ifdef CYPHERPUNK_VERSION
+void GuiConnectWalletPasswordErrorCount(void *param);
+void GuiConnectWalletZcashTestnetDeriving(void);
+void GuiConnectWalletZcashTestnetResult(int32_t ret);
+void GuiConnectWalletHandleURGenerateFail(void *param, uint16_t len);
+#endif
 #ifdef WEB3_VERSION
 typedef enum {
     BTC,

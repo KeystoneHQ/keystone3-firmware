@@ -45,5 +45,6 @@ void GuiSetErrorLabel(KeyboardWidget_t *keyboardWidget, char *errorMessage);
 void GuiShowErrorLabel(KeyboardWidget_t *keyboardWidget);
 void GuiHideErrorLabel(KeyboardWidget_t *keyboardWidget);
 void GuiShowErrorNumber(KeyboardWidget_t *keyboardWidget, PasswordVerifyResult_t *passwordVerifyResult);
+void GuiHintBoxToLockSreen(void);
 
 #endif

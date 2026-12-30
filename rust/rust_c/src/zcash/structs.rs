@@ -15,6 +15,8 @@ use app_zcash::pczt::structs::{
 #[cfg(feature = "cypherpunk")]
 use app_zcash::CheckedBatchPcztSignability;
 use cstr_core;
+#[cfg(feature = "cypherpunk")]
+use zcash_vendor::zcash_protocol::consensus::Network;
 
 #[repr(C)]
 pub struct DisplayPczt {
@@ -28,6 +30,8 @@ pub struct DisplayPczt {
     pub bonsai_network: PtrString,
     /// Set, in place of a payment, for a Bonsai key request.
     pub bonsai_keys: PtrString,
+    /// The transaction is for Testnet. Set by the cypherpunk parse FFIs.
+    pub testnet: bool,
 }
 
 impl From<&ParsedPczt> for DisplayPczt {
@@ -50,6 +54,7 @@ impl From<&ParsedPczt> for DisplayPczt {
             has_sapling: pczt.get_has_sapling(),
             bonsai_network: null_mut(),
             bonsai_keys: null_mut(),
+            testnet: false,
         }
     }
 }
@@ -294,6 +299,10 @@ pub struct ZcashCheckedPczt {
     /// C never dereferences this.
     #[cfg(feature = "cypherpunk")]
     pub display: Ptr<BatchDisplayCache>,
+    /// The check ran on Testnet instead of Mainnet. Display and signing use
+    /// the same network.
+    #[cfg(feature = "cypherpunk")]
+    pub testnet: bool,
 }
 
 impl ZcashCheckedPczt {
@@ -304,6 +313,25 @@ impl ZcashCheckedPczt {
             data: VecFFI::from(data).c_ptr(),
             #[cfg(feature = "cypherpunk")]
             display: null_mut(),
+            #[cfg(feature = "cypherpunk")]
+            testnet: false,
+        }
+    }
+
+    /// Records the network the check ran on.
+    #[cfg(feature = "cypherpunk")]
+    pub fn with_network(mut self, network: Network) -> Self {
+        self.testnet = matches!(network, Network::TestNetwork);
+        self
+    }
+
+    /// Returns the network the check ran on.
+    #[cfg(feature = "cypherpunk")]
+    pub fn network(&self) -> Network {
+        if self.testnet {
+            Network::TestNetwork
+        } else {
+            Network::MainNetwork
         }
     }
 

@@ -1979,7 +1979,7 @@ static bool IsZcashBonsaiSupportedForCurrentMnemonic(void)
 /// copy that is saved.
 static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen)
 {
-    SimpleResponse_c_char *response = derive_zcash_bonsai_vault_key(seed, seedLen);
+    SimpleResponse_c_char *response = derive_zcash_bonsai_vault_key(seed, seedLen, false);
     if (response == NULL) {
         return ERR_GENERAL_FAIL;
     }

@@ -185,14 +185,17 @@ PtrT_TransactionCheckResult GuiGetZcashBatchCheckResult(void)
 
     GetExistAccountNum(&accountNum);
     if (accountNum <= 0) {
-        return check_zcash_batch_tx_cypherpunk(data, ufvk, sfp, zcashAccountIndex, true, &g_checkedBatch);
+        return check_zcash_batch_tx_cypherpunk(data, ufvk, NULL, sfp, zcashAccountIndex, true, &g_checkedBatch);
     }
 
+    char testnetUfvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashSFP(GetCurrentAccountIndex(), sfp);
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
+    bool testnetOn = GetZcashTestnetUFVK(GetCurrentAccountIndex(), testnetUfvk) == SUCCESS_CODE;
     return check_zcash_batch_tx_cypherpunk(
                data,
                ufvk,
+               testnetOn ? testnetUfvk : NULL,
                sfp,
                zcashAccountIndex,
                !IsZcashSupportedForCurrentMnemonic(),

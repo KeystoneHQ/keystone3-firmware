@@ -1,5 +1,5 @@
 use super::review::InputOwnership;
-use super::signatures::InputSignatures;
+use super::signatures::{InputSignatures, SignatureScheme};
 use crate::errors::{BitcoinError, Result};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -8,6 +8,7 @@ use bitcoin::script::Instruction;
 use itertools::Itertools;
 
 use crate::addresses::address::Address;
+use crate::addresses::cashaddr::CashAddrCodec;
 use crate::network::{self, CustomNewNetwork};
 use crate::transactions::parsed_tx::{
     add_amount, ParseContext, ParsedInput, ParsedOutput, TxParser,
@@ -27,7 +28,7 @@ use bitcoin::taproot::TapLeafHash;
 use bitcoin::transaction::{predict_weight, InputWeightPrediction};
 use bitcoin::{secp256k1, NetworkKind};
 use bitcoin::{Network, PrivateKey};
-use bitcoin::{PublicKey, ScriptBuf, TxOut};
+use bitcoin::{PublicKey, Script, ScriptBuf, TxOut};
 
 pub struct WrappedPsbt {
     pub(crate) psbt: Psbt,
@@ -81,9 +82,10 @@ impl WrappedPsbt {
         &self,
         input: &Input,
         index: usize,
+        scheme: SignatureScheme,
     ) -> Option<InputWeightPrediction> {
         let prevout = self.get_input_prevout(input, index).ok()?;
-        let script = &prevout.script_pubkey;
+        let (_, script) = scheme.split_output(prevout).ok()?;
         if script.is_p2pkh() {
             Some(InputWeightPrediction::P2PKH_COMPRESSED_MAX)
         } else if script.is_p2wpkh() {
@@ -109,13 +111,13 @@ impl WrappedPsbt {
         }
     }
 
-    pub(crate) fn estimated_signed_vbytes(&self) -> Option<u64> {
+    pub(crate) fn estimated_signed_vbytes(&self, scheme: SignatureScheme) -> Option<u64> {
         if self
             .psbt
             .inputs
             .iter()
             .enumerate()
-            .any(|(index, input)| self.input_weight_prediction(input, index).is_none())
+            .any(|(index, input)| self.input_weight_prediction(input, index, scheme).is_none())
         {
             return None;
         }
@@ -125,7 +127,9 @@ impl WrappedPsbt {
                     .inputs
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, input)| self.input_weight_prediction(input, index)),
+                    .filter_map(|(index, input)| {
+                        self.input_weight_prediction(input, index, scheme)
+                    }),
                 self.psbt
                     .unsigned_tx
                     .output
@@ -174,7 +178,8 @@ impl WrappedPsbt {
     ) -> Result<ParsedInput> {
         let prevout = self.get_input_prevout(input, index)?;
         let value = prevout.value.to_sat();
-        let address = Address::from_script(&prevout.script_pubkey, network.clone())
+        let (token, script) = signatures.scheme.split_output(prevout)?;
+        let address = Address::from_script(script, network.clone())
             .ok()
             .map(|address| address.to_string());
         let unsigned_tx = &self.psbt.unsigned_tx;
@@ -196,7 +201,7 @@ impl WrappedPsbt {
         } else {
             verified_ecdsa
                 && self
-                    .ecdsa_wallet_origins(context, index)
+                    .ecdsa_wallet_origins(context, index, signatures.scheme)
                     .is_ok_and(|origins| {
                         origins
                             .iter()
@@ -217,6 +222,7 @@ impl WrappedPsbt {
             address,
             amount: Self::format_amount(value, network),
             value,
+            token: token.map(|token| token.to_string()),
             input_txid: tx_in.previous_output.txid.to_string(),
             input_vout: tx_in.previous_output.vout,
             path: path.clone().map(|v| v.0),
@@ -908,17 +914,27 @@ impl WrappedPsbt {
         index: usize,
         context: &ParseContext,
         network: &network::Network,
+        scheme: SignatureScheme,
     ) -> Result<ParsedOutput> {
         let unsigned_tx = &self.psbt.unsigned_tx;
         let tx_out = unsigned_tx
             .output
             .get(index)
             .ok_or(BitcoinError::InvalidOutput)?;
-        let path = self.parse_my_output(&output.bip32_derivation, tx_out, context)?;
+        let (token, script) = scheme.split_output(tx_out)?;
+        let path = self.parse_my_output(&output.bip32_derivation, script, context)?;
+        // A wallet sends tokens only to a token-aware address, so that is the
+        // form in which the user has the address of the recipient.
+        let address = if token.is_some() {
+            CashAddrCodec::encode_token_aware(&Address::from_script(script, network.clone())?)?
+        } else {
+            self.calculate_address_for_output(tx_out, network)?
+        };
         Ok(ParsedOutput {
-            address: self.calculate_address_for_output(tx_out, network)?,
+            address,
             amount: Self::format_amount(tx_out.value.to_sat(), network),
             value: tx_out.value.to_sat(),
+            token: token.map(|token| token.to_string()),
             path: path.clone().map(|v| v.0),
             is_mine: path.is_some(),
             is_external: path.clone().is_some_and(|v| v.1),
@@ -955,7 +971,7 @@ impl WrappedPsbt {
     pub fn parse_my_output(
         &self,
         bip32_derivation: &BTreeMap<secp256k1::PublicKey, KeySource>,
-        tx_out: &TxOut,
+        script: &Script,
         context: &ParseContext,
     ) -> Result<Option<(String, bool)>> {
         if let Some(config) = &context.multisig_wallet_config {
@@ -1035,7 +1051,7 @@ impl WrappedPsbt {
                     MultiSigFormat::P2wsh => ScriptBuf::new_p2wsh(&p2ms.wscript_hash()),
                 };
 
-                if expected_script != tx_out.script_pubkey {
+                if expected_script != *script {
                     return Ok(None);
                 } else {
                     return Ok(Some((
@@ -1093,7 +1109,7 @@ impl WrappedPsbt {
                             _ => return Ok(None),
                         };
 
-                        if expected_script != tx_out.script_pubkey {
+                        if expected_script != *script {
                             return Ok(None);
                         }
 
@@ -2350,7 +2366,7 @@ mod tests {
             standard_input.witness_utxo.as_mut().unwrap().script_pubkey =
                 ScriptBuf::from_hex(script).unwrap();
             assert!(wrapper
-                .input_weight_prediction(&standard_input, 0)
+                .input_weight_prediction(&standard_input, 0, SignatureScheme::Bitcoin)
                 .is_some());
         }
 

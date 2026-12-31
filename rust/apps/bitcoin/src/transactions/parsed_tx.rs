@@ -18,6 +18,8 @@ pub struct ParsedInput {
     pub address: Option<String>,
     pub amount: String,
     pub value: u64,
+    /// The CashTokens of this coin in words, only on Bitcoin Cash.
+    pub token: Option<String>,
     pub input_txid: String,
     pub input_vout: u32,
     pub path: Option<String>,
@@ -35,6 +37,8 @@ pub struct ParsedOutput {
     pub address: String,
     pub amount: String,
     pub value: u64,
+    /// The CashTokens of this output in words, only on Bitcoin Cash.
+    pub token: Option<String>,
     pub path: Option<String>,
     pub is_external: bool,
     pub is_mine: bool,
@@ -43,6 +47,7 @@ pub struct ParsedOutput {
 #[derive(Debug, Clone, Eq, PartialEq, PartialOrd)]
 pub struct OverviewTo {
     pub address: String,
+    pub token: Option<String>,
     pub is_mine: bool,
     pub is_external: bool,
 }
@@ -261,12 +266,14 @@ pub trait TxParser {
             .iter()
             .map(|v| OverviewTo {
                 address: v.address.clone(),
+                token: v.token.clone(),
                 is_mine: v.is_mine,
                 is_external: v.is_external,
             })
             .collect::<Vec<OverviewTo>>();
         overview_to.sort();
-        overview_to.dedup();
+        // Two equal rows with a token are two amounts and not one.
+        overview_to.dedup_by(|a, b| a == b && a.token.is_none());
         let overview = OverviewTx {
             has_witness_only_inputs,
             sighash_type: Self::get_tx_sighash_type(&inputs),
@@ -327,6 +334,7 @@ mod tests {
             address: None,
             amount: "0 BTC".to_string(),
             value: 0,
+            token: None,
             input_txid: String::new(),
             input_vout: 0,
             path: None,
@@ -352,6 +360,7 @@ mod tests {
             address: String::new(),
             amount: "0 BTC".to_string(),
             value,
+            token: None,
             path: None,
             is_external: true,
             is_mine: false,

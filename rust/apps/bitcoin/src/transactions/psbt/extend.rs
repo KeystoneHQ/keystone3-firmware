@@ -394,6 +394,14 @@ mod tests {
                 ),
                 ScriptBuf::from_bytes(witness_script_hash.clone()),
                 ScriptBuf::from_bytes(taproot.clone()),
+                // On Bitcoin Cash this is a token in front of a P2PKH script.
+                ScriptBuf::from_bytes(
+                    hex::decode(format!(
+                        "ef{}100176a91476a04053bda0a88bda5177b86a15c3b29f55987388ac",
+                        "bb".repeat(32)
+                    ))
+                    .unwrap(),
+                ),
             ] {
                 for index in 0..fixture(coin).unsigned_tx.output.len() {
                     let mut p = fixture(coin);
@@ -406,6 +414,7 @@ mod tests {
                         script.to_string()
                     };
                     assert_eq!(display.detail.to[index].address, expected);
+                    assert_eq!(display.detail.to[index].token, None);
                     assert!(!display.detail.to[index].is_mine);
                     assert!(display
                         .overview

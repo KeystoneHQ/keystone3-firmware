@@ -1,4 +1,9 @@
-use super::{bch, review::check_taproot, wrapped_psbt::WrappedPsbt};
+use super::{
+    bch,
+    cashtokens::{split, Token},
+    review::check_taproot,
+    wrapped_psbt::WrappedPsbt,
+};
 use crate::errors::{BitcoinError, Result};
 use alloc::vec::Vec;
 use bitcoin::psbt::Input;
@@ -121,9 +126,19 @@ pub(crate) enum SignatureScheme {
     BitcoinCash,
 }
 
+impl SignatureScheme {
+    /// The locking script of an output and, on Bitcoin Cash, the token in front of it.
+    pub(super) fn split_output(self, output: &TxOut) -> Result<(Option<Token<'_>>, &Script)> {
+        match self {
+            Self::Bitcoin => Ok((None, &output.script_pubkey)),
+            Self::BitcoinCash => split(&output.script_pubkey),
+        }
+    }
+}
+
 pub(crate) struct InputSignatures<'a> {
     wrapper: &'a WrappedPsbt,
-    scheme: SignatureScheme,
+    pub(super) scheme: SignatureScheme,
     cache: SighashCache<&'a Transaction>,
     prevouts: Option<Vec<&'a TxOut>>,
     secp: Option<Secp256k1<VerifyOnly>>,
@@ -171,20 +186,14 @@ impl<'a> InputSignatures<'a> {
         }
         let output = self.wrapper.get_input_prevout(input, index)?;
         let secp = self.secp.get_or_insert_with(Secp256k1::verification_only);
-        if self.scheme == SignatureScheme::BitcoinCash {
-            return bch::verify_input_signatures(
-                &self.wrapper.psbt.unsigned_tx,
-                input,
-                index,
-                output,
-                secp,
-            );
-        }
-        if !input.partial_sigs.is_empty() {
-            verify_ecdsa(input, index, output, &mut self.cache, secp)?;
-        }
-        if input.tap_key_sig.is_none() && input.tap_script_sigs.is_empty() {
-            return Ok(());
+        let is_bch = self.scheme == SignatureScheme::BitcoinCash;
+        if !is_bch {
+            if !input.partial_sigs.is_empty() {
+                verify_ecdsa(input, index, output, &mut self.cache, secp)?;
+            }
+            if input.tap_key_sig.is_none() && input.tap_script_sigs.is_empty() {
+                return Ok(());
+            }
         }
         if self.prevouts.is_none() {
             self.prevouts = Some(
@@ -197,7 +206,12 @@ impl<'a> InputSignatures<'a> {
                     .collect::<Result<Vec<_>>>()?,
             );
         }
-        let prevouts = Prevouts::All(self.prevouts.as_deref().ok_or(BitcoinError::InvalidInput)?);
+        let prevouts = self.prevouts.as_deref().ok_or(BitcoinError::InvalidInput)?;
+        if is_bch {
+            let tx = &self.wrapper.psbt.unsigned_tx;
+            return bch::verify_input_signatures(tx, input, index, prevouts, secp);
+        }
+        let prevouts = Prevouts::All(prevouts);
         let script = &output.script_pubkey;
         if !script.is_p2tr() {
             return Err(invalid(index));

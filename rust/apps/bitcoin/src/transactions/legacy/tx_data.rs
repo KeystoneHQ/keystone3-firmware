@@ -81,8 +81,13 @@ impl TxData {
         let script_type = ScriptType::from_coin_code(content.coin_code.to_string())?;
         let transaction_mapped_input: Result<Vec<bitcoin::blockdata::transaction::TxIn>> =
             collect!(inputs);
+        // The same coin code decides below which signature hash is used.
+        let network = content.coin_code.parse::<Network>()?;
         let transaction_mapped_output: Result<Vec<bitcoin::blockdata::transaction::TxOut>> =
-            collect!(outputs);
+            outputs
+                .iter()
+                .map(|output| output.to_bitcoin_output(&network))
+                .collect();
         let extended_pubkey =
             convert_version(context.extended_public_key.to_string(), &Version::Xpub)?;
         Ok(Self {
@@ -336,7 +341,7 @@ mod tests {
             is_change: false,
             change_address_path: "".to_string(),
         };
-        let mapped_output: bitcoin::TxOut = output.try_into().unwrap();
+        let mapped_output = output.to_bitcoin_output(&Network::Bitcoin).unwrap();
 
         assert_eq!(
             mapped_output.script_pubkey.encode_hex::<String>(),
@@ -353,7 +358,7 @@ mod tests {
             is_change: false,
             change_address_path: "".to_string(),
         };
-        let mapped_output: bitcoin::TxOut = output.try_into().unwrap();
+        let mapped_output = output.to_bitcoin_output(&Network::Bitcoin).unwrap();
         assert_eq!(
             mapped_output.script_pubkey.encode_hex::<String>(),
             "a914377f26ccc4f581811f38a0cdaeb26654b162347987"
@@ -369,7 +374,7 @@ mod tests {
             is_change: false,
             change_address_path: "".to_string(),
         };
-        let mapped_output: bitcoin::TxOut = output.try_into().unwrap();
+        let mapped_output = output.to_bitcoin_output(&Network::Bitcoin).unwrap();
         assert_eq!(
             mapped_output.script_pubkey.encode_hex::<String>(),
             "001491428416b0f516840b67e56b58c17f2938b84386"
@@ -471,5 +476,105 @@ mod tests {
             "1fd732e7c2464592fb12c5248e6f1488daabea524e5886389fd539cf3d349e2c",
             signature_hash.encode_hex::<String>(),
         );
+    }
+
+    // The request of test_p2pkh_signature_hash_bch with other first output and coin.
+    fn bch_request_paying(address: &str, coin_code: &str) -> protoc::Payload {
+        let hex = "1f8b08000000000000030d8d3b4e025114400336131a81ca580131c14c3299f7eefb77061a4b7507f77d2e062423cc88ba0a57a05bb07709d616962cc0d858183b2739d5494e4ed61d1e5e6ee7554ca38b6dd554a1ba397ee9b6363322a8880c274fdddec16c7e3e3c09c149ed131436c95048f0a94001bc501a95401b48713d7afddebffdb1d3eceab393bd0ffa1ff9e4b9d33bd3367a9242a1f4481645f049f3e0c8a055ca5be1109c16c210779c11a04c29044ac854d2013d3fdaff8e273306de27137d88643d80e64a30b4da4432dc32cf0d3ae6a5053292c008eddb138b828cd24942026ef2c1ba94725a72a9a6256b2959ce7af9e6966a5804ba5f08803a2d564b79dd967772d72c1f77f543b3d1eb7ae518aafed7cff81f4c55a87f34010000";
+        let mut payload = prepare_payload(hex);
+        let Some(protoc::payload::Content::SignTx(tx)) = payload.content.as_mut() else {
+            panic!("not a sign request");
+        };
+        tx.coin_code = coin_code.to_string();
+        let Some(protoc::sign_transaction::Transaction::BchTx(bch)) = tx.transaction.as_mut()
+        else {
+            panic!("not a BCH transaction");
+        };
+        bch.outputs[0].address = address.to_string();
+        bch.outputs[0].is_change = false;
+        bch.outputs[0].change_address_path = "".to_string();
+        payload
+    }
+
+    const BCH_PUBKEY: &str = "xpub6ByHsPNSQXTWZ7PLESMY2FufyYWtLXagSUpMQq7Un96SiThZH2iJB1X7pwviH1WtKVeDP6K8d6xxFzzoaFzF3s8BKCZx8oEDdDkNnp4owAZ";
+
+    #[test]
+    fn test_bch_request_pays_to_every_address_type() {
+        let context = prepare_parse_context(BCH_PUBKEY);
+        let (p2pkh, p2sh, p2sh32) = (
+            "76a91434e9cec317896e818619ab7dc99d2305216ff4af88ac",
+            "a91434e9cec317896e818619ab7dc99d2305216ff4af87",
+            "aa20da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e87",
+        );
+        for (address, script) in [
+            ("qq6wnnkrz7ykaqvxrx4hmjvayvzjzml54uyk76arx4", p2pkh),
+            ("zq6wnnkrz7ykaqvxrx4hmjvayvzjzml54urudyn9ex", p2pkh),
+            ("pq6wnnkrz7ykaqvxrx4hmjvayvzjzml54unnr46qag", p2sh),
+            ("rq6wnnkrz7ykaqvxrx4hmjvayvzjzml54u5est5xzm", p2sh),
+            (
+                "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l",
+                p2sh32,
+            ),
+            (
+                "r0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusumyj552d5",
+                p2sh32,
+            ),
+        ] {
+            let payload = bch_request_paying(address, "BCH");
+            let tx_data = TxData::from_payload(payload.clone(), &context).unwrap();
+            assert_eq!(
+                tx_data.transaction.output[0].script_pubkey.to_hex_string(),
+                script
+            );
+            crate::check_raw_tx(payload.clone(), prepare_parse_context(BCH_PUBKEY)).unwrap();
+            // The screen shows the address as the wallet app sent it.
+            let parsed =
+                crate::parse_raw_tx(payload.clone(), prepare_parse_context(BCH_PUBKEY)).unwrap();
+            assert_eq!(parsed.detail.to[0].address, address);
+            // The signed transaction pays to exactly this script.
+            let (signed, _) =
+                crate::sign_raw_tx(payload, prepare_parse_context(BCH_PUBKEY), &[1; 64]).unwrap();
+            assert!(signed.contains(&alloc::format!("{:02x}{script}", script.len() / 2)));
+        }
+    }
+
+    #[test]
+    fn test_only_bch_requests_take_the_new_address_types() {
+        let context = prepare_parse_context(BCH_PUBKEY);
+        for coin_code in ["DASH", "LTC", "DOGE", "BTC", "BTC_LEGACY"] {
+            for address in [
+                "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l",
+                "zq6wnnkrz7ykaqvxrx4hmjvayvzjzml54urudyn9ex",
+                "rq6wnnkrz7ykaqvxrx4hmjvayvzjzml54u5est5xzm",
+                "r0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusumyj552d5",
+            ] {
+                let payload = bch_request_paying(address, coin_code);
+                assert!(
+                    TxData::from_payload(payload, &context).is_err(),
+                    "{coin_code} {address}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_bch_change_must_have_the_plain_address() {
+        // A token-aware change address pays to the same script, but it is refused.
+        for (address, accepted) in [
+            ("qqyx49mu0kkn9ftfj6hje6g2wfer34yfnq5tahq3q6", true),
+            ("zqyx49mu0kkn9ftfj6hje6g2wfer34yfnqnpwfwhlf", false),
+        ] {
+            let mut payload = bch_request_paying(address, "BCH");
+            if let Some(protoc::payload::Content::SignTx(tx)) = payload.content.as_mut() {
+                if let Some(protoc::sign_transaction::Transaction::BchTx(bch)) =
+                    tx.transaction.as_mut()
+                {
+                    bch.outputs[0].is_change = true;
+                    bch.outputs[0].change_address_path = "M/44'/145'/0'/0/0".to_string();
+                }
+            }
+            let checked = crate::check_raw_tx(payload, prepare_parse_context(BCH_PUBKEY));
+            assert_eq!(checked.is_ok(), accepted, "{address}");
+        }
     }
 }

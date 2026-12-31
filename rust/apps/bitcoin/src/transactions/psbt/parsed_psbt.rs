@@ -145,14 +145,14 @@ impl WrappedPsbt {
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, output)| self.parse_output(output, i, context, &network))
+            .map(|(i, output)| self.parse_output(output, i, context, &network, scheme))
             .collect::<Result<Vec<ParsedOutput>>>()?;
         let has_witness_only_inputs = self
             .psbt
             .inputs
             .iter()
             .any(|input| input.witness_utxo.is_some() && input.non_witness_utxo.is_none());
-        let estimated_signed_vbytes = self.estimated_signed_vbytes();
+        let estimated_signed_vbytes = self.estimated_signed_vbytes(scheme);
 
         match if allow_custom_network {
             self.identify_fractal_bitcoin_tx()

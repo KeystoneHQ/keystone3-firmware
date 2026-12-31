@@ -104,6 +104,7 @@ pub struct DisplayTxDetailInput {
     has_address: bool,
     address: PtrString,
     amount: PtrString,
+    token: PtrString,
     input_txid: PtrString,
     input_vout: u32,
     is_mine: bool,
@@ -117,6 +118,7 @@ pub struct DisplayTxDetailInput {
 #[repr(C)]
 pub struct DisplayTxOverviewOutput {
     address: PtrString,
+    token: PtrString,
     is_mine: bool,
     is_external: bool,
 }
@@ -125,6 +127,7 @@ pub struct DisplayTxOverviewOutput {
 pub struct DisplayTxDetailOutput {
     address: PtrString,
     amount: PtrString,
+    token: PtrString,
     is_mine: bool,
     path: PtrString,
     is_external: bool,
@@ -165,6 +168,7 @@ impl From<OverviewTx> for DisplayTxOverview {
                     .iter()
                     .map(|v| DisplayTxOverviewOutput {
                         address: convert_c_char(v.address.clone()),
+                        token: v.token.clone().map(convert_c_char).unwrap_or(null_mut()),
                         is_external: v.is_external,
                         is_mine: v.is_mine,
                     })
@@ -232,6 +236,7 @@ impl From<ParsedInput> for DisplayTxDetailInput {
             has_address: value.address.is_some(),
             address: value.address.map(convert_c_char).unwrap_or(null_mut()),
             amount: convert_c_char(value.amount),
+            token: value.token.map(convert_c_char).unwrap_or(null_mut()),
             input_txid: convert_c_char(value.input_txid),
             input_vout: value.input_vout,
             is_mine: value.path.is_some(),
@@ -249,6 +254,7 @@ impl From<ParsedOutput> for DisplayTxDetailOutput {
         DisplayTxDetailOutput {
             address: convert_c_char(value.address),
             amount: convert_c_char(value.amount),
+            token: value.token.map(convert_c_char).unwrap_or(null_mut()),
             is_mine: value.is_mine,
             path: value.path.map(convert_c_char).unwrap_or(null_mut()),
             is_external: value.is_external,
@@ -322,6 +328,7 @@ impl Free for DisplayTxOverviewInput {
 
 impl Free for DisplayTxDetailInput {
     unsafe fn free(&self) {
+        free_str_ptr!(self.token);
         let _ = Box::from_raw(self.address);
         let _ = Box::from_raw(self.amount);
         let _ = Box::from_raw(self.input_txid);
@@ -331,12 +338,14 @@ impl Free for DisplayTxDetailInput {
 
 impl Free for DisplayTxOverviewOutput {
     unsafe fn free(&self) {
+        free_str_ptr!(self.token);
         let _ = Box::from_raw(self.address);
     }
 }
 
 impl Free for DisplayTxDetailOutput {
     unsafe fn free(&self) {
+        free_str_ptr!(self.token);
         let _ = Box::from_raw(self.address);
         let _ = Box::from_raw(self.amount);
         let _ = Box::from_raw(self.path);

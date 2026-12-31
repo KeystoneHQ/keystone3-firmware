@@ -1,15 +1,20 @@
+use super::cashtokens::{check_balance, check_length, split};
+use crate::addresses::address::p2sh32_hash;
 use crate::errors::{BitcoinError, Result};
 use alloc::{string::ToString, vec::Vec};
 use bitcoin::{
     bip32::{ChildNumber, Fingerprint},
     consensus::{deserialize_partial, encode::VarInt, serialize, Encodable},
     hashes::{sha256d, Hash},
-    psbt::Psbt,
+    psbt::{Input, Psbt},
     secp256k1::{Message, Secp256k1},
     PublicKey, ScriptBuf, Transaction, TxOut,
 };
 
 const ALL_FORKID: u32 = 0x41;
+/// Signs all spent outputs too, with their amounts and tokens.
+const ALL_FORKID_UTXOS: u32 = 0x61;
+
 struct SigningKey(bitcoin::secp256k1::SecretKey);
 impl Drop for SigningKey {
     fn drop(&mut self) {
@@ -22,7 +27,8 @@ pub(crate) fn validate_outputs(psbt: &Psbt) -> Result<()> {
         return Err(BitcoinError::NoOutputs);
     }
     for output in &psbt.unsigned_tx.output {
-        if !output.script_pubkey.is_p2pkh() && !output.script_pubkey.is_p2sh() {
+        let (_, script) = split(&output.script_pubkey)?;
+        if !script.is_p2pkh() && !script.is_p2sh() && p2sh32_hash(script).is_none() {
             return Err(invalid(
                 "unsupported BCH output: cannot display a recipient address",
             ));
@@ -31,20 +37,42 @@ pub(crate) fn validate_outputs(psbt: &Psbt) -> Result<()> {
     Ok(())
 }
 
-fn invalid(message: &str) -> BitcoinError {
+pub(super) fn invalid(message: &str) -> BitcoinError {
     BitcoinError::InvalidPsbt(message.to_string())
 }
 
-fn rewrite_signatures(bytes: &mut [u8], from: u8, to: u8) -> Result<()> {
+/// rust-bitcoin knows no signature type with FORKID, so in its hands every
+/// signature is marked SIGHASH_ALL (1). In the PSBT that comes and goes, it has
+/// the type that its input asks for.
+fn hide_signature_types(bytes: &mut [u8]) -> Result<()> {
+    rewrite_signature_types(bytes, |hash_type| (hash_type, 1))
+}
+
+fn restore_signature_types(bytes: &mut [u8]) -> Result<()> {
+    rewrite_signature_types(bytes, |hash_type| (1, hash_type))
+}
+
+/// `change` gets the type of an input and says what the signatures of this input
+/// must have now and what they get.
+fn rewrite_signature_types(bytes: &mut [u8], change: fn(u8) -> (u8, u8)) -> Result<()> {
     if !bytes.starts_with(b"psbt\xff") {
         return Err(invalid("invalid PSBT magic"));
     }
     let mut pos = 5;
     let mut map = 0;
     let mut input_count = None;
+    let mut type_bytes = Vec::new();
+    let mut hash_type = ALL_FORKID as u8;
     while pos < bytes.len() {
         let key = field(bytes, &mut pos)?;
         if key.is_empty() {
+            let (from, to) = change(hash_type);
+            for position in type_bytes.drain(..) {
+                if core::mem::replace(&mut bytes[position], to) != from {
+                    return Err(invalid("BCH signature type does not match its input"));
+                }
+            }
+            hash_type = ALL_FORKID as u8;
             map += 1;
             continue;
         }
@@ -54,19 +82,13 @@ fn rewrite_signatures(bytes: &mut [u8], from: u8, to: u8) -> Result<()> {
                 .map_err(|_| invalid("invalid unsigned transaction"))?;
             input_count = Some(tx.input.len());
         }
-        if map > 0
-            && map <= input_count.ok_or_else(|| invalid("missing unsigned transaction"))?
-            && bytes[key.start] == 2
-        {
-            let last = value
-                .end
-                .checked_sub(1)
-                .filter(|_| !value.is_empty())
-                .ok_or_else(|| invalid("empty BCH signature"))?;
-            if bytes[last] != from {
-                return Err(invalid("BCH requires SIGHASH_ALL | FORKID signatures"));
+        if map > 0 && map <= input_count.ok_or_else(|| invalid("missing unsigned transaction"))? {
+            match (bytes[key.start], value.is_empty()) {
+                (2, true) => return Err(invalid("empty BCH signature")),
+                (2, false) => type_bytes.push(value.end - 1),
+                (3, false) => hash_type = bytes[value.start],
+                _ => {}
             }
-            bytes[last] = to;
         }
     }
     Ok(())
@@ -88,23 +110,28 @@ fn field(bytes: &[u8], pos: &mut usize) -> Result<core::ops::Range<usize>> {
 
 pub(crate) fn deserialize(bytes: &[u8]) -> Result<Psbt> {
     let mut normalized = bytes.to_vec();
-    rewrite_signatures(&mut normalized, 0x41, 0x01)?;
+    hide_signature_types(&mut normalized)?;
     let psbt = Psbt::deserialize(&normalized).map_err(|e| invalid(&e.to_string()))?;
     if psbt.inputs.is_empty() {
         return Err(BitcoinError::NoInputs);
     }
     validate_outputs(&psbt)?;
-    for (index, input) in psbt.inputs.iter().enumerate() {
-        let output = prevout(&psbt, index)?;
+    let utxos = prevouts(&psbt)?;
+    check_balance(&psbt.unsigned_tx, &utxos)?;
+    check_length(&psbt.unsigned_tx, &utxos)?;
+    for (input, output) in psbt.inputs.iter().zip(utxos) {
+        let (_, script) = split(&output.script_pubkey)?;
         for key in input.bip32_derivation.keys() {
-            if ScriptBuf::new_p2pkh(&PublicKey::new(*key).pubkey_hash()) != output.script_pubkey {
+            if ScriptBuf::new_p2pkh(&PublicKey::new(*key).pubkey_hash()) != *script {
                 return Err(invalid(
                     "BCH input public key does not match previous output",
                 ));
             }
         }
-        if input.sighash_type.is_some_and(|t| t.to_u32() != ALL_FORKID) {
-            return Err(invalid("BCH supports only SIGHASH_ALL | FORKID"));
+        if !matches!(hash_type(input), ALL_FORKID | ALL_FORKID_UTXOS) {
+            return Err(invalid(
+                "BCH supports only SIGHASH_ALL | FORKID, with or without UTXOS",
+            ));
         }
         for (_, path) in input.bip32_derivation.values() {
             let components = path.as_ref();
@@ -117,6 +144,16 @@ pub(crate) fn deserialize(bytes: &[u8]) -> Result<Psbt> {
         }
     }
     Ok(psbt)
+}
+
+fn hash_type(input: &Input) -> u32 {
+    input.sighash_type.map_or(ALL_FORKID, |t| t.to_u32())
+}
+
+fn prevouts(psbt: &Psbt) -> Result<Vec<&TxOut>> {
+    (0..psbt.inputs.len())
+        .map(|index| prevout(psbt, index))
+        .collect()
 }
 
 fn prevout(psbt: &Psbt, index: usize) -> Result<&TxOut> {
@@ -140,13 +177,19 @@ fn prevout(psbt: &Psbt, index: usize) -> Result<&TxOut> {
     {
         return Err(invalid("BCH UTXO data mismatch"));
     }
-    if !output.script_pubkey.is_p2pkh() {
+    if !split(&output.script_pubkey)?.1.is_p2pkh() {
         return Err(invalid("BCH supports only P2PKH inputs"));
     }
     Ok(output)
 }
 
-fn signature_hash(tx: &Transaction, index: usize, output: &TxOut) -> Result<sha256d::Hash> {
+/// `utxos` are the outputs that `tx` spends, in the order of its inputs.
+fn signature_hash(
+    tx: &Transaction,
+    index: usize,
+    utxos: &[&TxOut],
+    hash_type: u32,
+) -> Result<sha256d::Hash> {
     let mut prevouts = Vec::new();
     let mut sequences = Vec::new();
     let mut outputs = Vec::new();
@@ -159,33 +202,48 @@ fn signature_hash(tx: &Transaction, index: usize, output: &TxOut) -> Result<sha2
     }
     let mut data = serialize(&tx.version);
     data.extend_from_slice(sha256d::Hash::hash(&prevouts).as_byte_array());
+    if hash_type == ALL_FORKID_UTXOS {
+        let mut spent = Vec::new();
+        for utxo in utxos {
+            utxo.consensus_encode(&mut spent)?;
+        }
+        data.extend_from_slice(sha256d::Hash::hash(&spent).as_byte_array());
+    }
     data.extend_from_slice(sha256d::Hash::hash(&sequences).as_byte_array());
     tx.input[index]
         .previous_output
         .consensus_encode(&mut data)?;
-    output.script_pubkey.consensus_encode(&mut data)?;
-    output.value.consensus_encode(&mut data)?;
+    // The token stands as it is in front of the script and its length. Software
+    // that does not know tokens makes an invalid signature and burns nothing.
+    let utxo = utxos[index];
+    let field = utxo.script_pubkey.as_bytes();
+    let (_, script) = split(&utxo.script_pubkey)?;
+    data.extend_from_slice(&field[..field.len() - script.len()]);
+    script.consensus_encode(&mut data)?;
+    utxo.value.consensus_encode(&mut data)?;
     tx.input[index].sequence.consensus_encode(&mut data)?;
     data.extend_from_slice(sha256d::Hash::hash(&outputs).as_byte_array());
     tx.lock_time.consensus_encode(&mut data)?;
-    ALL_FORKID.consensus_encode(&mut data)?;
+    hash_type.consensus_encode(&mut data)?;
     Ok(sha256d::Hash::hash(&data))
 }
 
 pub(super) fn verify_input_signatures<C: bitcoin::secp256k1::Verification>(
     tx: &Transaction,
-    input: &bitcoin::psbt::Input,
+    input: &Input,
     index: usize,
-    output: &TxOut,
+    utxos: &[&TxOut],
     secp: &Secp256k1<C>,
 ) -> Result<()> {
     if input.tap_key_sig.is_some() || !input.tap_script_sigs.is_empty() {
         return Err(invalid("unexpected Taproot signature in BCH input"));
     }
     if !input.partial_sigs.is_empty() {
-        let message = Message::from_digest(signature_hash(tx, index, output)?.to_byte_array());
+        let hash = signature_hash(tx, index, utxos, hash_type(input))?;
+        let message = Message::from_digest(hash.to_byte_array());
+        let (_, script) = split(&utxos[index].script_pubkey)?;
         for (key, sig) in &input.partial_sigs {
-            if ScriptBuf::new_p2pkh(&key.pubkey_hash()) != output.script_pubkey {
+            if ScriptBuf::new_p2pkh(&key.pubkey_hash()) != *script {
                 return Err(invalid("BCH signature public key mismatch"));
             }
             secp.verify_ecdsa(&message, &sig.signature, &key.inner)
@@ -199,6 +257,8 @@ pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Resul
     let mut psbt = deserialize(bytes)?;
     let secp = Secp256k1::new();
     let mut owned = false;
+    let utxos: Vec<TxOut> = prevouts(&psbt)?.into_iter().cloned().collect();
+    let utxos: Vec<&TxOut> = utxos.iter().collect();
     for index in 0..psbt.inputs.len() {
         let input = &psbt.inputs[index];
         if input.final_script_sig.is_some()
@@ -208,11 +268,11 @@ pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Resul
         {
             return Err(invalid("unsupported BCH input script fields"));
         }
-        let output = prevout(&psbt, index)?;
-        verify_input_signatures(&psbt.unsigned_tx, input, index, output, &secp)?;
-        let script = output.script_pubkey.clone();
-        let message =
-            Message::from_digest(signature_hash(&psbt.unsigned_tx, index, output)?.to_byte_array());
+        verify_input_signatures(&psbt.unsigned_tx, input, index, &utxos, &secp)?;
+        let (_, script) = split(&utxos[index].script_pubkey)?;
+        let hash_type = hash_type(input);
+        let hash = signature_hash(&psbt.unsigned_tx, index, &utxos, hash_type)?;
+        let message = Message::from_digest(hash.to_byte_array());
         let derivations = input.bip32_derivation.clone();
         for (key, (fp, path)) in derivations {
             if fp != fingerprint {
@@ -223,7 +283,7 @@ pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Resul
                     .map_err(|e| BitcoinError::GetKeyError(e.to_string()))?,
             );
             let public = PublicKey::new(secret.0.public_key(&secp));
-            if public.inner != key || ScriptBuf::new_p2pkh(&public.pubkey_hash()) != script {
+            if public.inner != key || ScriptBuf::new_p2pkh(&public.pubkey_hash()) != *script {
                 return Err(invalid("BCH derived public key does not match input"));
             }
             let signature = secp.sign_ecdsa(&message, &secret.0);
@@ -232,14 +292,13 @@ pub(crate) fn sign(bytes: &[u8], seed: &[u8], fingerprint: Fingerprint) -> Resul
                 .insert(public, bitcoin::ecdsa::Signature::sighash_all(signature));
             owned = true;
         }
-        psbt.inputs[index].sighash_type =
-            Some(bitcoin::psbt::PsbtSighashType::from_u32(ALL_FORKID));
+        psbt.inputs[index].sighash_type = Some(bitcoin::psbt::PsbtSighashType::from_u32(hash_type));
     }
     if !owned {
         return Err(BitcoinError::NoMyInputs);
     }
     let mut result = psbt.serialize();
-    rewrite_signatures(&mut result, 0x01, 0x41)?;
+    restore_signature_types(&mut result)?;
     Ok(result)
 }
 
@@ -256,6 +315,16 @@ mod tests {
     }
     fn fixture() -> Psbt {
         Psbt::deserialize(&hex::decode(BCH).unwrap()).unwrap()
+    }
+    fn hash_of(psbt: &Psbt, index: usize) -> sha256d::Hash {
+        let hash_type = hash_type(&psbt.inputs[index]);
+        signature_hash(
+            &psbt.unsigned_tx,
+            index,
+            &prevouts(psbt).unwrap(),
+            hash_type,
+        )
+        .unwrap()
     }
     fn sign_psbt(psbt: &Psbt) -> Result<Vec<u8>> {
         crate::sign_psbt_extend(psbt.serialize(), &seed(), fp(), Some(145))
@@ -312,12 +381,7 @@ mod tests {
                     either::Right(hash) => hash.to_byte_array(),
                     _ => panic!("BCH must use ForkID"),
                 };
-                assert_eq!(
-                    old_hash,
-                    signature_hash(&psbt.unsigned_tx, index, prevout(&psbt, index).unwrap())
-                        .unwrap()
-                        .to_byte_array()
-                );
+                assert_eq!(old_hash, hash_of(&psbt, index).to_byte_array());
             }
             let signed = deserialize(&sign_psbt(&psbt).unwrap()).unwrap();
             let mut finalized = signed.unsigned_tx.clone();
@@ -378,12 +442,7 @@ mod tests {
         let expected =
             hex::decode("f292551b43d5fcc05ac26707d02303ff280513a489daf31f476b7ee1c326134a")
                 .unwrap();
-        assert_eq!(
-            signature_hash(&psbt.unsigned_tx, 0, prevout(&psbt, 0).unwrap())
-                .unwrap()
-                .as_byte_array(),
-            expected.as_slice()
-        );
+        assert_eq!(hash_of(&psbt, 0).as_byte_array(), expected.as_slice());
         let signed = sign_psbt(&psbt).unwrap();
         let parsed = deserialize(&signed).unwrap();
         assert_eq!(parsed.inputs[0].sighash_type.unwrap().to_u32(), 0x41);
@@ -461,11 +520,7 @@ mod tests {
         let mut parsed = deserialize(&signed).unwrap();
         for index in 0..2 {
             let (key, signature) = parsed.inputs[index].partial_sigs.first_key_value().unwrap();
-            let msg = Message::from_digest(
-                signature_hash(&parsed.unsigned_tx, index, prevout(&parsed, index).unwrap())
-                    .unwrap()
-                    .to_byte_array(),
-            );
+            let msg = Message::from_digest(hash_of(&parsed, index).to_byte_array());
             Secp256k1::verification_only()
                 .verify_ecdsa(&msg, &signature.signature, &key.inner)
                 .unwrap();
@@ -477,7 +532,7 @@ mod tests {
             .unwrap()
             .0 = Fingerprint::default();
         let mut external = parsed.serialize();
-        rewrite_signatures(&mut external, 1, 0x41).unwrap();
+        restore_signature_types(&mut external).unwrap();
         let resigned = crate::sign_psbt_extend(external, &seed(), fp(), Some(145)).unwrap();
         assert_eq!(
             deserialize(&resigned).unwrap().inputs[1].partial_sigs,
@@ -491,7 +546,7 @@ mod tests {
         psbt.inputs[0].sighash_type = None;
         let result = deserialize(&sign_psbt(&psbt).unwrap()).unwrap();
         assert_eq!(result.inputs[0].sighash_type.unwrap().to_u32(), 0x41);
-        for value in [0, 1, 2, 3, 0x42, 0x43, 0xc1] {
+        for value in [0, 1, 2, 3, 0x21, 0x42, 0x43, 0xc1, 0xe1, 0x141, 0x161] {
             psbt.inputs[0].sighash_type = Some(bitcoin::psbt::PsbtSighashType::from_u32(value));
             assert!(sign_psbt(&psbt).is_err(), "{value}");
         }
@@ -552,7 +607,7 @@ mod tests {
         let mut changed = parsed;
         changed.unsigned_tx.output[0].value = bitcoin::Amount::from_sat(1);
         let mut changed_bytes = changed.serialize();
-        rewrite_signatures(&mut changed_bytes, 1, 0x41).unwrap();
+        restore_signature_types(&mut changed_bytes).unwrap();
         assert!(crate::sign_psbt_extend(changed_bytes, &seed(), fp(), Some(145)).is_err());
     }
 
@@ -573,6 +628,406 @@ mod tests {
             Secp256k1::verification_only().verify_ecdsa(&message, &signature.signature, &key.inner).unwrap();
             assert_eq!(signature.to_vec().last(), Some(&1));
             assert!(crate::sign_psbt_extend(hex::decode(data).unwrap(), &seed(), fp(), Some(145)).is_err());
+        }
+    }
+
+    const P2SH32_SCRIPT: &str =
+        "aa20da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e87";
+
+    fn account_context() -> crate::parsed_tx::ParseContext {
+        let path = bitcoin::bip32::DerivationPath::from_str("m/44'/145'/0'").unwrap();
+        let xpub = keystore::algorithms::secp256k1::get_extended_public_key_by_seed(
+            &seed(),
+            &path.to_string(),
+        )
+        .unwrap();
+        crate::parsed_tx::ParseContext::new(
+            fp(),
+            alloc::collections::BTreeMap::from([(path, xpub)]),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn bch_shows_and_signs_p2sh32_output() {
+        let mut psbt = fixture();
+        psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        crate::check_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        let display =
+            crate::parse_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        assert_eq!(
+            display.detail.to[0].address,
+            "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l"
+        );
+        assert!(!display.detail.to[0].is_mine);
+        assert!(display.detail.to[1].is_mine);
+
+        let signed = deserialize(&sign_psbt(&psbt).unwrap()).unwrap();
+        assert_eq!(signed.unsigned_tx, psbt.unsigned_tx);
+        let (key, signature) = signed.inputs[0].partial_sigs.first_key_value().unwrap();
+        let hash = hash_of(&psbt, 0);
+        Secp256k1::verification_only()
+            .verify_ecdsa(
+                &Message::from_digest(hash.to_byte_array()),
+                &signature.signature,
+                &key.inner,
+            )
+            .unwrap();
+
+        // Key data of this wallet does not turn a P2SH32 output into its change.
+        assert!(!psbt.outputs[1].bip32_derivation.is_empty());
+        psbt.unsigned_tx.output[1].script_pubkey = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        let display =
+            crate::parse_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        assert!(!display.detail.to[1].is_mine);
+    }
+
+    #[test]
+    fn bch_refuses_scripts_next_to_p2sh32() {
+        let hash = "da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e";
+        for script in [
+            format!("aa1f{}87", &hash[..62]),     // 31 bytes
+            format!("aa21{hash}0087"),            // 33 bytes
+            format!("aa20{}87", &hash[..62]),     // a byte is missing
+            format!("aa20{hash}0087"),            // a byte too many
+            format!("aa20{hash}88"),              // OP_EQUALVERIFY
+            format!("aa20{hash}"),                // no OP_EQUAL
+            format!("a820{hash}87"),              // OP_SHA256
+            format!("a920{hash}87"),              // OP_HASH160 with 32 bytes
+            format!("aa4c20{hash}87"),            // OP_PUSHDATA1
+            format!("ef{hash}10{P2SH32_SCRIPT}"), // token without its amount
+            format!("0020{hash}"),                // witness program
+            "6a".to_string(),                     // OP_RETURN
+            "".to_string(),
+        ] {
+            let mut psbt = fixture();
+            psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::from_hex(&script).unwrap();
+            let bytes = psbt.serialize();
+            assert!(sign_psbt(&psbt).is_err(), "{script}");
+            assert!(
+                crate::check_psbt_extend(bytes.clone(), account_context(), Some(145)).is_err(),
+                "{script}"
+            );
+            assert!(
+                crate::parse_psbt_extend(bytes, account_context(), Some(145)).is_err(),
+                "{script}"
+            );
+        }
+    }
+
+    /// Puts a token in front of a script. `rest` is what follows the category.
+    fn put_token(output: &mut TxOut, rest: &str) {
+        let script = output.script_pubkey.to_hex_string();
+        let field = format!("ef{}{rest}{script}", "bb".repeat(32));
+        output.script_pubkey = ScriptBuf::from_hex(&field).unwrap();
+    }
+
+    /// The fixture with a token in the coin that it spends and in its outputs:
+    /// the first one pays somebody, the second one is change without a token
+    /// when its text is empty.
+    fn token_fixture(spent: &str, paid: &str, change: &str) -> Psbt {
+        let mut psbt = fixture();
+        let previous = psbt.inputs[0].non_witness_utxo.as_mut().unwrap();
+        put_token(&mut previous.output[0], spent);
+        psbt.unsigned_tx.input[0].previous_output.txid = previous.compute_txid();
+        put_token(&mut psbt.unsigned_tx.output[0], paid);
+        if !change.is_empty() {
+            put_token(&mut psbt.unsigned_tx.output[1], change);
+        }
+        psbt
+    }
+
+    fn show(psbt: &Psbt) -> crate::parsed_tx::ParsedTx {
+        crate::parse_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap()
+    }
+
+    fn assert_refused(psbt: &Psbt, text: &str) {
+        let bytes = psbt.serialize();
+        for error in [
+            crate::check_psbt_extend(bytes.clone(), account_context(), Some(145)).unwrap_err(),
+            crate::parse_psbt_extend(bytes, account_context(), Some(145)).unwrap_err(),
+            sign_psbt(psbt).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(text), "{error}: {text}");
+        }
+    }
+
+    fn assert_own_signature(signed: &Psbt, index: usize) {
+        let (key, signature) = signed.inputs[index].partial_sigs.first_key_value().unwrap();
+        Secp256k1::verification_only()
+            .verify_ecdsa(
+                &Message::from_digest(hash_of(signed, index).to_byte_array()),
+                &signature.signature,
+                &key.inner,
+            )
+            .unwrap();
+    }
+
+    // Tests 8ly0p3 and 5c0l83 of core.signing-serialization in the VMB tests of
+    // Bitcoin Cash: five inputs and outputs with every kind of token. Input 1
+    // brings its own signing data and an ECDSA signature of it. The two differ
+    // in the signature type.
+    const OFFICIAL_UTXOS: &str = "0510270000000000003bef03000000000000000000000000000000000000000000000000000000000000002276a91460011c6bf3f1dd98cff576437b9d85de780f497488ac102700000000000058ef02000000000000000000000000000000000000000000000000000000000000007101ff642103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e7856eac696ead7c8251947f757ba87b6fbbba10270000000000003fef0200000000000000000000000000000000000000000000000000000000000000600301020376a91460011c6bf3f1dd98cff576437b9d85de780f497488ac10270000000000003eef020000000000000000000000000000000000000000000000000000000000000010fe40420f00a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87102700000000000017a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87";
+    const OFFICIAL_FORKID: &str = "02000000050100000000000000000000000000000000000000000000000000000000000000000000006441bd120e87194a857ef14ad91bdf7d7b89a10a9aa3321fe4d6d68036e3db90de78ed4133a6d137b1a87992f92b6bd71c1f8f0ea0333878794fabb016025f4e720bc32103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e78500000000010000000000000000000000000000000000000000000000000000000000000001000000fd40014cf50200000068225d8d7e2f476bdf91da4a471c72edca1c9a21d636b130a57027b10b9ff4b1f6eab7b91a423426d06da844347472994a738cc6b105c5fa695f74832818d173010000000000000000000000000000000000000000000000000000000000000001000000ef02000000000000000000000000000000000000000000000000000000000000007101ff64332103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e7856eac696ead7c8251947f757ba87b6fbbba102700000000000000000000b9efc8d67171530419023ecc4a973d051d306ae5c42f11d9017dc0623693eabd0000000041000000483045022100ee9c1ff9fbd849235c1ab130a461bcfd535be97389cc001e62ee80445ac54fbd02201602733783beebcba8a14b0a33e01808eb99839006faa17f12f4b7eb6259bd1641000000000100000000000000000000000000000000000000000000000000000000000000020000006441c6b3c6d3106c98045124984f4c15ae6b956b8f34b3b56b67ca1de1c3a6eee37a4bcc50d2194479c6c2663ae24d78cb2b66aef8453fe2f6f1661c21cc98b70ea3c32103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e78500000000010000000000000000000000000000000000000000000000000000000000000003000000025100000000000100000000000000000000000000000000000000000000000000000000000000040000000251000000000005e8030000000000003fef03000000000000000000000000000000000000000000000000000000000000006203abcdef76a9144af864646d46ee5a12f4695695ae78f993cad77588ace80300000000000041ef03000000000000000000000000000000000000000000000000000000000000006205010203040576a9144af864646d46ee5a12f4695695ae78f993cad77588ace80300000000000044ef02000000000000000000000000000000000000000000000000000000000000007003010203fea4420f0076a9144af864646d46ee5a12f4695695ae78f993cad77588ace8030000000000003fef02000000000000000000000000000000000000000000000000000000000000006103ffffff76a9144af864646d46ee5a12f4695695ae78f993cad77588ace8030000000000001976a9144af864646d46ee5a12f4695695ae78f993cad77588ac00000000";
+    const OFFICIAL_FORKID_UTXOS: &str = "02000000050100000000000000000000000000000000000000000000000000000000000000000000006441bd120e87194a857ef14ad91bdf7d7b89a10a9aa3321fe4d6d68036e3db90de78ed4133a6d137b1a87992f92b6bd71c1f8f0ea0333878794fabb016025f4e720bc32103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e78500000000010000000000000000000000000000000000000000000000000000000000000001000000fd61014d15010200000068225d8d7e2f476bdf91da4a471c72edca1c9a21d636b130a57027b10b9ff4b10be8e3eedbbcc8983bfd5c5bee07c6800125f4b85b5fdd726b8e30413ada30c9f6eab7b91a423426d06da844347472994a738cc6b105c5fa695f74832818d173010000000000000000000000000000000000000000000000000000000000000001000000ef02000000000000000000000000000000000000000000000000000000000000007101ff64332103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e7856eac696ead7c8251947f757ba87b6fbbba102700000000000000000000b9efc8d67171530419023ecc4a973d051d306ae5c42f11d9017dc0623693eabd0000000061000000483045022100f3652076c6dac768b52e05c74aed9c71409e57180d78a6767c1b49fd383c1e1a0220422678706037b78d9ea8d4eca0f0efdda11135964f03ffc4e936b2610eb111f861000000000100000000000000000000000000000000000000000000000000000000000000020000006441c6b3c6d3106c98045124984f4c15ae6b956b8f34b3b56b67ca1de1c3a6eee37a4bcc50d2194479c6c2663ae24d78cb2b66aef8453fe2f6f1661c21cc98b70ea3c32103a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e78500000000010000000000000000000000000000000000000000000000000000000000000003000000025100000000000100000000000000000000000000000000000000000000000000000000000000040000000251000000000005e8030000000000003fef03000000000000000000000000000000000000000000000000000000000000006203abcdef76a9144af864646d46ee5a12f4695695ae78f993cad77588ace80300000000000041ef03000000000000000000000000000000000000000000000000000000000000006205010203040576a9144af864646d46ee5a12f4695695ae78f993cad77588ace80300000000000044ef02000000000000000000000000000000000000000000000000000000000000007003010203fea4420f0076a9144af864646d46ee5a12f4695695ae78f993cad77588ace8030000000000003fef02000000000000000000000000000000000000000000000000000000000000006103ffffff76a9144af864646d46ee5a12f4695695ae78f993cad77588ace8030000000000001976a9144af864646d46ee5a12f4695695ae78f993cad77588ac00000000";
+
+    #[test]
+    fn bch_token_signature_hash_matches_official_vectors() {
+        use bitcoin::script::Instruction;
+        let utxos: Vec<TxOut> =
+            bitcoin::consensus::deserialize(&hex::decode(OFFICIAL_UTXOS).unwrap()).unwrap();
+        let utxos: Vec<&TxOut> = utxos.iter().collect();
+        let key = PublicKey::from_str(
+            "03a524f43d6166ad3567f18b0a5c769c6ab4dc02149f4d5095ccf4e8ffa293e785",
+        )
+        .unwrap();
+        for (tx, own, other) in [
+            (OFFICIAL_FORKID, ALL_FORKID, ALL_FORKID_UTXOS),
+            (OFFICIAL_FORKID_UTXOS, ALL_FORKID_UTXOS, ALL_FORKID),
+        ] {
+            let tx: Transaction =
+                bitcoin::consensus::deserialize(&hex::decode(tx).unwrap()).unwrap();
+            let pushes: Vec<&[u8]> = tx.input[1]
+                .script_sig
+                .instructions()
+                .map(|push| match push.unwrap() {
+                    Instruction::PushBytes(bytes) => bytes.as_bytes(),
+                    Instruction::Op(op) => panic!("{op}"),
+                })
+                .collect();
+            let hash = signature_hash(&tx, 1, &utxos, own).unwrap();
+            assert_eq!(hash, sha256d::Hash::hash(pushes[0]));
+            assert_ne!(hash, signature_hash(&tx, 1, &utxos, other).unwrap());
+            let (hash_type, signature) = pushes[1].split_last().unwrap();
+            assert_eq!(u32::from(*hash_type), own);
+            Secp256k1::verification_only()
+                .verify_ecdsa(
+                    &Message::from_digest(hash.to_byte_array()),
+                    &bitcoin::secp256k1::ecdsa::Signature::from_der(signature).unwrap(),
+                    &key.inner,
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn bch_shows_and_signs_tokens() {
+        let amount = |amount: u8| {
+            let id = "bb".repeat(32);
+            Some(format!("Token amount: {amount} base units\nToken ID: {id}"))
+        };
+        let psbt = token_fixture("1064", "101e", "1046");
+        crate::check_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        let plain = show(&fixture());
+        let display = show(&psbt);
+        // The own coin keeps the address that the device shows for receiving.
+        let coin = &display.detail.from[0];
+        assert_eq!(coin.address, plain.detail.from[0].address);
+        assert_eq!(coin.token, amount(100));
+        assert!(coin.need_sign);
+        let [paid, change] = &display.detail.to[..] else {
+            panic!("two outputs");
+        };
+        assert_eq!(paid.address, "zp8sfdhgjlq68hlzka9lcsxtcnvuvnd0xqpkmhvy88");
+        assert_eq!(paid.token, amount(30));
+        assert!(!paid.is_mine);
+        assert_eq!(change.address, "zr8aeharupyrmhfu0d4tdmsnc5y8cfk47ya2swuku4");
+        assert_eq!(change.token, amount(70));
+        assert!(change.is_mine);
+        assert_eq!(change.path, plain.detail.to[1].path);
+        assert_eq!(change.amount, plain.detail.to[1].amount);
+        for output in [paid, change] {
+            assert!(display
+                .overview
+                .to
+                .iter()
+                .any(|row| row.address == output.address && row.token == output.token));
+        }
+        assert_eq!(plain.detail.from[0].token, None);
+        assert_eq!(plain.detail.to[0].token, None);
+
+        let bytes = sign_psbt(&psbt).unwrap();
+        let signed = deserialize(&bytes).unwrap();
+        assert_eq!(signed.unsigned_tx, psbt.unsigned_tx);
+        assert_own_signature(&signed, 0);
+        assert!(
+            crate::parse_psbt_hex_sign_status(&bytes)
+                .unwrap()
+                .is_completed
+        );
+        let display = crate::parse_psbt_extend(bytes, account_context(), Some(145)).unwrap();
+        assert!(display.detail.from[0].wallet_signed);
+        assert!(!display.detail.from[0].need_sign);
+    }
+
+    #[test]
+    fn bch_sends_tokens_to_scripts() {
+        for (script, address) in [
+            (
+                "a91476a04053bda0a88bda5177b86a15c3b29f55987387",
+                "rpm2qsznhks23z7629mms6s4cwef74vcwv59yeyr7n",
+            ),
+            (
+                P2SH32_SCRIPT,
+                "r0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusumyj552d5",
+            ),
+        ] {
+            let mut psbt = token_fixture("6101cc", "6001cd", "");
+            psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::from_hex(script).unwrap();
+            put_token(&mut psbt.unsigned_tx.output[0], "6001cd");
+            let display = show(&psbt);
+            assert_eq!(display.detail.to[0].address, address);
+            assert_eq!(
+                display.detail.to[0].token,
+                Some(format!(
+                    "NFT: immutable\nNFT commitment: cd\nToken ID: {}",
+                    "bb".repeat(32)
+                ))
+            );
+            assert_eq!(display.detail.to[1].token, None);
+            assert_own_signature(&deserialize(&sign_psbt(&psbt).unwrap()).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn bch_refuses_lost_invented_and_broken_tokens() {
+        assert!(sign_psbt(&token_fixture("1064", "1032", "1032")).is_ok());
+        assert_refused(&token_fixture("1064", "1032", "1031"), "burn");
+        assert_refused(&token_fixture("1064", "1032", "1033"), "creates");
+        assert_refused(&token_fixture("1064", "1032", ""), "burn");
+        assert_refused(&token_fixture("1064", "1000", "1064"), "out of range");
+        assert_refused(&token_fixture("1000", "1032", "1032"), "out of range");
+    }
+
+    #[test]
+    fn bch_refuses_tokens_that_do_not_fit_on_the_page() {
+        let mut psbt = token_fixture("1064", "1032", "1032");
+        // Pays for the outputs that are added below.
+        psbt.unsigned_tx.output[0].value -= bitcoin::Amount::from_sat(100_000);
+        let add_output = |psbt: &mut Psbt| {
+            psbt.unsigned_tx.output.push(TxOut {
+                value: bitcoin::Amount::from_sat(1000),
+                script_pubkey: fixture().unsigned_tx.output[0].script_pubkey.clone(),
+            });
+            psbt.outputs.push(Default::default());
+        };
+        while psbt.outputs.len() < 43 {
+            add_output(&mut psbt);
+        }
+        assert_eq!(show(&psbt).detail.to.len(), 43);
+        assert!(sign_psbt(&psbt).is_ok());
+        add_output(&mut psbt);
+        assert_refused(&psbt, "too many CashTokens");
+    }
+
+    #[test]
+    fn bch_overview_keeps_equal_rows_with_tokens() {
+        let pay_twice = |psbt: &mut Psbt| {
+            let script = psbt.unsigned_tx.output[0].script_pubkey.clone();
+            psbt.unsigned_tx.output[1].script_pubkey = script;
+        };
+        // Two times 50 tokens to one address: one row would hide 50 of them.
+        let mut psbt = token_fixture("1064", "1032", "1032");
+        pay_twice(&mut psbt);
+        let display = show(&psbt);
+        assert_eq!(display.overview.to.len(), 2);
+        assert_eq!(display.overview.to[0], display.overview.to[1]);
+        // The key data of this wallet does not make the second one its change.
+        assert!(!psbt.outputs[1].bip32_derivation.is_empty());
+        assert!(!display.detail.to[1].is_mine);
+        let mut psbt = fixture();
+        pay_twice(&mut psbt);
+        assert_eq!(show(&psbt).overview.to.len(), 1);
+    }
+
+    #[test]
+    fn bch_warns_of_a_large_fee_next_to_tokens() {
+        let mut psbt = token_fixture("1064", "1032", "1032");
+        assert!(!show(&psbt).overview.is_large_fee);
+        psbt.unsigned_tx.output[0].value = bitcoin::Amount::from_sat(39_900_000);
+        assert!(show(&psbt).overview.is_large_fee);
+    }
+
+    /// Two own coins, the first with tokens and signed with 0x41, the second
+    /// without and signed with 0x61.
+    fn two_types() -> Psbt {
+        let mut psbt = token_fixture("1064", "1032", "1032");
+        let mut input = fixture().inputs[0].clone();
+        let mut txin = psbt.unsigned_tx.input[0].clone();
+        txin.previous_output.txid = input.non_witness_utxo.as_ref().unwrap().compute_txid();
+        input.sighash_type = Some(bitcoin::psbt::PsbtSighashType::from_u32(ALL_FORKID_UTXOS));
+        psbt.unsigned_tx.input.push(txin);
+        psbt.inputs.push(input);
+        psbt
+    }
+
+    #[test]
+    fn bch_signs_with_the_type_of_each_input() {
+        let bytes = sign_psbt(&two_types()).unwrap();
+        let signed = deserialize(&bytes).unwrap();
+        for (index, hash_type) in [(0, 0x41), (1, 0x61)] {
+            let input = &signed.inputs[index];
+            assert_eq!(input.sighash_type.unwrap().to_u32(), hash_type);
+            assert_own_signature(&signed, index);
+            let (_, signature) = input.partial_sigs.first_key_value().unwrap();
+            let mut wire = signature.signature.serialize_der().to_vec();
+            wire.push(hash_type as u8);
+            assert!(bytes.windows(wire.len()).any(|value| value == wire));
+        }
+        assert_eq!(
+            crate::sign_psbt_extend(bytes.clone(), &seed(), fp(), Some(145)).unwrap(),
+            bytes
+        );
+        let display = crate::parse_psbt_extend(bytes, account_context(), Some(145)).unwrap();
+        assert!(display.detail.from.iter().all(|input| input.wallet_signed));
+        assert_eq!(display.overview.sighash_type.as_deref(), Some("ALL"));
+    }
+
+    #[test]
+    fn bch_signature_type_must_be_that_of_its_input() {
+        let bytes = sign_psbt(&two_types()).unwrap();
+        // The last byte of the signature says one type, the input the other.
+        for hash_type in [0x41, 0x61] {
+            let mut changed = bytes.clone();
+            let position = changed
+                .windows(7)
+                .position(|field| field == [1, 3, 4, hash_type, 0, 0, 0])
+                .unwrap();
+            changed[position + 3] ^= ALL_FORKID as u8 ^ ALL_FORKID_UTXOS as u8;
+            let error = deserialize(&changed).unwrap_err().to_string();
+            assert!(error.contains("does not match its input"), "{error}");
+        }
+        // Both say the same type, but the signature was made for the other one.
+        for (index, other) in [(0, ALL_FORKID_UTXOS), (1, ALL_FORKID)] {
+            let mut changed = deserialize(&bytes).unwrap();
+            changed.inputs[index].sighash_type =
+                Some(bitcoin::psbt::PsbtSighashType::from_u32(other));
+            let mut changed = changed.serialize();
+            restore_signature_types(&mut changed).unwrap();
+            let error = crate::sign_psbt_extend(changed, &seed(), fp(), Some(145)).unwrap_err();
+            assert!(error.to_string().contains("invalid existing BCH signature"));
+        }
+    }
+
+    #[test]
+    fn bch_utxos_type_covers_the_other_coins() {
+        let psbt = two_types();
+        let utxos: Vec<TxOut> = prevouts(&psbt).unwrap().into_iter().cloned().collect();
+        let hash = |utxos: &[TxOut], hash_type| {
+            let utxos: Vec<&TxOut> = utxos.iter().collect();
+            signature_hash(&psbt.unsigned_tx, 0, &utxos, hash_type).unwrap()
+        };
+        let mut other_amount = utxos.clone();
+        other_amount[1].value = bitcoin::Amount::from_sat(1);
+        let mut other_token = utxos.clone();
+        put_token(&mut other_token[1], "1001");
+        for changed in [other_amount, other_token] {
+            assert_eq!(hash(&utxos, ALL_FORKID), hash(&changed, ALL_FORKID));
+            assert_ne!(
+                hash(&utxos, ALL_FORKID_UTXOS),
+                hash(&changed, ALL_FORKID_UTXOS)
+            );
         }
     }
 }

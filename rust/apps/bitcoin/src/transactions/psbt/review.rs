@@ -202,10 +202,11 @@ impl WrappedPsbt {
         &self,
         context: &ParseContext,
         index: usize,
+        scheme: SignatureScheme,
     ) -> Result<Vec<Origin>> {
         let input = &self.psbt.inputs[index];
         let mut origins = Vec::new();
-        let script = &self.get_input_prevout(input, index)?.script_pubkey;
+        let (_, script) = scheme.split_output(self.get_input_prevout(input, index)?)?;
         let multisig = context.multisig_wallet_config.is_some() || context.verify_code.is_some();
         for (key, (fp, path)) in &input.bip32_derivation {
             if *fp != context.master_fingerprint {
@@ -260,7 +261,7 @@ impl PsbtReview {
                 }
                 verified
             } else {
-                wrapper.ecdsa_wallet_origins(context, index)?
+                wrapper.ecdsa_wallet_origins(context, index, scheme)?
             };
             row.need_sign = !origins.is_empty();
             if row.need_sign && (row.path.is_none() || row.sign_status.is_none()) {

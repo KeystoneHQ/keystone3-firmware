@@ -1,8 +1,8 @@
 use bech32::Hrp;
-use bitcoin::address::AddressData as Payload;
 use bitcoin::base58;
 use core::fmt;
 
+use crate::addresses::address::Payload;
 use crate::addresses::cashaddr::{Base58Codec, CashAddrCodec};
 
 pub struct BTCAddressEncoding<'a> {
@@ -104,6 +104,11 @@ impl<'a> fmt::Display for BCHAddressEncoding<'a> {
             Payload::P2sh { script_hash } => {
                 let address =
                     CashAddrCodec::encode_p2sh(script_hash[..].to_vec()).map_err(|_| fmt::Error)?;
+                write!(fmt, "{address}")
+            }
+            Payload::P2sh32 { script_hash } => {
+                let address =
+                    CashAddrCodec::encode_p2sh(script_hash.to_vec()).map_err(|_| fmt::Error)?;
                 write!(fmt, "{address}")
             }
             _ => {

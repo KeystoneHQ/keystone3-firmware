@@ -1,4 +1,5 @@
 pub(crate) mod bch;
+mod cashtokens;
 pub(crate) mod dash;
 pub(crate) mod extend;
 pub mod parsed_psbt;

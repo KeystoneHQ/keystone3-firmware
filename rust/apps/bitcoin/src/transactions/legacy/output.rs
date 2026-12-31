@@ -1,11 +1,11 @@
 use crate::addresses::address::Address;
 use crate::collect;
 use crate::errors::{BitcoinError, Result};
+use crate::network::Network;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use bitcoin::{self, Amount};
-use core::str::FromStr;
 use ur_registry::pb::protoc;
 use ur_registry::pb::protoc::sign_transaction::Transaction::{BchTx, BtcTx, DashTx, DogeTx, LtcTx};
 
@@ -17,11 +17,10 @@ pub struct TxOut {
     pub(crate) change_address_path: String,
 }
 
-impl TryInto<bitcoin::TxOut> for TxOut {
-    type Error = BitcoinError;
-
-    fn try_into(self) -> Result<bitcoin::TxOut> {
-        let address = Address::from_str(self.address.as_str())?;
+impl TxOut {
+    /// The network decides which address types the output may have.
+    pub(crate) fn to_bitcoin_output(&self, network: &Network) -> Result<bitcoin::TxOut> {
+        let address = Address::from_str_for(self.address.as_str(), network)?;
         let script_pubkey = address.script_pubkey();
         Ok(bitcoin::TxOut {
             value: Amount::from_sat(self.value),

@@ -16,8 +16,8 @@ use crate::errors::BitcoinError;
 use crate::network::Network;
 use alloc::string::ToString;
 use bech32;
-use bitcoin::address::AddressData as Payload;
 use bitcoin::blockdata::script;
+use bitcoin::opcodes::all::{OP_EQUAL, OP_HASH256};
 use bitcoin::script::PushBytesBuf;
 use bitcoin::secp256k1::{Secp256k1, XOnlyPublicKey};
 use bitcoin::{base58, ScriptBuf, TapNodeHash};
@@ -27,6 +27,25 @@ use bitcoin::{WitnessProgram, WitnessVersion};
 use bitcoin_hashes::Hash;
 use core::fmt;
 use core::str::FromStr;
+
+/// What an address pays to. `bitcoin::address::AddressData` has no 32-byte
+/// script hash, so P2SH32 has a variant of its own here and can never be taken
+/// for a 20-byte one. Only Bitcoin Cash uses it.
+#[derive(Debug, Clone, Copy)]
+pub enum Payload {
+    P2pkh { pubkey_hash: PubkeyHash },
+    P2sh { script_hash: ScriptHash },
+    P2sh32 { script_hash: [u8; 32] },
+    Segwit { witness_program: WitnessProgram },
+}
+
+/// The hash of a P2SH32 output script: OP_HASH256 <32 bytes> OP_EQUAL.
+pub(crate) fn p2sh32_hash(script: &script::Script) -> Option<[u8; 32]> {
+    match script.as_bytes() {
+        [0xaa, 0x20, hash @ .., 0x87] => hash.try_into().ok(),
+        _ => None,
+    }
+}
 
 #[derive(Debug)]
 pub struct Address {
@@ -134,7 +153,26 @@ impl Address {
         }
     }
 
+    /// Reads the address of an output in a request for `network`. Only Bitcoin
+    /// Cash knows P2SH32 and token-aware addresses.
+    pub fn from_str_for(s: &str, network: &Network) -> Result<Address, BitcoinError> {
+        if matches!(network, Network::BitcoinCash) {
+            if let Ok(address) = CashAddrCodec::decode_bch(s) {
+                return Ok(address);
+            }
+        }
+        Address::from_str(s)
+    }
+
     pub fn from_script(script: &script::Script, network: Network) -> Result<Address, BitcoinError> {
+        if matches!(network, Network::BitcoinCash) {
+            if let Some(script_hash) = p2sh32_hash(script) {
+                return Ok(Address {
+                    network,
+                    payload: Payload::P2sh32 { script_hash },
+                });
+            }
+        }
         if script.is_p2pkh() {
             let bytes = script.as_bytes()[3..23]
                 .try_into()
@@ -183,8 +221,12 @@ impl Address {
         match self.payload {
             Payload::P2pkh { pubkey_hash } => ScriptBuf::new_p2pkh(&pubkey_hash),
             Payload::P2sh { script_hash } => ScriptBuf::new_p2sh(&script_hash),
+            Payload::P2sh32 { script_hash } => script::Builder::new()
+                .push_opcode(OP_HASH256)
+                .push_slice(script_hash)
+                .push_opcode(OP_EQUAL)
+                .into_script(),
             Payload::Segwit { witness_program } => ScriptBuf::new_witness_program(&witness_program),
-            _ => panic!("unrecognized payload"),
         }
     }
 }
@@ -636,5 +678,100 @@ mod tests {
         let pk = sample_pubkey();
         let result = Address::p2tr_no_script(&pk, Network::Litecoin);
         assert!(matches!(result, Err(BitcoinError::AddressError(_))));
+    }
+
+    const P2SH32: &str = "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l";
+    const P2SH32_SCRIPT: &str =
+        "aa20da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e87";
+
+    #[test]
+    fn test_p2sh32_script_and_address_of_bitcoin_cash() {
+        let script = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        let address = Address::from_script(&script, Network::BitcoinCash).unwrap();
+        assert!(matches!(address.payload, Payload::P2sh32 { .. }));
+        assert_eq!(address.to_string(), P2SH32);
+        assert_eq!(address.script_pubkey(), script);
+    }
+
+    #[test]
+    fn test_p2sh32_is_unknown_to_other_networks() {
+        let script = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        for network in [
+            Network::Bitcoin,
+            Network::BitcoinTestnet,
+            Network::Litecoin,
+            Network::Dogecoin,
+            Network::Dash,
+            Network::AvaxBtcBridge,
+            Network::Zcash,
+        ] {
+            assert!(Address::from_script(&script, network.clone()).is_err());
+            let shown = Address {
+                payload: Payload::P2sh32 {
+                    script_hash: [1; 32],
+                },
+                network,
+            };
+            assert_eq!(shown.to_string(), "invalid payload");
+        }
+    }
+
+    #[test]
+    fn test_from_str_for_refuses_malformed_bitcoin_cash_addresses() {
+        for text in [
+            // a padding bit is set
+            "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusa65h75g87",
+            // the prefix has no place in a request, for old and new types
+            "bitcoincash:qq6wnnkrz7ykaqvxrx4hmjvayvzjzml54uyk76arx4",
+            "bitcoincash:p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l",
+            // reserved bit
+            "sq6wnnkrz7ykaqvxrx4hmjvayvzjzml54u45tuk6gq",
+        ] {
+            assert!(Address::from_str_for(text, &Network::BitcoinCash).is_err());
+        }
+    }
+
+    #[test]
+    fn test_from_str_for_reads_new_types_for_bitcoin_cash_only() {
+        let new_types = [
+            P2SH32,
+            "zq6wnnkrz7ykaqvxrx4hmjvayvzjzml54urudyn9ex",
+            "rq6wnnkrz7ykaqvxrx4hmjvayvzjzml54u5est5xzm",
+            "r0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusumyj552d5",
+        ];
+        for text in new_types {
+            assert!(Address::from_str_for(text, &Network::BitcoinCash).is_ok());
+            assert!(Address::from_str(text).is_err(), "{text}");
+            for network in [
+                Network::Bitcoin,
+                Network::Litecoin,
+                Network::Dogecoin,
+                Network::Dash,
+            ] {
+                assert!(Address::from_str_for(text, &network).is_err(), "{text}");
+            }
+        }
+        // The other address types are read the same way for every network.
+        for text in [
+            "qq6wnnkrz7ykaqvxrx4hmjvayvzjzml54uyk76arx4",
+            "pq6wnnkrz7ykaqvxrx4hmjvayvzjzml54unnr46qag",
+            "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2",
+            "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
+            "M7wtsL7wSHDBJVMWWhtQfTMSYYkyooAAXM",
+            "XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5",
+        ] {
+            let before = Address::from_str(text).unwrap();
+            for network in [
+                Network::Bitcoin,
+                Network::Litecoin,
+                Network::Dogecoin,
+                Network::Dash,
+                Network::BitcoinCash,
+            ] {
+                let now = Address::from_str_for(text, &network).unwrap();
+                assert_eq!(now.script_pubkey(), before.script_pubkey(), "{text}");
+                assert_eq!(now.to_string(), before.to_string(), "{text}");
+            }
+        }
     }
 }

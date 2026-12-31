@@ -290,6 +290,7 @@ mod test {
                         let (addr, is_mine, is_external) = i;
                         OverviewTo {
                             address: addr.to_string(),
+                            token: None,
                             is_mine: *is_mine,
                             is_external: *is_external,
                         }
@@ -317,6 +318,7 @@ mod test {
                 address: Some($address.to_string()),
                 amount: $amount.to_string(),
                 value: $value,
+                token: None,
                 input_txid: $txid.to_string(),
                 input_vout: $vout,
                 path: Some($path.to_string()),
@@ -337,6 +339,7 @@ mod test {
                 address: $address.to_string(),
                 amount: $amount.to_string(),
                 value: $value,
+                token: None,
                 path: Some($path.to_string()),
                 is_mine: !$path.is_empty(),
                 is_external: false,

@@ -1153,6 +1153,24 @@ static lv_obj_t *CreateOverviewFromView(lv_obj_t *parent, DisplayTx *txData, lv_
     return formContainer;
 }
 
+// Bitcoin Cash only: the tokens in this input or output, below its address.
+static lv_obj_t *CreateTokenView(lv_obj_t *parent, const char *token, lv_obj_t *lastView)
+{
+    if (token == NULL) {
+        return lastView;
+    }
+    // The height of the lines is limited in cashtokens.rs, which counts on this width.
+    lv_obj_t *label = lv_label_create(parent);
+    lv_obj_set_width(label, 320);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(label, token);
+    SetContentLableStyle(label);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xf5870a), LV_PART_MAIN);
+    lv_obj_align_to(label, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+    lv_obj_update_layout(label);
+    return label;
+}
+
 static lv_obj_t *CreateOverviewToView(lv_obj_t *parent, DisplayTxOverview *overviewData, lv_obj_t *lastView)
 {
     bool showChange = true;
@@ -1210,7 +1228,7 @@ static lv_obj_t *CreateOverviewToView(lv_obj_t *parent, DisplayTxOverview *overv
             lv_obj_update_layout(addressLabel);
         }
 
-        int addressLabelHeight = lv_obj_get_y2(addressLabel);
+        int addressLabelHeight = lv_obj_get_y2(CreateTokenView(toInnerContainer, to->data[i].token, addressLabel));
         toContainerHeight += (addressLabelHeight);
 
         lv_obj_set_height(toInnerContainer, addressLabelHeight);
@@ -1373,7 +1391,7 @@ static lv_obj_t *CreateDetailFromView(lv_obj_t *parent, DisplayTx *txData, lv_ob
         lv_obj_set_pos(addressLabel, 0, headerHeight + 4);
         lv_obj_update_layout(addressLabel);
 
-        lv_obj_t *inputRefAnchor = addressLabel;
+        lv_obj_t *inputRefAnchor = CreateTokenView(formInnerContainer, input->token, addressLabel);
         const char *path = from->data[i].path;
         if (path != NULL && path[0] != '\0') {
             lv_obj_t *pathLabel = lv_label_create(formInnerContainer);
@@ -1385,7 +1403,7 @@ static lv_obj_t *CreateDetailFromView(lv_obj_t *parent, DisplayTx *txData, lv_ob
                 lv_label_set_text(pathLabel, path);
             }
             GuiSetTransactionTitleStyle(pathLabel);
-            lv_obj_align_to(pathLabel, addressLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+            lv_obj_align_to(pathLabel, inputRefAnchor, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
             lv_obj_update_layout(pathLabel);
             inputRefAnchor = pathLabel;
         }
@@ -1499,7 +1517,7 @@ static lv_obj_t *CreateDetailToView(lv_obj_t *parent, DisplayTxDetail *detailDat
         lv_obj_align_to(addressLabel, orderLabel, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
         lv_obj_update_layout(addressLabel);
 
-        int bottom = lv_obj_get_y2(addressLabel);
+        int bottom = lv_obj_get_y2(CreateTokenView(toInnerContainer, to->data[i].token, addressLabel));
 
         lv_obj_set_height(toInnerContainer, bottom);
         lv_obj_align_to(toInnerContainer, lastView, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);

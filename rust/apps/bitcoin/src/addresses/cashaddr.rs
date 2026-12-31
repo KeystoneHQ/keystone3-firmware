@@ -231,6 +231,29 @@ impl CashAddrCodec {
         Self::encode_with_type(raw, version_byte_flags::TYPE_P2SH)
     }
 
+    /// Writes the form of an address that says its owner can hold CashTokens.
+    pub fn encode_token_aware(address: &Address) -> Result<String> {
+        let (hash, hash_flag) = match &address.payload {
+            Payload::P2pkh { pubkey_hash } => (
+                pubkey_hash[..].to_vec(),
+                version_byte_flags::TYPE_TOKEN_P2PKH,
+            ),
+            Payload::P2sh { script_hash } => (
+                script_hash[..].to_vec(),
+                version_byte_flags::TYPE_TOKEN_P2SH,
+            ),
+            Payload::P2sh32 { script_hash } => {
+                (script_hash.to_vec(), version_byte_flags::TYPE_TOKEN_P2SH)
+            }
+            Payload::Segwit { .. } => {
+                return Err(BitcoinError::AddressError(
+                    "no token-aware form of a witness address".to_string(),
+                ))
+            }
+        };
+        Self::encode_with_type(hash, hash_flag)
+    }
+
     fn encode_with_type(raw: Vec<u8>, hash_flag: u8) -> Result<String> {
         // Calculate version byte
         let length = raw.len();
@@ -657,6 +680,10 @@ mod tests {
                 let address = CashAddrCodec::decode_bch(text).unwrap();
                 assert_eq!(address.script_pubkey().to_hex_string(), script, "{text}");
                 assert_eq!(address.to_string(), plain, "{text}");
+                assert_eq!(
+                    CashAddrCodec::encode_token_aware(&address).unwrap(),
+                    token_aware
+                );
             }
         }
     }

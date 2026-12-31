@@ -1,3 +1,4 @@
+use crate::addresses::address::p2sh32_hash;
 use crate::errors::{BitcoinError, Result};
 use alloc::{string::ToString, vec::Vec};
 use bitcoin::{
@@ -22,7 +23,8 @@ pub(crate) fn validate_outputs(psbt: &Psbt) -> Result<()> {
         return Err(BitcoinError::NoOutputs);
     }
     for output in &psbt.unsigned_tx.output {
-        if !output.script_pubkey.is_p2pkh() && !output.script_pubkey.is_p2sh() {
+        let script = &output.script_pubkey;
+        if !script.is_p2pkh() && !script.is_p2sh() && p2sh32_hash(script).is_none() {
             return Err(invalid(
                 "unsupported BCH output: cannot display a recipient address",
             ));
@@ -573,6 +575,91 @@ mod tests {
             Secp256k1::verification_only().verify_ecdsa(&message, &signature.signature, &key.inner).unwrap();
             assert_eq!(signature.to_vec().last(), Some(&1));
             assert!(crate::sign_psbt_extend(hex::decode(data).unwrap(), &seed(), fp(), Some(145)).is_err());
+        }
+    }
+
+    const P2SH32_SCRIPT: &str =
+        "aa20da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e87";
+
+    fn account_context() -> crate::parsed_tx::ParseContext {
+        let path = bitcoin::bip32::DerivationPath::from_str("m/44'/145'/0'").unwrap();
+        let xpub = keystore::algorithms::secp256k1::get_extended_public_key_by_seed(
+            &seed(),
+            &path.to_string(),
+        )
+        .unwrap();
+        crate::parsed_tx::ParseContext::new(
+            fp(),
+            alloc::collections::BTreeMap::from([(path, xpub)]),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn bch_shows_and_signs_p2sh32_output() {
+        let mut psbt = fixture();
+        psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        crate::check_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        let display =
+            crate::parse_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        assert_eq!(
+            display.detail.to[0].address,
+            "p0df6q3q2jvd4ye97fz234enm3004zrjvldvjffdjjtwgk37pmusufhw4dt5l"
+        );
+        assert!(!display.detail.to[0].is_mine);
+        assert!(display.detail.to[1].is_mine);
+
+        let signed = deserialize(&sign_psbt(&psbt).unwrap()).unwrap();
+        assert_eq!(signed.unsigned_tx, psbt.unsigned_tx);
+        let (key, signature) = signed.inputs[0].partial_sigs.first_key_value().unwrap();
+        let hash = signature_hash(&psbt.unsigned_tx, 0, prevout(&psbt, 0).unwrap()).unwrap();
+        Secp256k1::verification_only()
+            .verify_ecdsa(
+                &Message::from_digest(hash.to_byte_array()),
+                &signature.signature,
+                &key.inner,
+            )
+            .unwrap();
+
+        // Key data of this wallet does not turn a P2SH32 output into its change.
+        assert!(!psbt.outputs[1].bip32_derivation.is_empty());
+        psbt.unsigned_tx.output[1].script_pubkey = ScriptBuf::from_hex(P2SH32_SCRIPT).unwrap();
+        let display =
+            crate::parse_psbt_extend(psbt.serialize(), account_context(), Some(145)).unwrap();
+        assert!(!display.detail.to[1].is_mine);
+    }
+
+    #[test]
+    fn bch_refuses_scripts_next_to_p2sh32() {
+        let hash = "da9d02205498da9325f244a8d733dc5efa887267dac9252d9496e45a3e0ef90e";
+        for script in [
+            format!("aa1f{}87", &hash[..62]),     // 31 bytes
+            format!("aa21{hash}0087"),            // 33 bytes
+            format!("aa20{}87", &hash[..62]),     // a byte is missing
+            format!("aa20{hash}0087"),            // a byte too many
+            format!("aa20{hash}88"),              // OP_EQUALVERIFY
+            format!("aa20{hash}"),                // no OP_EQUAL
+            format!("a820{hash}87"),              // OP_SHA256
+            format!("a920{hash}87"),              // OP_HASH160 with 32 bytes
+            format!("aa4c20{hash}87"),            // OP_PUSHDATA1
+            format!("ef{hash}10{P2SH32_SCRIPT}"), // CashTokens prefix before it
+            format!("0020{hash}"),                // witness program
+            "6a".to_string(),                     // OP_RETURN
+            "".to_string(),
+        ] {
+            let mut psbt = fixture();
+            psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::from_hex(&script).unwrap();
+            let bytes = psbt.serialize();
+            assert!(sign_psbt(&psbt).is_err(), "{script}");
+            assert!(
+                crate::check_psbt_extend(bytes.clone(), account_context(), Some(145)).is_err(),
+                "{script}"
+            );
+            assert!(
+                crate::parse_psbt_extend(bytes, account_context(), Some(145)).is_err(),
+                "{script}"
+            );
         }
     }
 }
